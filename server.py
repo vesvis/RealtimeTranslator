@@ -16,6 +16,7 @@ import time
 import base64
 import uuid
 import re
+from collections import deque
 from datetime import datetime
 from typing import Dict, Optional, Set
 from dataclasses import dataclass, field
@@ -372,6 +373,48 @@ def get_prompt(prompt_key: str) -> str:
         return TRANSLATION_PROMPTS[prompt_key]["prompt"]
     return TRANSLATION_PROMPTS.get("default", {}).get("prompt", DEFAULT_PROMPT["prompt"])
 
+# Prompt Host Mode uses when the page doesn't pick one (from prompts.json; falls back to "default")
+HOST_PROMPT_KEY = os.getenv("HOST_PROMPT_KEY", "risale_i_nur").strip()
+
+# Host Session IDs shorter than this are rejected - short codes are easy to guess
+MIN_SESSION_ID_LENGTH = 6
+
+
+def pick_prompt_key(requested, fallback: str) -> str:
+    """The requested prompt if it exists, else the fallback if it exists, else 'default'."""
+    for key in (requested, fallback):
+        if isinstance(key, str) and key in TRANSLATION_PROMPTS:
+            return key
+    return "default"
+
+
+def clamp_tts_speed(value, default: float = 1.0) -> float:
+    """Speech speed from the page, limited to the range the voice services accept (0.7-1.2)."""
+    try:
+        speed = float(value)
+    except (TypeError, ValueError):
+        return default
+    if speed != speed:  # NaN
+        return default
+    return max(0.7, min(1.2, speed))
+
+
+def speaker_from_result(alternative) -> int:
+    """Speaker number of a transcript result (Deepgram puts it on each word)."""
+    words = getattr(alternative, "words", None) or []
+    for word in words:
+        spk = getattr(word, "speaker", None)
+        if spk is not None:
+            try:
+                return max(0, int(spk))
+            except (TypeError, ValueError):
+                break
+    spk = getattr(alternative, "speaker", None)
+    try:
+        return max(0, int(spk)) if spk is not None else 0
+    except (TypeError, ValueError):
+        return 0
+
 # Runtime config (set by interactive menu)
 @dataclass
 class Session:
@@ -539,6 +582,12 @@ def check_api_keys(user_keys: dict, allow_server_keys: bool = False) -> bool:
 # Minimum words required to process (filters out breathing, "um", etc.)
 MIN_WORDS_TO_PROCESS = 3
 
+# When translation falls behind, waiting segments are merged up to this many words
+# (keeps each request well inside the model's 500-token answer limit)
+MAX_MERGED_WORDS = 150
+# Tell the speaker when this many segments are waiting
+LAG_WARNING_SEGMENTS = 3
+
 @dataclass
 class ProcessingTask:
     """Task for the translation queue."""
@@ -554,39 +603,66 @@ class TranslationProcessor:
     Now designed to be instantiated PER SESSION or PER USER.
     """
     def __init__(self, session_obj):
-        self.queue = asyncio.Queue()
+        # Segments waiting to be translated (the one being processed is not in here)
+        self.pending: deque = deque()
+        self._wakeup = asyncio.Event()
         self.is_running = False
         self.session = session_obj # Reference to the owner session
-        
+        self._last_lag_notice = 0.0
+
     def start(self):
         """Start the background worker."""
         if not self.is_running:
             self.is_running = True
             asyncio.create_task(self._worker())
             print(f"✅ Translation Processor started for Session {self.session.id}")
-            
+
     def stop(self):
-        """Stop the background worker."""
+        """Stop the background worker and drop anything still waiting."""
         self.is_running = False
+        self.pending.clear()
+        self._wakeup.set()
         print(f"🛑 Translation Processor stopped for Session {self.session.id}")
 
     async def enqueue(self, text: str, speaker_id: int = 0, history: list = None):
-        """Add a sentence to the processing queue."""
-        task = ProcessingTask(text, self.session.id, speaker_id, history or [])
-        await self.queue.put(task)
-        
+        """Add a segment to the queue.
+
+        If segments are already waiting (translation is slower than the speaker), the new text
+        is merged into the last waiting segment of the same speaker. One bigger request is
+        faster than several small ones, so the delay stops growing instead of piling up.
+        """
+        last = self.pending[-1] if self.pending else None
+        if (last is not None and last.speaker_id == speaker_id
+                and len(last.text.split()) + len(text.split()) <= MAX_MERGED_WORDS):
+            last.text = f"{last.text} {text}"
+        else:
+            self.pending.append(ProcessingTask(text, self.session.id, speaker_id, history or []))
+        self._wakeup.set()
+
+        if len(self.pending) >= LAG_WARNING_SEGMENTS:
+            now = time.time()
+            if now - self._last_lag_notice > 30:
+                self._last_lag_notice = now
+                print(f"⚠️  [{self.session.id}] Translation is falling behind ({len(self.pending)} segments waiting)")
+                await notify_speaker_problem(
+                    self.session, "Translation is falling behind the speaker. Pausing briefly between sentences helps it catch up."
+                )
+
     async def _worker(self):
         """Main worker loop."""
         while self.is_running:
             try:
-                # Wait for task with timeout to allow checking is_running
-                try:
-                    task = await asyncio.wait_for(self.queue.get(), timeout=1.0)
-                except asyncio.TimeoutError:
+                if not self.pending:
+                    self._wakeup.clear()
+                    try:
+                        # Timeout so is_running is re-checked regularly
+                        await asyncio.wait_for(self._wakeup.wait(), timeout=1.0)
+                    except asyncio.TimeoutError:
+                        pass
                     continue
-                    
+
+                task = self.pending.popleft()
                 await self._process_task(task)
-                self.queue.task_done()
             except Exception as e:
                 print(f"❌ Worker Error ({self.session.id}): {e}")
                 await asyncio.sleep(0.1)
@@ -692,14 +768,49 @@ class TranslationProcessor:
                     "speaker_id": speaker_id,
                     "speaker_name": speaker_name
                 })
-            
-            # Add a small pause after each segment
-            await asyncio.sleep(0.5)
+            # No fixed pause here: the listener and Personal pages queue audio themselves,
+            # so waiting only added delay.
 
 # ============== FastAPI App ==============
 
 app = FastAPI(title="Realtime Translator")
 app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+def content_security_policy(host: str) -> str:
+    """Which sources the pages may load from. Limits the damage if a script ever got injected.
+
+    The pages still use inline <script> blocks, so 'unsafe-inline' stays for now; the policy
+    mainly stops scripts/frames from unknown sites and sending data to unknown servers.
+    """
+    safe_host = re.sub(r"[^A-Za-z0-9.:\[\]-]", "", host or "")[:255]
+    sockets = f" ws://{safe_host} wss://{safe_host}" if safe_host else ""
+    firebase_auth = f"https://{FIREBASE_PROJECT_ID}.firebaseapp.com"
+    return "; ".join([
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline' https://www.gstatic.com https://apis.google.com",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' https://fonts.gstatic.com",
+        "img-src 'self' data: blob: https:",          # Google profile photos
+        "media-src 'self' data: blob:",               # translated audio
+        f"connect-src 'self'{sockets} https://*.googleapis.com https://apis.google.com https://www.gstatic.com",
+        f"frame-src {firebase_auth} https://accounts.google.com https://apis.google.com",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+    ])
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("Content-Security-Policy", content_security_policy(request.headers.get("host", "")))
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Permissions-Policy", "microphone=(self), camera=(), geolocation=()")
+    return response
 
 @app.on_event("startup")
 async def startup_event():
@@ -786,9 +897,14 @@ class TranslationBuffer:
         self.timeout_seconds = timeout_seconds
         self.batch_threshold = batch_threshold  # Min words to translate alone
         self.current_speaker = 0
-    
+        # When the oldest text still waiting arrived (None = nothing waiting).
+        # The timeout counts from here, so a sentence never waits longer than timeout_seconds.
+        self.pending_since: Optional[float] = None
+
     def add_segment(self, text: str, speaker_id: int = 0):
         """Add incoming ASR text, extracting complete sentences."""
+        if not self.has_pending():
+            self.pending_since = time.time()
         self.pending_text = (self.pending_text + " " + text).strip()
         self.current_speaker = speaker_id
         
@@ -833,12 +949,12 @@ class TranslationBuffer:
                 return True
         
         # Timeout fallback - flush whatever we have
-        time_elapsed = time.time() - self.last_flush_time
-        if time_elapsed > self.timeout_seconds:
-            # Either sentences in queue or pending text
-            return bool(self.sentence_queue) or bool(self.pending_text.strip())
-        
-        return False
+        return self.timed_out()
+
+    def timed_out(self) -> bool:
+        """True when text has been waiting longer than timeout_seconds."""
+        return (self.has_pending() and self.pending_since is not None
+                and time.time() - self.pending_since > self.timeout_seconds)
     
     def get_buffer_content(self) -> str:
         """Get current buffer content (for display)."""
@@ -853,8 +969,10 @@ class TranslationBuffer:
         return len(content.split()) if content else 0
     
     def get_time_elapsed(self) -> float:
-        """Get seconds since last flush."""
-        return time.time() - self.last_flush_time
+        """Get seconds the oldest waiting text has been waiting."""
+        if self.pending_since is None:
+            return 0.0
+        return time.time() - self.pending_since
     
     def get_sentence_count(self) -> int:
         """Get number of complete sentences in queue."""
@@ -887,6 +1005,8 @@ class TranslationBuffer:
                 self.history.pop(0)
         
         self.last_flush_time = time.time()
+        # Text that stays behind (an unfinished sentence) starts a fresh wait
+        self.pending_since = time.time() if self.has_pending() else None
         return content, speaker_id, history
     
     def has_pending(self) -> bool:
@@ -899,6 +1019,25 @@ class TranslationBuffer:
         if self.pending_text.strip():
             count += 1
         return count
+
+async def flush_on_timeout(buffer: TranslationBuffer, on_flush, interval: float = 1.0):
+    """Background timer: flush text that has waited too long, even if the speaker went quiet.
+
+    Without this the timeout was only checked when new speech arrived, so the last
+    sentence before a pause was stuck until the speaker talked again.
+    """
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            if buffer.timed_out():
+                content, speaker_id, history = buffer.flush()
+                if content:
+                    await on_flush(content, speaker_id, history)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"Flush timer error: {e}")
+
 
 # ============== Recording Manager ==============
 
@@ -1227,13 +1366,8 @@ You MUST translate from {source_lang} into {target_lang}. IGNORE any conflicting
         return None
 
 
-# Translation review/polish prompt - includes theological context for Risale-i Nur translations
-def get_review_prompt(source_lang: str, target_lang: str) -> str:
-    """Build the review prompt with dynamic source/target languages."""
-    return f"""You are a translation quality reviewer specializing in Islamic theological texts, particularly Risale-i Nur (Said Nursi's works).
-
-**TRANSLATION DIRECTION:** {source_lang} → {target_lang}
-
+# Glossary for the review pass, used only with the "risale_i_nur" prompt
+RISALE_REVIEW_CONTEXT = """
 **DOMAIN CONTEXT:**
 This is a live interpretation of a lecture on Risale-i Nur. Key theological terms that MUST be preserved or correctly rendered:
 - "Risale-i Nur" / "Risale" → Keep as-is or "Epistles of Light"
@@ -1248,13 +1382,34 @@ This is a live interpretation of a lecture on Risale-i Nur. Key theological term
 - "mana-i ismi" → "nominative meaning" (thing in itself)
 - "nur" → "light" (divine/spiritual light)
 - "zulmet" → "darkness" (spiritual darkness)
+"""
 
+
+def get_review_prompt(source_lang: str, target_lang: str, prompt_key: str = "default") -> str:
+    """Build the review prompt with dynamic source/target languages.
+
+    The Risale-i Nur glossary is added only when that prompt is in use, so other subjects
+    don't get theological wording.
+    """
+    if prompt_key == "risale_i_nur":
+        intro = ("You are a translation quality reviewer specializing in Islamic theological texts, "
+                 "particularly Risale-i Nur (Said Nursi's works).")
+        domain = RISALE_REVIEW_CONTEXT
+        terms_rule = "5. Ensure theological terms are rendered correctly per the domain context above."
+    else:
+        intro = "You are a translation quality reviewer for live spoken interpretation."
+        domain = ""
+        terms_rule = "5. Keep names and specialist terms consistent with the previous translations."
+    return f"""{intro}
+
+**TRANSLATION DIRECTION:** {source_lang} → {target_lang}
+{domain}
 **RULES:**
 1. If the translation is already natural and accurate, output it UNCHANGED.
 2. If the translation sounds awkward, too literal, or has grammar issues, IMPROVE it.
 3. PRESERVE all line breaks exactly as they are (they indicate pauses).
 4. PRESERVE all "||" markers exactly as they are (they indicate longer pauses).
-5. Ensure theological terms are rendered correctly per the domain context above.
+{terms_rule}
 6. Keep the meaning faithful to the source - only improve {target_lang} expression.
 7. Use the previous translations for context continuity.
 8. Do NOT add explanations - output ONLY the translation in {target_lang}.
@@ -1302,7 +1457,7 @@ async def polish_translation(original: str, translation: str, session: Session, 
         history_section = construct_history_section(history or [], source_lang, target_lang)
         
         # Build the review prompt with dynamic languages
-        review_prompt = get_review_prompt(source_lang, target_lang)
+        review_prompt = get_review_prompt(source_lang, target_lang, session.config.get("prompt_key", "default"))
         
         client = AsyncOpenAI(api_key=openai_key)
         
@@ -1631,48 +1786,8 @@ async def serve_login():
 async def health_check():
     return {"status": "healthy", "timestamp": datetime.now().isoformat()}
 
-@app.get("/api/context/{session_id}")
-async def get_context(session_id: str):
-    """Get current context buffer info for a session"""
-    session = get_session(session_id)
-    if not session:
-         raise HTTPException(status_code=404, detail="Session not found")
-         
-    return {
-        "buffer_size": session.context_buffer_size,
-        "current_count": len(session.translation_context),
-        "context": [{"original": o, "translation": t} for o, t in session.translation_context]
-    }
-
-# Removed global context setters (size/clear) as they need session context
-# Can add back later if needed per-session via WebSocket commands
-
-
-@app.post("/api/context/size/{size}")
-async def set_context_size(size: int):
-    """Set context buffer size (0-20)"""
-    global CONTEXT_BUFFER_SIZE, translation_context
-    if size < 0 or size > 20:
-        raise HTTPException(status_code=400, detail="Size must be between 0 and 20")
-    
-    old_size = CONTEXT_BUFFER_SIZE
-    CONTEXT_BUFFER_SIZE = size
-    
-    # Trim buffer if new size is smaller
-    if len(translation_context) > size:
-        translation_context = translation_context[-size:] if size > 0 else []
-    
-    print(f"📝 Context buffer size changed: {old_size} → {size}")
-    return {"message": f"Context size set to {size}", "previous_size": old_size}
-
-@app.post("/api/context/clear")
-async def clear_context():
-    """Clear the context buffer"""
-    global translation_context
-    old_count = len(translation_context)
-    translation_context = []
-    print(f"📝 Context buffer cleared ({old_count} items)")
-    return {"message": f"Cleared {old_count} items from context"}
+# The /api/context endpoints were removed: anyone who knew a Session ID could read its
+# recent transcript, and the size/clear endpoints changed a global value nothing used.
 
 @app.get("/api/session/{session_id}")
 async def get_session_info(session_id: str):
@@ -1869,9 +1984,11 @@ async def personal_translation_ws(websocket: WebSocket):
     """
     await websocket.accept()
     print("Personal Mode: Client connected")
-    
+
     dg_connection = None
     user_config = {}
+    session: Optional[Session] = None
+    flush_task: Optional[asyncio.Task] = None
     
     try:
         # Wait for config message first
@@ -1914,6 +2031,9 @@ async def personal_translation_ws(websocket: WebSocket):
             "tts_service": config_msg.get("tts_service") or providers.TTS_PROVIDER,
             "voice_id": config_msg.get("voice_id"), # Update voice preference
             "user_context": user_context,  # Store user context for translation
+            "prompt_key": pick_prompt_key(config_msg.get("prompt_key"), "default"),
+            "tts_speed": clamp_tts_speed(config_msg.get("tts_speed"), default=1.0),
+            "enable_review_pass": config_msg.get("enable_review_pass") is True,
         }
         
         # Create a temporary session object for this personal connection
@@ -2050,6 +2170,7 @@ async def personal_translation_ws(websocket: WebSocket):
             return
         
         print(f"Personal Mode: Deepgram connected ({source_lang_code} -> {target_lang_code})")
+        flush_task = asyncio.create_task(flush_on_timeout(transcript_buffer, process_and_send))
         
         # Receive audio chunks
         while True:
@@ -2079,12 +2200,14 @@ async def personal_translation_ws(websocket: WebSocket):
         except Exception:
             pass
     finally:
+        if flush_task:
+            flush_task.cancel()
         if dg_connection:
             try:
                 await dg_connection.finish()
             except Exception:
                 pass
-        
+
         # Cleanup processor
         if session and hasattr(session, 'processor'):
             session.processor.stop()
@@ -2108,10 +2231,21 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
          
     await websocket.accept()
     print(f"Host Mode: Client connected for session {session_id}")
-    
+
+    if len(session_id) < MIN_SESSION_ID_LENGTH:
+        # Short codes like "TEST" are easy to guess - anyone could listen in
+        await websocket.send_json({
+            "type": "error",
+            "message": f"Session ID must be at least {MIN_SESSION_ID_LENGTH} letters or numbers so it can't be guessed."
+        })
+        await websocket.close(code=4000, reason="Session ID too short")
+        return
+
     dg_connection = None
     session: Optional[Session] = None
-    
+    transcript_buffer: Optional[TranslationBuffer] = None
+    flush_task: Optional[asyncio.Task] = None
+
     try:
         # Wait for config message with KEYS (Strict BYOK)
         config_msg = await websocket.receive_json()
@@ -2229,10 +2363,14 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             "tts_service": config_msg.get("tts_service") or providers.TTS_PROVIDER,
             "voice_id": config_msg.get("voice_id"),
             "translation_model": providers.TRANSLATION_MODEL,  # from TRANSLATOR_TIER / TRANSLATION_MODEL
-            "prompt_key": "risale_i_nur", # Could be configurable
-            "tts_speed": 0.8,
+            # The page may choose these; otherwise HOST_PROMPT_KEY / speed 0.8 (the previous fixed values)
+            "prompt_key": pick_prompt_key(config_msg.get("prompt_key"), HOST_PROMPT_KEY),
+            "tts_speed": clamp_tts_speed(config_msg.get("tts_speed"), default=0.8),
+            "enable_review_pass": config_msg.get("enable_review_pass") is True,
             "main_speaker_name": "Speaker"
         }
+        print(f"Host Mode: prompt '{session.config['prompt_key']}', speed {session.config['tts_speed']}, "
+              f"review pass {'on' if session.config['enable_review_pass'] else 'off'}")
         
         if user_context:
             print(f"Host Mode: Using custom context ({len(user_context)} chars)")
@@ -2271,13 +2409,22 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             dg_connection = dg_client.listen.asyncwebsocket.v("1")
         
         async def on_transcript(self, result, **kwargs):
-            transcript = result.channel.alternatives[0].transcript
+            alternative = result.channel.alternatives[0]
+            transcript = alternative.transcript
             if not transcript:
                 return
-            
-            speaker_id = getattr(result.channel.alternatives[0], "speaker", 0) or 0
+
+            # Deepgram puts the speaker number on each word, not on the transcript
+            speaker_id = speaker_from_result(alternative)
             speaker_name = get_speaker_name(speaker_id)
-            
+
+            # A new speaker starts: translate what the previous speaker said first,
+            # so it is spoken in the previous speaker's voice
+            if speaker_id != transcript_buffer.current_speaker and transcript_buffer.has_pending():
+                content, old_speaker, history = transcript_buffer.flush()
+                if content:
+                    await process_complete_sentence(content, session, old_speaker, history)
+
             # Add to buffer first
             transcript_buffer.add_segment(transcript, speaker_id)
             
@@ -2326,6 +2473,11 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             return
         
         print(f"Host Mode: Broadcasting session {session_id}")
+
+        async def _flush_to_session(content, speaker_id, history):
+            await process_complete_sentence(content, session, speaker_id, history)
+        flush_task = asyncio.create_task(flush_on_timeout(transcript_buffer, _flush_to_session))
+
         await notify_host_status(session)
         await broadcast_to_listeners(session, {"type": "status", "is_live": True})
         
@@ -2357,13 +2509,24 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
         except Exception:
             pass
     finally:
+        if flush_task:
+            flush_task.cancel()
         if dg_connection:
             try:
                 await dg_connection.finish()
             except Exception:
                 pass
-        
-        # We don't necessarily destroy the session? 
+
+        # Translate the host's last words instead of dropping them (listeners still hear them)
+        if session and session.host_ws is websocket and transcript_buffer and transcript_buffer.has_pending():
+            try:
+                content, spk_id, history = transcript_buffer.flush()
+                if content:
+                    await process_complete_sentence(content, session, spk_id, history)
+            except Exception as e:
+                print(f"Host Mode: could not translate the final words: {e}")
+
+        # We don't necessarily destroy the session?
         # Listeners might still be there waiting for reconnect?
         # But if host leaves, it's not live.
         if session and session.host_ws is websocket:

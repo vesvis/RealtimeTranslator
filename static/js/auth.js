@@ -351,6 +351,42 @@ function getErrorMessage(errorCode) {
 }
 
 /**
+ * Show the signed-in user's photo, name and a Logout button inside `container`.
+ *
+ * Built from DOM elements with textContent - never innerHTML - because the name and
+ * photo URL come from the user's account and could contain HTML.
+ */
+export function renderUserInfo(container, user, onLogout) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'user-info';
+
+    // Only show https photo URLs (blocks javascript:, data: and similar)
+    if (user.photoURL && /^https:\/\//i.test(user.photoURL)) {
+        const img = document.createElement('img');
+        img.src = user.photoURL;
+        img.alt = '';
+        img.className = 'user-avatar';
+        img.referrerPolicy = 'no-referrer';
+        wrapper.appendChild(img);
+    }
+
+    const name = document.createElement('span');
+    name.className = 'user-email';
+    name.textContent = user.displayName || user.email || '';
+    wrapper.appendChild(name);
+
+    const button = document.createElement('button');
+    button.id = 'logoutBtn';
+    button.className = 'logout-btn';
+    button.type = 'button';
+    button.textContent = 'Logout';
+    button.addEventListener('click', onLogout);
+    wrapper.appendChild(button);
+
+    container.replaceChildren(wrapper);
+}
+
+/**
  * Create auth UI elements (for use in page headers)
  */
 export function createAuthUI(containerId) {
@@ -360,14 +396,7 @@ export function createAuthUI(containerId) {
     onAuthStateChanged((user) => {
         if (user) {
             // Logged in state
-            container.innerHTML = `
-                <div class="user-info">
-                    ${user.photoURL ? `<img src="${user.photoURL}" alt="Profile" class="user-avatar">` : ''}
-                    <span class="user-email">${user.displayName || user.email}</span>
-                    <button id="logoutBtn" class="logout-btn">Logout</button>
-                </div>
-            `;
-            document.getElementById('logoutBtn').addEventListener('click', async () => {
+            renderUserInfo(container, user, async () => {
                 await signOut();
                 window.location.href = '/';
             });

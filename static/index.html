@@ -415,21 +415,14 @@
     </div>
 
     <script type="module">
-        import { onAuthStateChanged, signOut, getApiKeys } from '/static/js/auth.js';
+        import { onAuthStateChanged, signOut, getApiKeys, renderUserInfo } from '/static/js/auth.js';
 
         // Auth state listener
         onAuthStateChanged(async (user) => {
             const container = document.getElementById('authContainer');
             if (user) {
-                // Logged in
-                container.innerHTML = `
-                    <div class="user-info">
-                        ${user.photoURL ? `<img src="${user.photoURL}" alt="" class="user-avatar">` : ''}
-                        <span class="user-email">${user.displayName || user.email}</span>
-                        <button id="logoutBtn" class="logout-btn">Logout</button>
-                    </div>
-                `;
-                document.getElementById('logoutBtn').addEventListener('click', async () => {
+                // Logged in (built safely - the name and photo come from the user's account)
+                renderUserInfo(container, user, async () => {
                     await signOut();
                     window.location.reload();
                 });

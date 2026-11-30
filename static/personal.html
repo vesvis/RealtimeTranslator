@@ -494,6 +494,15 @@
         const ttsServiceSelect = document.getElementById('ttsService');
         const voiceSelect = document.getElementById('voiceSelect');
 
+        // Show a message in the voice list as plain text (error text can come from the server)
+        function showVoiceMessage(message) {
+            const opt = document.createElement('option');
+            opt.value = '';
+            opt.disabled = true;
+            opt.textContent = message;
+            voiceSelect.replaceChildren(opt);
+        }
+
         // Load voices logic
         async function loadVoices(service) {
             voiceSelect.innerHTML = '<option value="" disabled selected>Loading...</option>';
@@ -538,15 +547,11 @@
                         voiceSelect.selectedIndex = 0;
                     }
                 } else {
-                    if (data.error) {
-                        voiceSelect.innerHTML = `<option value="" disabled>Error: ${data.error}</option>`;
-                    } else {
-                        voiceSelect.innerHTML = '<option value="" disabled>No voices found</option>';
-                    }
+                    showVoiceMessage(data.error ? `Error: ${data.error}` : 'No voices found');
                 }
             } catch (e) {
                 console.error("Error loading voices:", e);
-                voiceSelect.innerHTML = `<option value="" disabled>Error: ${e.message}</option>`;
+                showVoiceMessage(`Error: ${e.message}`);
             }
         }
 

@@ -389,7 +389,7 @@
             <div class="config-grid">
                 <div class="config-group">
                     <label class="config-label">Session ID</label>
-                    <input type="text" id="sessionId" class="config-input" value="LECTURE" placeholder="Session ID">
+                    <input type="text" id="sessionId" class="config-input" value="" placeholder="At least 6 letters or numbers" maxlength="32" autocomplete="off" spellcheck="false">
                 </div>
                 <div class="config-group">
                     <label class="config-label">Source Language</label>
@@ -573,13 +573,20 @@
             }
         }
 
+        // Voice names and descriptions come from the voice service / custom files - escape them
+        function escapeHtml(value) {
+            return String(value ?? '').replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            })[c]);
+        }
+
         function createVoiceOptions(selectedValue) {
             if (!availableVoices.length) return '<option value="" disabled>Loading/No Voices</option>';
 
             return availableVoices.map(v => {
                 const desc = v.description ? ` (${v.description})` : '';
                 const isSelected = v.id === selectedValue ? 'selected' : '';
-                return `<option value="${v.id}" ${isSelected}>${v.name}${desc}</option>`;
+                return `<option value="${escapeHtml(v.id)}" ${isSelected}>${escapeHtml(v.name)}${escapeHtml(desc)}</option>`;
             }).join('');
         }
 
@@ -617,10 +624,10 @@
 
             row.innerHTML = `
                 <div style="width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; background: rgba(99, 102, 241, 0.2); border-radius: 50%; border: 1px solid var(--border-subtle); color: var(--accent-purple); font-weight: bold; flex-shrink: 0;">
-                    ${speakerId}
+                    ${escapeHtml(speakerId)}
                 </div>
                 <div style="flex: 1;">
-                     <div style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 2px;">${speakerName}</div>
+                     <div style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 2px;">${escapeHtml(speakerName)}</div>
                      <select class="speaker-voice-select" style="width: 100%; padding: 6px; background: rgba(0,0,0,0.3); border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-primary); font-size: 0.9rem;">
                          ${createVoiceOptions()}
                      </select>
@@ -651,12 +658,38 @@
             });
         }
 
+        // Session IDs: a random, hard-to-guess code by default (kept for this browser so the
+        // listener link stays the same next time). Hosts can still type their own code.
+        function randomSessionCode(length = 8) {
+            const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';  // no look-alikes (0/O, 1/I/L)
+            const bytes = new Uint8Array(length);
+            crypto.getRandomValues(bytes);
+            return Array.from(bytes, b => alphabet[b % alphabet.length]).join('');
+        }
+        function cleanSessionId(value) {
+            return (value || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+        }
+        function currentSessionId() {
+            const id = cleanSessionId(sessionId.value);
+            if (id) return id;
+            sessionId.value = randomSessionCode();
+            return sessionId.value;
+        }
+        let savedSessionId = '';
+        try { savedSessionId = cleanSessionId(localStorage.getItem('rt_host_session_id')); } catch (e) { }
+        sessionId.value = savedSessionId.length >= 6 ? savedSessionId : randomSessionCode();
+        // Remember it now, so reloading the page keeps the same listener link
+        try { localStorage.setItem('rt_host_session_id', sessionId.value); } catch (e) { }
+
         // Update share URL on session ID change
-        sessionId.addEventListener('input', updateShareUrl);
+        sessionId.addEventListener('input', () => {
+            updateShareUrl();
+            try { localStorage.setItem('rt_host_session_id', cleanSessionId(sessionId.value)); } catch (e) { }
+        });
         updateShareUrl();
 
         function updateShareUrl() {
-            const id = sessionId.value.toUpperCase().trim() || 'LECTURE';
+            const id = cleanSessionId(sessionId.value) || '…';
             const baseUrl = window.location.origin;
             shareUrl.value = `${baseUrl}/listen/${id}`;
         }
@@ -749,7 +782,14 @@
 
                 // Connect WebSocket
                 const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-                const sid = sessionId.value.toUpperCase().trim() || 'LECTURE';
+                const sid = currentSessionId();
+                if (sid.length < 6) {
+                    showError('Session ID must be at least 6 letters or numbers so it can\'t be guessed.');
+                    stopBroadcasting();
+                    return;
+                }
+                updateShareUrl();
+                try { localStorage.setItem('rt_host_session_id', sid); } catch (e) { }
                 ws = new WebSocket(`${protocol}//${window.location.host}/ws/host/${sid}`);
 
                 ws.onopen = () => {
