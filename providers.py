@@ -13,7 +13,8 @@ Each part can also be overridden on its own (to test one change at a time):
     TTS_PROVIDER=elevenlabs|inworld|openai|deepgram     (default voice service shown on the pages)
 
 Soniox and Inworld keys are read from the session (if the browser sends them) and otherwise
-from SONIOX_API_KEY / INWORLD_API_KEY in the environment.
+from SONIOX_API_KEY / INWORLD_API_KEY in the environment - but the environment keys are used
+only for signed-in users (see resolve_key).
 """
 
 import os
@@ -68,11 +69,19 @@ INWORLD_BASE_URL = _env("INWORLD_BASE_URL", "https://api.inworld.ai").rstrip("/"
 ELEVENLABS_BASE_URL = _env("ELEVENLABS_BASE_URL", "https://api.elevenlabs.io").rstrip("/")
 
 
-def resolve_key(user_keys: Optional[dict], provider: str) -> Optional[str]:
-    """Key for a provider: the session's own key first, then <PROVIDER>_API_KEY from the environment."""
+def resolve_key(user_keys: Optional[dict], provider: str,
+                allow_server_key: bool = False) -> Optional[str]:
+    """Key for a provider: the session's own key first, then <PROVIDER>_API_KEY from the environment.
+
+    The server's own key is used only when allow_server_key is True - a signed-in user, or local
+    development with HOST_LOGIN_REQUIRED=false. Anonymous visitors must bring their own key so
+    they can't spend the server owner's account.
+    """
     key = (user_keys or {}).get(provider)
     if key and key != "dummy_key":
         return key
+    if not allow_server_key:
+        return None
     return os.getenv(f"{provider.upper()}_API_KEY") or None
 
 

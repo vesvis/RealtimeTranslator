@@ -548,6 +548,13 @@
                 if (keys && keys[service]) {
                     headers['X-API-Key'] = keys[service];
                 }
+                // Without its own key, Inworld uses the server's key - only for signed-in users
+                if (!headers['X-API-Key'] && service === 'inworld' && window.rtGetIdToken) {
+                    try {
+                        const idToken = await window.rtGetIdToken();
+                        if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+                    } catch (e) { }
+                }
 
                 const res = await fetch(url, { headers });
                 const data = await res.json();

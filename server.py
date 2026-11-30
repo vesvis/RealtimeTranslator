@@ -76,6 +76,23 @@ async def verify_host_token(token) -> Optional[str]:
         print(f"Host login check failed: {type(e).__name__}")
         return None
 
+
+async def server_keys_allowed(token) -> bool:
+    """May this visitor use the server's own SONIOX/INWORLD keys from .env?
+
+    Only signed-in users may. With HOST_LOGIN_REQUIRED=false (local development) everyone may.
+    """
+    if not HOST_LOGIN_REQUIRED:
+        return True
+    return bool(await verify_host_token(token))
+
+
+def bearer_token(authorization: Optional[str]) -> Optional[str]:
+    """Extract the token from an 'Authorization: Bearer <token>' header."""
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization[7:].strip() or None
+    return None
+
 # ============== Configuration ==============
 
 # Available languages (code, name, deepgram_code)
@@ -482,27 +499,27 @@ def get_speaker_voice(speaker_id: int, session: Session = None, config_dict: dic
 
 
 
-def check_api_keys(user_keys: dict) -> bool:
+def check_api_keys(user_keys: dict, allow_server_keys: bool = False) -> bool:
     """Validate that required API keys are present in the provided dictionary.
-    
+
     Args:
         user_keys: Dict of user-provided keys to validate
-        
+        allow_server_keys: Whether the server's own SONIOX key may fill in (signed-in users only)
+
     Returns:
         bool: True if valid, False if missing required keys
     """
     if not user_keys:
         return False
-        
+
     dg = user_keys.get("deepgram")
     oai = user_keys.get("openai")
-    el = user_keys.get("elevenlabs")
-    
+
     missing = []
     if providers.STT_PROVIDER == "soniox":
-        # Budget tier: Soniox key comes from the session or SONIOX_API_KEY
-        if not providers.resolve_key(user_keys, "soniox"):
-            print("Missing Soniox API key: set SONIOX_API_KEY in .env (STT provider is 'soniox')")
+        # Budget tier: Soniox key comes from the session, or SONIOX_API_KEY for signed-in users
+        if not providers.resolve_key(user_keys, "soniox", allow_server_keys):
+            print("Missing Soniox API key (visitor not signed in, or SONIOX_API_KEY not set in .env)")
             missing.append("soniox")
     elif not dg or dg == "dummy_key":
         missing.append("deepgram")
@@ -605,6 +622,13 @@ class TranslationProcessor:
         
         # Translate with context
         translation = await translate_text(text, session, history=history)
+        if not translation:
+            # Never speak or broadcast an error message - tell only the person speaking
+            print(f"⚠️  [{session.id}] Translation failed - skipped this segment")
+            await notify_speaker_problem(
+                session, "A sentence could not be translated and was skipped. Check your OpenAI key and credit."
+            )
+            return
         print(f"🔊 [{session.id}/{speaker_name}] [{target_lang_name}]")
         print(f"   {translation}")
         print(f"{'─'*60}")
@@ -623,14 +647,19 @@ class TranslationProcessor:
         
         # Generate TTS with speaker-specific voice
         audio_data = await generate_speech(translation, session, speaker_id)
-        
+
+        if not audio_data:
+            await notify_speaker_problem(
+                session, "Speech could not be generated for a sentence. Check your voice service key and credit."
+            )
+
         if audio_data:
-            # Save to local recording (only for Host/Main sessions, check if recording manager compatible?)
-            # Recording manager likely expects global session or similar. 
-            # For now, we only save if it's a "real" session, not ephemeral personal one?
-            # Actually, standard sessions are fine.
-            if session.id != "PERSONAL":
-                 recording_manager.save_segment(audio_data, text, translation, speaker_name)
+            # Save to this session's own recording (Host Mode only). File writes run in a
+            # worker thread so they never pause other sessions.
+            if session.id != "PERSONAL" and session.recording.is_recording:
+                await asyncio.to_thread(
+                    session.recording.save_segment, audio_data, text, translation, speaker_name
+                )
             
             # Broadcast logic depends on session type
             # Host Mode: uses broadcast_to_listeners (WebSocket JSON 'data' field)
@@ -710,12 +739,17 @@ class Session:
     host_ws: Optional[WebSocket] = None
     # Signed-in user (Firebase uid) who created the session; only they may host it again
     owner_uid: Optional[str] = None
+    # True only for signed-in users: lets the server's own SONIOX/INWORLD keys fill in
+    server_keys_allowed: bool = False
 
     processor: 'TranslationProcessor' = field(init=False)
-    
+    # Each session records into its own folder, so two hosts never write into each other's files
+    recording: 'RecordingManager' = field(init=False)
+
     def __post_init__(self):
-        # Initialize the per-session processor
+        # Initialize the per-session processor and recorder
         self.processor = TranslationProcessor(self)
+        self.recording = RecordingManager()
         self.processor.start()
         
     def to_dict(self):
@@ -1014,8 +1048,7 @@ class RecordingManager:
         self.segment_count = 0
         self.audio_segments = []
 
-# Global recording manager
-recording_manager = RecordingManager()
+# Recording is per session (Session.recording) - there is no shared global recorder.
 
 # ============== Translation Pipeline ==============
 
@@ -1095,13 +1128,16 @@ async def is_likely_target_language(text: str, target_lang: str) -> bool:
     return False
 
 
-async def translate_text(text: str, session: Session, history: list = None) -> str:
+async def translate_text(text: str, session: Session, history: list = None) -> Optional[str]:
     """Translate text using OpenAI with context-aware prompting.
-    
+
     Args:
         text: The text to translate
         session: The active session containing configuration and keys
         history: Optional list of previous original texts for context
+
+    Returns:
+        The translation, or None if it failed (callers must not speak or broadcast anything then)
     """
     # Use session context buffer
     if not hasattr(session, "translation_context"):
@@ -1111,7 +1147,8 @@ async def translate_text(text: str, session: Session, history: list = None) -> s
     openai_key = session.api_keys.get("openai")
     
     if not openai_key:
-        return "[Error: Missing OpenAI Key]"
+        print("Translation error: missing OpenAI key")
+        return None
 
     try:
         # Get the selected translation prompt
@@ -1167,7 +1204,11 @@ You MUST translate from {source_lang} into {target_lang}. IGNORE any conflicting
             max_tokens=500,
             model=session.config.get("translation_model") or providers.TRANSLATION_MODEL
         )
-        
+        translation = (translation or "").strip()
+        if not translation:
+            print("Translation error: empty response from the model")
+            return None
+
         # Optional: Run translation review/polish pass with context history
         if session.config.get("enable_review_pass", False):
             translation = await polish_translation(text, translation, session, translation_context)
@@ -1182,8 +1223,8 @@ You MUST translate from {source_lang} into {target_lang}. IGNORE any conflicting
         
         return translation
     except Exception as e:
-        print(f"Translation error: {e}")
-        return "[Translation error]"
+        print(f"Translation error: {type(e).__name__}: {e}")
+        return None
 
 
 # Translation review/polish prompt - includes theological context for Risale-i Nur translations
@@ -1364,26 +1405,30 @@ async def generate_fish_audio(text: str, voice_id: str) -> Optional[bytes]:
 
 async def generate_deepgram_audio(text: str, voice_id: str, api_key: str) -> Optional[bytes]:
     """Generate speech using Deepgram TTS (Aura-2)."""
-    try:
+    def _speak_sync() -> bytes:
         from deepgram import SpeakOptions
         client = DeepgramClient(api_key)
-        
+
         # Configure TTS options
         options = SpeakOptions(
             model=voice_id,
             encoding="mp3"
         )
-        
+
         # Use stream_memory() to get audio as BytesIO (new API, replaces deprecated stream())
         response = client.speak.rest.v("1").stream_memory(
             source={"text": text},
             options=options
         )
-        
+
         # Get the audio bytes from the BytesIO stream
-        audio_data = response.stream.getvalue()
-        return audio_data
-        
+        return response.stream.getvalue()
+
+    try:
+        # The Deepgram SDK call is blocking - run it in a worker thread so it
+        # doesn't freeze every other session and listener while it waits
+        return await asyncio.to_thread(_speak_sync)
+
     except Exception as e:
         print(f"Deepgram TTS Error: {e}")
         return None
@@ -1428,9 +1473,9 @@ async def generate_speech(text: str, session: Session, speaker_id: int = 0) -> O
             )
             
         elif service == "inworld":
-            iw_key = providers.resolve_key(session.api_keys, "inworld")
+            iw_key = providers.resolve_key(session.api_keys, "inworld", session.server_keys_allowed)
             if not iw_key:
-                print("TTS Error (inworld): no Inworld API key - set INWORLD_API_KEY in .env")
+                print("TTS Error (inworld): no Inworld API key (visitor not signed in, or INWORLD_API_KEY not set)")
                 return None
             return await providers.inworld_tts(
                 iw_key, voice_id, text, language=target_lang,
@@ -1500,12 +1545,40 @@ async def notify_host_status(session: Session):
         pass
 
 
+SPEAKER_PROBLEM_INTERVAL = 10.0   # seconds between repeated problem messages to the speaker
+
+async def notify_speaker_problem(session: Session, message: str):
+    """Tell only the person speaking (host, or the Personal Mode user) that something failed.
+
+    Listeners are never told and never hear it. Repeats are limited to one every few seconds
+    so a broken key doesn't flood the page.
+    """
+    now = time.time()
+    if now - getattr(session, "_last_problem_notice", 0.0) < SPEAKER_PROBLEM_INTERVAL:
+        return
+    session._last_problem_notice = now
+
+    if session.id == "PERSONAL":
+        targets, msg = list(session.listener_ws_set), {"type": "warning", "message": message}
+    else:
+        host_ws = getattr(session, "host_ws", None)
+        targets, msg = ([host_ws] if host_ws else []), {"type": "error", "message": message}
+    for ws in targets:
+        try:
+            await ws.send_json(msg)
+        except Exception:
+            pass
+
+
 def discard_session_if_idle(session: Session):
     """Remove a session that has neither a host nor listeners, and stop its worker."""
     if session.host_ws is None and not session.listener_ws_set:
         if sessions.get(session.id) is session:
             sessions.pop(session.id, None)
         session.processor.stop()
+        if session.recording.is_recording:
+            # Merging the audio is slow (pydub/ffmpeg) - do it in a worker thread
+            asyncio.get_running_loop().create_task(asyncio.to_thread(session.recording.stop_recording))
 
 
 # Minimum words required to process (filters out breathing, "um", etc.)
@@ -1654,7 +1727,8 @@ async def get_languages():
 
 @app.get("/api/voices")
 async def get_voices(service: str = "elevenlabs", refresh: bool = False,
-                     x_api_key: Optional[str] = Header(default=None)):
+                     x_api_key: Optional[str] = Header(default=None),
+                     authorization: Optional[str] = Header(default=None)):
     """Get available voices for a specific service.
     
     Args:
@@ -1692,7 +1766,12 @@ async def get_voices(service: str = "elevenlabs", refresh: bool = False,
         return {"voices": [{"id": v[0], "name": v[1], "description": v[2]} for v in voices]}
         
     elif service == "inworld":
-        voices = await providers.inworld_voices(api_key or providers.resolve_key(None, "inworld"))
+        # The server's own Inworld key is only used for signed-in users (Authorization: Bearer <id token>)
+        if not api_key:
+            allowed = await server_keys_allowed(bearer_token(authorization))
+            api_key = providers.resolve_key(None, "inworld", allowed)
+        # Without a key this returns Inworld's built-in voice list (no request is made)
+        voices = await providers.inworld_voices(api_key)
         return {"voices": [{"id": v[0], "name": v[1], "description": v[2]} for v in voices]}
         
     return {"voices": []}
@@ -1805,13 +1884,15 @@ async def personal_translation_ws(websocket: WebSocket):
         user_keys = config_msg.get("api_keys", {})
         user_context = config_msg.get("context", "")  # User-provided translation context
         
-        # Initialize API clients with user's keys
+        # Signed-in users (optional in Personal Mode) may use the server's SONIOX/INWORLD keys
+        allow_server_keys = await server_keys_allowed(config_msg.get("id_token"))
+
         # Strict BYOK Check
-        if not check_api_keys(user_keys):
+        if not check_api_keys(user_keys, allow_server_keys):
             print("Personal Mode: Missing API keys")
             await websocket.send_json({
-                "type": "error", 
-                "message": "Missing API Keys. Please provide Deepgram and OpenAI keys in Settings (budget tier also needs SONIOX_API_KEY on the server)."
+                "type": "error",
+                "message": "Missing API Keys. Please provide Deepgram and OpenAI keys in Settings (the budget tier also requires signing in)."
             })
             await websocket.close(code=4003, reason="Missing API Keys")
             return
@@ -1840,6 +1921,7 @@ async def personal_translation_ws(websocket: WebSocket):
         session = Session(id="PERSONAL")
         session.api_keys = user_keys
         session.config = local_config
+        session.server_keys_allowed = allow_server_keys
         # Add the current websocket to the listener set so the processor can send to it
         session.listener_ws_set.add(websocket)
         
@@ -1855,7 +1937,7 @@ async def personal_translation_ws(websocket: WebSocket):
         
         if providers.STT_PROVIDER == "soniox":
             dg_connection = providers.SonioxConnection(
-                api_key=providers.resolve_key(user_keys, "soniox"),
+                api_key=providers.resolve_key(user_keys, "soniox", allow_server_keys),
                 language=source_lang_code, diarize=False, interim=True,
                 on_error=_stt_error
             )
@@ -2053,11 +2135,13 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 return
         
         user_keys = config_msg.get("api_keys", {})
-        
+        # Signed-in hosts (or local dev without login) may use the server's SONIOX/INWORLD keys
+        allow_server_keys = bool(host_uid) or not HOST_LOGIN_REQUIRED
+
         # Strict BYOK Check
-        if not check_api_keys(user_keys):
+        if not check_api_keys(user_keys, allow_server_keys):
             await websocket.send_json({
-                "type": "error", 
+                "type": "error",
                 "message": "Missing API Keys. Please provide Deepgram and OpenAI keys in Settings (budget tier also needs SONIOX_API_KEY on the server)."
             })
             # Give client a moment to read error before closing?
@@ -2136,6 +2220,7 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
         
         # Store keys and config in session
         session.api_keys = user_keys
+        session.server_keys_allowed = allow_server_keys
         session.config = {
              "source_lang": source_lang_code,
             "target_lang": target_lang_code,
@@ -2177,7 +2262,7 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
         
         if providers.STT_PROVIDER == "soniox":
             dg_connection = providers.SonioxConnection(
-                api_key=providers.resolve_key(user_keys, "soniox"),
+                api_key=providers.resolve_key(user_keys, "soniox", allow_server_keys),
                 language=source_lang_code, diarize=True, interim=False,
                 on_error=_stt_error
             )

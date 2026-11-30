@@ -440,7 +440,17 @@
 
     <!-- Optional auth - sync from cloud if logged in -->
     <script type="module">
-        import { onAuthStateChanged, getApiKeys } from '/static/js/auth.js';
+        import { onAuthStateChanged, getApiKeys, auth } from '/static/js/auth.js';
+
+        // Signed-in users may use the server's budget-tier keys; the server verifies this token.
+        window.rtGetIdToken = async () => {
+            try {
+                await auth.authStateReady();
+                return auth.currentUser ? await auth.currentUser.getIdToken() : null;
+            } catch (e) {
+                return null;
+            }
+        };
 
         // Check if user is logged in (optional)
         onAuthStateChanged(async (user) => {
@@ -500,6 +510,11 @@
                             headers['X-API-Key'] = keys[service];
                         }
                     } catch (e) { }
+                }
+                // Without its own key, Inworld uses the server's key - only for signed-in users
+                if (!headers['X-API-Key'] && service === 'inworld' && window.rtGetIdToken) {
+                    const idToken = await window.rtGetIdToken();
+                    if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
                 }
 
                 const res = await fetch(url, { headers });
@@ -662,7 +677,7 @@
                 const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
                 ws = new WebSocket(`${protocol}//${window.location.host}/ws/personal`);
 
-                ws.onopen = () => {
+                ws.onopen = async () => {
                     // Send config with API keys
                     // Use selected service
                     const selectedService = ttsServiceSelect.value;
@@ -670,8 +685,12 @@
                     // Get translation context from localStorage
                     const translationContext = localStorage.getItem('rt_context') || '';
 
+                    // Optional sign-in token (lets signed-in users use the server's budget-tier keys)
+                    const idToken = window.rtGetIdToken ? await window.rtGetIdToken() : null;
+
                     ws.send(JSON.stringify({
                         type: 'config',
+                        id_token: idToken,
                         api_keys: keys,
                         source_lang: sourceLang.value,
                         target_lang: targetLang.value,
