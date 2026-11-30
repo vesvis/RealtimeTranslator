@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -7,12 +8,12 @@
     <link rel="manifest" href="/static/manifest.json">
     <meta name="theme-color" content="#6366f1">
     <meta name="description" content="Real-time speech translation. Host broadcasts or personal use.">
-    
+
     <!-- Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    
+
     <style>
         * {
             margin: 0;
@@ -56,6 +57,7 @@
             pointer-events: none;
             z-index: 0;
         }
+
         .bg-orb-1 {
             width: 400px;
             height: 400px;
@@ -64,6 +66,7 @@
             right: -100px;
             animation: float 8s ease-in-out infinite;
         }
+
         .bg-orb-2 {
             width: 300px;
             height: 300px;
@@ -72,9 +75,17 @@
             left: -50px;
             animation: float 10s ease-in-out infinite reverse;
         }
+
         @keyframes float {
-            0%, 100% { transform: translate(0, 0); }
-            50% { transform: translate(30px, -30px); }
+
+            0%,
+            100% {
+                transform: translate(0, 0);
+            }
+
+            50% {
+                transform: translate(30px, -30px);
+            }
         }
 
         .container {
@@ -89,10 +100,12 @@
         .header {
             margin-bottom: 60px;
         }
+
         .logo {
             font-size: 3rem;
             margin-bottom: 16px;
         }
+
         h1 {
             font-size: 2.5rem;
             font-weight: 800;
@@ -103,6 +116,7 @@
             margin-bottom: 12px;
             letter-spacing: -0.02em;
         }
+
         .tagline {
             font-size: 1.1rem;
             color: var(--text-secondary);
@@ -129,6 +143,7 @@
             position: relative;
             overflow: hidden;
         }
+
         .mode-card::before {
             content: '';
             position: absolute;
@@ -140,11 +155,13 @@
             opacity: 0;
             transition: opacity 0.3s ease;
         }
+
         .mode-card:hover {
             transform: translateY(-4px);
             border-color: var(--accent-purple);
             box-shadow: 0 20px 40px rgba(99, 102, 241, 0.2);
         }
+
         .mode-card:hover::before {
             opacity: 1;
         }
@@ -154,12 +171,14 @@
             margin-bottom: 20px;
             display: block;
         }
+
         .mode-title {
             font-size: 1.5rem;
             font-weight: 700;
             margin-bottom: 12px;
             color: var(--text-primary);
         }
+
         .mode-description {
             font-size: 0.95rem;
             color: var(--text-secondary);
@@ -191,9 +210,76 @@
             border-radius: 12px;
             transition: all 0.2s ease;
         }
+
         .settings-link:hover {
             color: var(--text-primary);
             background: rgba(255, 255, 255, 0.05);
+        }
+
+        /* Auth UI */
+        .auth-container {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            z-index: 100;
+        }
+
+        .user-info {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 8px 16px;
+            background: var(--bg-card);
+            border: 1px solid var(--border-subtle);
+            border-radius: 30px;
+            backdrop-filter: blur(10px);
+        }
+
+        .user-avatar {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+        }
+
+        .user-email {
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+            max-width: 150px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .auth-btn {
+            padding: 8px 16px;
+            background: var(--bg-card);
+            border: 1px solid var(--border-subtle);
+            border-radius: 20px;
+            color: var(--text-primary);
+            font-size: 0.85rem;
+            cursor: pointer;
+            text-decoration: none;
+            transition: all 0.2s ease;
+        }
+
+        .auth-btn:hover {
+            background: rgba(99, 102, 241, 0.2);
+            border-color: var(--accent-purple);
+        }
+
+        .logout-btn {
+            background: none;
+            border: 1px solid var(--border-subtle);
+            padding: 6px 12px;
+            border-radius: 8px;
+            color: var(--text-muted);
+            font-size: 0.8rem;
+            cursor: pointer;
+        }
+
+        .logout-btn:hover {
+            color: var(--accent-red);
+            border-color: var(--accent-red);
         }
 
         /* Footer */
@@ -202,23 +288,45 @@
             color: var(--text-muted);
             font-size: 0.85rem;
         }
+
         .footer a {
             color: var(--accent-purple);
             text-decoration: none;
         }
+
         .footer a:hover {
             text-decoration: underline;
         }
 
         /* Mobile adjustments */
         @media (max-width: 640px) {
-            .logo { font-size: 2.5rem; }
-            h1 { font-size: 1.8rem; }
-            .tagline { font-size: 1rem; }
-            .mode-cards { gap: 16px; }
-            .mode-card { padding: 32px 24px; }
-            .mode-icon { font-size: 3rem; }
-            .mode-title { font-size: 1.3rem; }
+            .logo {
+                font-size: 2.5rem;
+            }
+
+            h1 {
+                font-size: 1.8rem;
+            }
+
+            .tagline {
+                font-size: 1rem;
+            }
+
+            .mode-cards {
+                gap: 16px;
+            }
+
+            .mode-card {
+                padding: 32px 24px;
+            }
+
+            .mode-icon {
+                font-size: 3rem;
+            }
+
+            .mode-title {
+                font-size: 1.3rem;
+            }
         }
 
         /* API Key Warning Banner */
@@ -230,20 +338,29 @@
             margin-bottom: 32px;
             display: none;
         }
+
         .api-warning.show {
             display: block;
         }
+
         .api-warning-text {
             color: #fca5a5;
             font-size: 0.9rem;
         }
+
         .api-warning a {
             color: #f87171;
             font-weight: 600;
         }
     </style>
 </head>
+
 <body>
+    <!-- Auth UI -->
+    <div class="auth-container" id="authContainer">
+        <a href="/login" class="auth-btn">Login</a>
+    </div>
+
     <!-- Animated background -->
     <div class="bg-orb bg-orb-1"></div>
     <div class="bg-orb bg-orb-2"></div>
@@ -259,7 +376,7 @@
         <!-- API Key Warning -->
         <div class="api-warning" id="apiWarning">
             <p class="api-warning-text">
-                ⚠️ API keys not configured. <a href="/settings">Set up your keys</a> to get started.
+                ⚠️ API keys not configured. <a href="/setup">Start the guided setup</a> to get started (about 10 minutes).
             </p>
         </div>
 
@@ -269,7 +386,7 @@
                 <span class="mode-icon">🎙️</span>
                 <h2 class="mode-title">Host Mode</h2>
                 <p class="mode-description">
-                    Broadcast your translated voice to an audience. 
+                    Broadcast your translated voice to an audience.
                     Perfect for lectures, presentations, and live events.
                 </p>
                 <span class="mode-badge">Multiple Listeners</span>
@@ -279,14 +396,14 @@
                 <span class="mode-icon">🎧</span>
                 <h2 class="mode-title">Personal Mode</h2>
                 <p class="mode-description">
-                    Point your phone at a speaker and hear real-time 
+                    Point your phone at a speaker and hear real-time
                     translation through your earbuds. Just for you.
                 </p>
                 <span class="mode-badge">Private Use</span>
             </a>
         </div>
 
-        <!-- Settings Link -->
+        <!-- Settings Link (keys, guided setup and translation context all live there) -->
         <a href="/settings" class="settings-link">
             ⚙️ Settings & API Keys
         </a>
@@ -297,23 +414,51 @@
         </footer>
     </div>
 
-    <script>
-        // Check if API keys are configured
-        document.addEventListener('DOMContentLoaded', () => {
-            const keys = localStorage.getItem('rt_api_keys');
-            if (!keys) {
-                document.getElementById('apiWarning').classList.add('show');
+    <script type="module">
+        import { onAuthStateChanged, signOut, getApiKeys } from '/static/js/auth.js';
+
+        // Auth state listener
+        onAuthStateChanged(async (user) => {
+            const container = document.getElementById('authContainer');
+            if (user) {
+                // Logged in
+                container.innerHTML = `
+                    <div class="user-info">
+                        ${user.photoURL ? `<img src="${user.photoURL}" alt="" class="user-avatar">` : ''}
+                        <span class="user-email">${user.displayName || user.email}</span>
+                        <button id="logoutBtn" class="logout-btn">Logout</button>
+                    </div>
+                `;
+                document.getElementById('logoutBtn').addEventListener('click', async () => {
+                    await signOut();
+                    window.location.reload();
+                });
+
+                // Check API keys from cloud
+                const apiKeys = await getApiKeys();
+                if (!apiKeys || !apiKeys.deepgram || !apiKeys.openai) {
+                    document.getElementById('apiWarning').classList.add('show');
+                }
             } else {
-                try {
-                    const parsed = JSON.parse(keys);
-                    if (!parsed.deepgram || !parsed.openai) {
+                // Logged out
+                container.innerHTML = `<a href="/login" class="auth-btn">Login</a>`;
+                // Check local storage for API keys (for unauthenticated users)
+                const keys = localStorage.getItem('rt_api_keys');
+                if (!keys) {
+                    document.getElementById('apiWarning').classList.add('show');
+                } else {
+                    try {
+                        const parsed = JSON.parse(keys);
+                        if (!parsed.deepgram || !parsed.openai) {
+                            document.getElementById('apiWarning').classList.add('show');
+                        }
+                    } catch (e) {
                         document.getElementById('apiWarning').classList.add('show');
                     }
-                } catch (e) {
-                    document.getElementById('apiWarning').classList.add('show');
                 }
             }
         });
     </script>
 </body>
+
 </html>

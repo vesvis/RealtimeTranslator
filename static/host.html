@@ -418,26 +418,76 @@
                         <option value="elevenlabs">ElevenLabs (Best)</option>
                         <option value="openai">OpenAI (Cheaper)</option>
                         <option value="deepgram">Deepgram</option>
+                        <option value="inworld">Inworld (Budget)</option>
                     </select>
                 </div>
-            </div>
 
-            <div class="audio-section">
-                <div class="audio-label">🎤 Microphone Level</div>
-                <div class="audio-level">
-                    <div id="audioLevel" class="audio-level-bar"></div>
+                <!-- Speaker Management -->
+                <div
+                    style="grid-column: 1 / -1; margin-top: 10px; border-top: 1px solid var(--border-subtle); padding-top: 15px;">
+                    <div
+                        style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                        <label class="config-label" style="font-size: 0.9rem;">Speakers</label>
+                        <button id="addSpeakerBtn" type="button"
+                            style="background: rgba(34, 197, 94, 0.2); border: 1px solid rgba(34, 197, 94, 0.4); color: var(--accent-green); padding: 4px 10px; border-radius: 6px; cursor: pointer; font-size: 0.8rem;">+
+                            Add Speaker</button>
+                    </div>
+                    <div id="speakersList" style="display: flex; flex-direction: column; gap: 10px;">
+                        <!-- Speakers will be added here -->
+                    </div>
+                </div>
+
+                <div class="audio-section">
+                    <div class="audio-label">🎤 Microphone Level</div>
+                    <div class="audio-level">
+                        <div id="audioLevel" class="audio-level-bar"></div>
+                    </div>
                 </div>
             </div>
-        </div>
 
-        <!-- Transcript -->
-        <div class="transcript-card">
-            <h2 class="transcript-title">📜 Live Transcript</h2>
-            <div id="transcript" class="transcript-content">
-                <p style="color: var(--text-muted);">Transcript will appear here when broadcasting...</p>
+            <!-- Transcript -->
+            <div class="transcript-card">
+                <h2 class="transcript-title">📜 Live Transcript</h2>
+                <div id="transcript" class="transcript-content">
+                    <p style="color: var(--text-muted);">Transcript will appear here when broadcasting...</p>
+                </div>
             </div>
-        </div>
     </main>
+
+    <!-- Optional auth - sync from cloud if logged in -->
+    <script type="module">
+        import { onAuthStateChanged, getApiKeys, requireAuth, auth } from '/static/js/auth.js';
+
+        // Hosting requires sign-in. The server verifies this token; the page check is only for convenience.
+        window.rtGetIdToken = async () => {
+            await auth.authStateReady();
+            return auth.currentUser ? auth.currentUser.getIdToken() : null;
+        };
+
+        // Send visitors who are not signed in to the login page (they return here afterwards)
+        fetch('/api/config')
+            .then(r => r.json())
+            .catch(() => ({ host_login_required: true }))
+            .then(cfg => { if (cfg.host_login_required !== false) requireAuth(); });
+
+        // Load API keys from the cloud when logged in
+        onAuthStateChanged(async (user) => {
+            if (user) {
+                // User is logged in - load API keys from Firestore
+                const cloudKeys = await getApiKeys();
+                if (cloudKeys) {
+                    // Sync to localStorage for compatibility with existing code
+                    localStorage.setItem('rt_api_keys', JSON.stringify({
+                        deepgram: cloudKeys.deepgram || '',
+                        openai: cloudKeys.openai || '',
+                        elevenlabs: cloudKeys.elevenlabs || '',
+                        fish_audio: cloudKeys.fishAudio || ''
+                    }));
+                }
+            }
+            // If not logged in, just use localStorage (existing behavior)
+        });
+    </script>
 
     <script>
         // State
@@ -447,6 +497,7 @@
         let audioContext = null;
         let analyser = null;
         let statusInterval = null;
+        let micStream = null;
 
         // DOM
         const startBtn = document.getElementById('startBtn');
@@ -457,6 +508,141 @@
         const audioLevel = document.getElementById('audioLevel');
         const transcript = document.getElementById('transcript');
         const errorMessage = document.getElementById('errorMessage');
+        const ttsService = document.getElementById('ttsService');
+        const speakersList = document.getElementById('speakersList');
+        const addSpeakerBtn = document.getElementById('addSpeakerBtn');
+
+        // State for voices
+        let availableVoices = [];
+
+        // Load voices on startup, starting from the voice service of the server's tier
+        // (TRANSLATOR_TIER=premium|budget). You can still pick another service here.
+        fetch('/api/config')
+            .then(r => r.json())
+            .then(cfg => {
+                if (cfg.tts_provider && ttsService.querySelector(`option[value="${cfg.tts_provider}"]`)) {
+                    ttsService.value = cfg.tts_provider;
+                }
+                console.log('Server tier:', cfg.tier, '| STT:', cfg.stt_provider, '| translation:', cfg.translation_model, '| voice:', cfg.tts_provider);
+            })
+            .catch(() => { })
+            .finally(() => loadVoices(ttsService.value));
+
+        // Update voices when service changes
+        ttsService.addEventListener('change', () => {
+            loadVoices(ttsService.value);
+        });
+
+        // Add Speaker Button
+        addSpeakerBtn.addEventListener('click', () => {
+            addSpeakerRow();
+        });
+
+        async function loadVoices(service) {
+            try {
+                const url = `/api/voices?service=${encodeURIComponent(service)}`;
+
+                // Send the key in a header (never in the URL, so it stays out of logs/history)
+                const keys = checkApiKeys();
+                const headers = {};
+                if (keys && keys[service]) {
+                    headers['X-API-Key'] = keys[service];
+                }
+
+                const res = await fetch(url, { headers });
+                const data = await res.json();
+
+                if (data.voices && data.voices.length > 0) {
+                    availableVoices = data.voices;
+                } else {
+                    availableVoices = [];
+                }
+            } catch (e) {
+                console.error("Error loading voices:", e);
+                alert(`Error loading voices: ${e.message}. Check console for details.`);
+                availableVoices = [];
+            } finally {
+                updateAllSpeakerDropdowns();
+            }
+        }
+
+        function createVoiceOptions(selectedValue) {
+            if (!availableVoices.length) return '<option value="" disabled>Loading/No Voices</option>';
+
+            return availableVoices.map(v => {
+                const desc = v.description ? ` (${v.description})` : '';
+                const isSelected = v.id === selectedValue ? 'selected' : '';
+                return `<option value="${v.id}" ${isSelected}>${v.name}${desc}</option>`;
+            }).join('');
+        }
+
+        function updateAllSpeakerDropdowns() {
+            // Re-render dropdowns for existing rows preserving selection if possible
+            const rows = speakersList.querySelectorAll('.speaker-row');
+            if (rows.length === 0) {
+                // Initialize with Main Speaker if empty
+                addSpeakerRow(0, "Speaker", true);
+                return;
+            }
+
+            rows.forEach(row => {
+                const select = row.querySelector('select');
+                const currentVal = select.value;
+                select.innerHTML = createVoiceOptions(currentVal);
+                // If current val not in new list, select first
+                if (currentVal && !availableVoices.some(v => v.id === currentVal)) {
+                    select.selectedIndex = 0;
+                } else if (!currentVal && availableVoices.length > 0) {
+                    select.selectedIndex = 0;
+                }
+            });
+        }
+
+        function addSpeakerRow(id = null, name = null, isMain = false) {
+            const currentCount = speakersList.children.length;
+            const speakerId = id !== null ? id : currentCount;
+            const speakerName = name || (speakerId === 0 ? "Main Speaker" : `Contributor ${speakerId}`);
+
+            const row = document.createElement('div');
+            row.className = 'speaker-row';
+            row.dataset.id = speakerId;
+            row.style.cssText = "display: flex; gap: 10px; align-items: center; background: rgba(255,255,255,0.05); padding: 8px; border-radius: 8px;";
+
+            row.innerHTML = `
+                <div style="width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; background: rgba(99, 102, 241, 0.2); border-radius: 50%; border: 1px solid var(--border-subtle); color: var(--accent-purple); font-weight: bold; flex-shrink: 0;">
+                    ${speakerId}
+                </div>
+                <div style="flex: 1;">
+                     <div style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 2px;">${speakerName}</div>
+                     <select class="speaker-voice-select" style="width: 100%; padding: 6px; background: rgba(0,0,0,0.3); border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-primary); font-size: 0.9rem;">
+                         ${createVoiceOptions()}
+                     </select>
+                </div>
+                ${!isMain ? `<button class="remove-speaker-btn" style="background: none; border: none; color: var(--accent-red); cursor: pointer; font-size: 1.2rem; opacity: 0.7; padding: 0 4px;">&times;</button>` : ''}
+            `;
+
+            if (!isMain) {
+                row.querySelector('.remove-speaker-btn').addEventListener('click', () => {
+                    row.remove();
+                    renumberSpeakers();
+                });
+            }
+
+            speakersList.appendChild(row);
+        }
+
+        function renumberSpeakers() {
+            const rows = speakersList.querySelectorAll('.speaker-row');
+            rows.forEach((row, index) => {
+                row.dataset.id = index;
+                const badge = row.querySelector('div:first-child');
+                badge.textContent = index;
+                const nameLabel = row.querySelector('div:nth-child(2) > div');
+                if (index > 0 && nameLabel.textContent.startsWith("Contributor")) {
+                    nameLabel.textContent = `Contributor ${index}`;
+                }
+            });
+        }
 
         // Update share URL on session ID change
         sessionId.addEventListener('input', updateShareUrl);
@@ -467,6 +653,7 @@
             const baseUrl = window.location.origin;
             shareUrl.value = `${baseUrl}/listen/${id}`;
         }
+
 
         function copyUrl() {
             shareUrl.select();
@@ -480,13 +667,13 @@
         function checkApiKeys() {
             const keys = localStorage.getItem('rt_api_keys');
             if (!keys) {
-                showError('Please configure your API keys in Settings first.');
+                showSetupError('Your API keys are not set up yet.');
                 return null;
             }
             try {
                 const parsed = JSON.parse(keys);
                 if (!parsed.deepgram || !parsed.openai) {
-                    showError('Missing required API keys. Please configure in Settings.');
+                    showSetupError('A required API key is missing.');
                     return null;
                 }
                 return parsed;
@@ -498,6 +685,17 @@
 
         function showError(msg) {
             errorMessage.textContent = msg;
+            errorMessage.classList.add('show');
+        }
+
+        // Missing keys: point to the guided setup instead of leaving people to find Settings
+        function showSetupError(msg) {
+            errorMessage.textContent = msg + ' ';
+            const link = document.createElement('a');
+            link.href = '/setup';
+            link.textContent = 'Open the guided setup →';
+            link.style.cssText = 'color: inherit; font-weight: 600; text-decoration: underline;';
+            errorMessage.appendChild(link);
             errorMessage.classList.add('show');
         }
 
@@ -520,11 +718,20 @@
             const keys = checkApiKeys();
             if (!keys) return;
 
+            // Sign-in token for the server (null if not signed in - the server then decides)
+            let idToken = null;
+            try {
+                idToken = window.rtGetIdToken ? await window.rtGetIdToken() : null;
+            } catch (e) {
+                console.error('Could not get sign-in token:', e);
+            }
+
             try {
                 // Get microphone
                 const stream = await navigator.mediaDevices.getUserMedia({
                     audio: { echoCancellation: true, noiseSuppression: true, sampleRate: 16000 }
                 });
+                micStream = stream;
 
                 // Audio level meter
                 audioContext = new AudioContext();
@@ -532,7 +739,6 @@
                 analyser = audioContext.createAnalyser();
                 analyser.fftSize = 256;
                 source.connect(analyser);
-                updateAudioLevel();
 
                 // Connect WebSocket
                 const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -550,20 +756,33 @@
                     // Get translation context from localStorage
                     const translationContext = localStorage.getItem('rt_context') || '';
 
+                    // Collect speakers configuration
+                    const speakers = {};
+                    const rows = speakersList.querySelectorAll('.speaker-row');
+                    rows.forEach(row => {
+                        const id = parseInt(row.dataset.id);
+                        const voiceId = row.querySelector('select').value;
+                        if (voiceId) {
+                            speakers[id] = voiceId;
+                        }
+                    });
+
                     // Send config
                     ws.send(JSON.stringify({
                         type: 'config',
+                        id_token: idToken,
                         api_keys: keys,
                         source_lang: document.getElementById('sourceLang').value,
                         target_lang: document.getElementById('targetLang').value,
                         tts_service: tts,
+                        speakers: speakers, // Send map of id -> voice_id
                         context: translationContext
                     }));
 
                     // Start recording
                     mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
                     mediaRecorder.ondataavailable = (e) => {
-                        if (e.data.size > 0 && ws.readyState === WebSocket.OPEN) {
+                        if (e.data.size > 0 && ws && ws.readyState === WebSocket.OPEN) {
                             ws.send(e.data);
                         }
                     };
@@ -571,6 +790,7 @@
 
                     isBroadcasting = true;
                     updateUI();
+                    updateAudioLevel();  // must start after isBroadcasting is true
                     startStatusPolling();
                 };
 
@@ -613,6 +833,11 @@
             audioContext?.close();
             clearInterval(statusInterval);
 
+            // Release the microphone so the browser's recording indicator turns off
+            micStream?.getTracks().forEach(t => t.stop());
+            micStream = null;
+            listenerCount.textContent = 0;
+
             ws = null;
             audioContext = null;
             updateUI();
@@ -648,7 +873,16 @@
             }
             const line = document.createElement('div');
             line.className = 'transcript-line';
-            line.innerHTML = `<span class="transcript-speaker">[${speaker}]</span> ${text}`;
+
+            const speakerSpan = document.createElement('span');
+            speakerSpan.className = 'transcript-speaker';
+            speakerSpan.textContent = `[${speaker}]`;
+
+            const textNode = document.createTextNode(` ${text}`);
+
+            line.appendChild(speakerSpan);
+            line.appendChild(textNode);
+
             if (type === 'translation') {
                 line.style.color = 'var(--text-primary)';
             }
@@ -657,13 +891,7 @@
         }
 
         function startStatusPolling() {
-            statusInterval = setInterval(async () => {
-                try {
-                    const res = await fetch('/api/producer/status');
-                    const data = await res.json();
-                    listenerCount.textContent = data.listener_count || 0;
-                } catch (e) { }
-            }, 2000);
+            // Deprecated: Status updates are now pushed via WebSocket
         }
     </script>
 </body>

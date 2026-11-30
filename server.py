@@ -1,56 +1,82 @@
 """
-Integrated Realtime Translator Server
+Realtime Translator Server
 
-Single server that:
-1. Captures microphone audio via PyAudio
+Web-based translation server that:
+1. Receives audio from browser via WebSocket
 2. Transcribes via Deepgram
 3. Translates via OpenAI
-4. Generates TTS via ElevenLabs
-5. Broadcasts to web listeners via WebSocket
+4. Generates TTS via ElevenLabs/OpenAI/Deepgram
+5. Broadcasts to listeners via WebSocket
 """
 
 import os
-import sys
 import json
 import asyncio
 import time
 import base64
 import uuid
-import threading
+import re
 from datetime import datetime
 from typing import Dict, Optional, Set
 from dataclasses import dataclass, field
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Header, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, FileResponse
 from dotenv import load_dotenv
-import numpy as np
-
-# Check for pyaudio
-try:
-    import pyaudio
-except ImportError:
-    print("PyAudio not installed. Installing...")
-    import subprocess
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "pyaudio"])
-    import pyaudio
+import httpx
 
 from deepgram import DeepgramClient, LiveTranscriptionEvents, LiveOptions
 from openai import AsyncOpenAI
 from elevenlabs.client import ElevenLabs
-from fish_audio_sdk import Session as FishAudioSession, TTSRequest
+# Fish audio removed
 
-# Load environment variables
+
+# Load environment variables (for server config only, NOT for default API keys in strict BYOK mode)
 load_dotenv(override=True)
 
-# ============== Configuration ==============
+# Provider tiers (TRANSLATOR_TIER=premium|budget) - must be imported after load_dotenv()
+import providers
 
-# Audio settings
-SAMPLE_RATE = 16000
-CHANNELS = 1
-CHUNK_SIZE = 4096
-FORMAT = pyaudio.paInt16
+# ============== Host Authentication ==============
+
+# Firebase project whose sign-in tokens are accepted for hosting (same project as static/js/auth.js)
+FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "realtimetranslator-b89fe")
+
+# Hosting requires a signed-in user. Set HOST_LOGIN_REQUIRED=false only for local development.
+HOST_LOGIN_REQUIRED = os.getenv("HOST_LOGIN_REQUIRED", "true").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _verify_firebase_token_sync(token: str) -> Optional[str]:
+    """Verify a Firebase ID token and return the user's uid (blocking - fetches Google's public certs)."""
+    from google.oauth2 import id_token as google_id_token
+    from google.auth.transport import requests as google_requests
+
+    # Checks signature (Google's securetoken certs), expiry and audience (= our project ID)
+    claims = google_id_token.verify_firebase_token(
+        token, google_requests.Request(), audience=FIREBASE_PROJECT_ID
+    )
+    if not claims:
+        return None
+    if claims.get("iss") != f"https://securetoken.google.com/{FIREBASE_PROJECT_ID}":
+        return None
+    uid = claims.get("sub") or claims.get("user_id")
+    return uid if isinstance(uid, str) and uid else None
+
+
+async def verify_host_token(token) -> Optional[str]:
+    """Return the signed-in user's uid for a valid Firebase ID token, otherwise None."""
+    if not token or not isinstance(token, str) or len(token) > 8192:
+        return None
+    try:
+        return await asyncio.to_thread(_verify_firebase_token_sync, token)
+    except Exception as e:
+        # Invalid/expired/forged token, or Google's certs unreachable. Never log the token itself.
+        print(f"Host login check failed: {type(e).__name__}")
+        return None
+
+# ============== Configuration ==============
 
 # Available languages (code, name, deepgram_code)
 LANGUAGES = [
@@ -71,17 +97,7 @@ LANGUAGES = [
     ("hi", "Hindi", "hi"),
 ]
 
-# Available ElevenLabs voices (id, name, description)
-BUILTIN_VOICES = [
-    ("29vD33N1CtxCmqQRPOHJ", "Drew", "Male - Main Speaker"),
-    ("bIHbv24MWmeRgasZH58o", "Will", "Male - Relaxed, Casual"),
-    ("iP95p4xoKVk53GoZ742B", "Chris", "Male - Friendly, Down-to-Earth"),
-    ("CwhRBWXzGAHq8TQ4Fs17", "Roger", "Male - Laid-Back"),
-    ("UgBBYS2sOqTuMpoF3BR0", "Mark", "Male - Natural"),
-    ("nPczCjzI2devNBz1zQrb", "Brian", "Male - Deep, Comforting"),
-    ("onwK4e9ZLuTAKqWW03F9", "Daniel", "Male - British, Steady"),
-    ("JBFqnCBsd6RMkjVDRZzb", "George", "Male - British, Warm"),
-]
+
 
 # Available OpenAI voices (male first, female at end)
 OPENAI_VOICES = [
@@ -95,49 +111,6 @@ OPENAI_VOICES = [
 
 # Available Fish Audio voices (Reference IDs)
 # Users can add more via custom_voices.json
-FISH_AUDIO_VOICES = [
-    ("bf322df2096a46f18c579d0baa36f41d", "Adrian", "A steady narrator"), 
-    ("79d0bd3e4e5444b18f7b6d89b5927bf1", "Jordan", "A motivational speaker"),
-    ("536d3a5e000945adb7038665781a4aca", "Ethan", "A curious explorer"),
-]
-def load_custom_voices():
-    """Load custom voices from custom_voices.json if it exists."""
-    custom_file = os.path.join(os.path.dirname(__file__), "custom_voices.json")
-    try:
-        with open(custom_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            custom = data.get("custom_voices", [])
-            return [(v["id"], v["name"], v.get("description", "Custom")) for v in custom]
-    except FileNotFoundError:
-        return []
-    except (json.JSONDecodeError, KeyError) as e:
-        print(f"Warning: Error loading custom_voices.json: {e}")
-        return []
-
-# Merge custom voices (at top) with built-in voices
-VOICES = load_custom_voices() + BUILTIN_VOICES
-
-# Speaker voice mapping for diarization (speaker_id -> voice_id)
-# Names are set dynamically via get_speaker_name()
-
-SPEAKER_VOICES_ELEVENLABS = {
-    0: "29vD33N1CtxCmqQRPOHJ",  # Main speaker - Drew voice
-    1: "bIHbv24MWmeRgasZH58o",  # Contributor 1 - Will voice
-    2: "iP95p4xoKVk53GoZ742B",  # Contributor 2 - Chris voice
-}
-
-SPEAKER_VOICES_OPENAI = {
-    0: "onyx",   # Main
-    1: "fable",  # Contributor 1
-    2: "echo",   # Contributor 2
-}
-
-SPEAKER_VOICES_FISH_AUDIO = {
-    0: "bf322df2096a46f18c579d0baa36f41d",  # Adrian (Main default)
-    1: "79d0bd3e4e5444b18f7b6d89b5927bf1",  # Jordan
-    2: "536d3a5e000945adb7038665781a4aca",  # Ethan
-}
-
 # Available Deepgram TTS voices (Aura-2 models, male first)
 DEEPGRAM_VOICES = [
     ("aura-2-orion-en", "Orion", "Male - Strong, Confident"),
@@ -152,14 +125,184 @@ DEEPGRAM_VOICES = [
     ("aura-2-luna-en", "Luna", "Female - Calm"),
 ]
 
-SPEAKER_VOICES_DEEPGRAM = {
-    0: "aura-2-orion-en",   # Main - Orion (confident male)
-    1: "aura-2-arcas-en",   # Contributor 1 - Arcas (warm male)
-    2: "aura-2-apollo-en",  # Contributor 2 - Apollo (professional male)
+# Deepgram Voice Map: Maps Target Language -> Default Voice ID
+# Used when translating TO these languages with Deepgram TTS
+DEEPGRAM_VOICE_MAP = {
+    # Spanish
+    "es": "aura-2-luna-es",  # Female default
+    # French
+    "fr": "aura-2-luna-fr",  # Female default (verifying exact ID, usually aura-luna-fr or similar)
+    # German
+    "de": "aura-2-luna-de",  # Female default
+    # Fallback to English or other languages as needed
 }
 
-# Current active map (defaults to ElevenLabs)
-SPEAKER_VOICES = SPEAKER_VOICES_ELEVENLABS
+# Note: Ideally we would map (VoiceName, TargetLang) -> SpecificVoiceID
+# But simpler is just ensuring we don't send English voice to Spanish TTS endpoint
+
+
+# Merge custom voices (at top) with fetched (logic handled in get_voices)
+# VOICES is now just custom voices as base
+def load_custom_voices():
+    """Load custom voices from custom_voices.json if it exists."""
+    custom_file = os.path.join(os.path.dirname(__file__), "custom_voices.json")
+    try:
+        with open(custom_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            custom = data.get("custom_voices", [])
+            return [(v["id"], v["name"], v.get("description", "Custom")) for v in custom]
+    except FileNotFoundError:
+        return []
+    except (json.JSONDecodeError, KeyError) as e:
+        print(f"Warning: Error loading custom_voices.json: {e}")
+        return []
+
+VOICES = load_custom_voices()
+
+# Voice Cache
+# { "service_name": [voices], "timestamp": time.time() }
+VOICE_CACHE = {}
+
+async def cache_voices(api_keys: dict = None):
+    """Fetch and cache voices from all services.
+    
+    Args:
+        api_keys: Dict of API keys to use for fetching
+    """
+    if not api_keys:
+        return
+
+    print("🔄 Pre-fetching voices...")
+    
+    # ElevenLabs
+    if api_keys.get("elevenlabs"):
+        el_voices = await fetch_elevenlabs_voices_api(api_keys["elevenlabs"])
+        VOICE_CACHE["elevenlabs"] = el_voices
+        print(f"✅ ElevenLabs voices cached: {len(el_voices)}")
+    
+    # Deepgram
+    if api_keys.get("deepgram"):
+        dg_voices = await fetch_deepgram_voices_api(api_keys["deepgram"])
+        VOICE_CACHE["deepgram"] = dg_voices
+        print(f"✅ Deepgram voices cached: {len(dg_voices)}")
+
+# API-Key based cache for BYOK scenarios
+# Key: "service:api_key_last_4_chars" (simple) or full key hash
+# Value: (timestamp, [voices])
+API_VOICE_CACHE = {}
+
+async def get_cached_voices(service: str, api_key: str):
+    """Get voices from cache if available and fresh (1 hour)."""
+    if not api_key: return None
+    
+    # Use full key for cache key to be safe, but obscured in logs
+    cache_key = f"{service}:{api_key}"
+    
+    if cache_key in API_VOICE_CACHE:
+        ts, voices = API_VOICE_CACHE[cache_key]
+        if time.time() - ts < 3600: # 1 hour TTL
+            return voices
+    return None
+
+async def set_cached_voices(service: str, api_key: str, voices: list):
+    """Cache voices for 1 hour."""
+    if not api_key: return
+    cache_key = f"{service}:{api_key}"
+    API_VOICE_CACHE[cache_key] = (time.time(), voices)
+
+
+
+async def fetch_elevenlabs_voices_api(api_key: str):
+    """Fetch voices from ElevenLabs API."""
+    if not api_key or api_key == "dummy_key":
+        return []
+        
+    # Check cache
+    cached = await get_cached_voices("elevenlabs", api_key)
+    if cached:
+        return cached
+        
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.get(
+                "https://api.elevenlabs.io/v1/voices", 
+                headers={"xi-api-key": api_key},
+                timeout=10.0
+            )
+            if response.status_code == 200:
+                data = response.json()
+                # Format: (id, name, description)
+                voices = []
+                for v in data.get("voices", []):
+                    # Use labels or description if available
+                    desc = v.get("labels", {}).get("description") or v.get("category", "generated")
+                    gender = v.get("labels", {}).get("gender", "")
+                    accent = v.get("labels", {}).get("accent", "")
+                    if gender or accent:
+                        desc = f"{gender} {accent} - {desc}"
+                    
+                    voices.append((v["voice_id"], v["name"], desc))
+                
+                # Update cache
+                await set_cached_voices("elevenlabs", api_key, voices)
+                return voices
+    except Exception as e:
+        print(f"Error fetching ElevenLabs voices: {e}")
+    
+    return []
+
+async def fetch_deepgram_voices_api(api_key: str):
+    """Fetch voices from Deepgram API (Aura models)."""
+    # Use hardcoded list as fallback/base
+    base_voices = DEEPGRAM_VOICES
+    
+    if not api_key or api_key == "dummy_key":
+        return base_voices
+        
+    # Check cache
+    cached = await get_cached_voices("deepgram", api_key)
+    if cached:
+        return cached
+        
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.get(
+                "https://api.deepgram.com/v1/models?tier=aura", 
+                headers={"Authorization": f"Token {api_key}"},
+                timeout=10.0
+            )
+            if response.status_code == 200:
+                data = response.json()
+                models = data.get("models", [])
+                
+                voices = []
+                # Map ID suffix to description from our hardcoded list for better UX
+                # e.g. "aura-2-orion-en" -> "Male - Strong, Confident"
+                desc_map = {v[0]: v[2] for v in base_voices}
+                seen_ids = set()
+                
+                for m in models:
+                    mid = m.get("model_id") or m.get("canonical_name")
+                    if not mid or mid in seen_ids:
+                        continue
+                    
+                    name = m.get("name", mid).replace("Aura ", "").replace(" English", "")
+                    seen_ids.add(mid)
+                    
+                    # Try to find a nice description, otherwise default
+                    desc = desc_map.get(mid, "Deepgram Aura")
+                    
+                    voices.append((mid, name, desc))
+                
+                if voices:
+                    # Update cache
+                    await set_cached_voices("deepgram", api_key, voices)
+                    return voices
+    except Exception as e:
+        print(f"Error fetching Deepgram voices: {e}")
+        
+    return base_voices
+
 
 # ============== Translation Prompts ==============
 
@@ -210,142 +353,334 @@ def get_prompt(prompt_key: str) -> str:
     """Get a translation prompt by key."""
     if prompt_key in TRANSLATION_PROMPTS:
         return TRANSLATION_PROMPTS[prompt_key]["prompt"]
-    return TRANSLATION_PROMPTS.get("default", {}).get("prompt", DEFAULT_TRANSLATION_PROMPT)
+    return TRANSLATION_PROMPTS.get("default", {}).get("prompt", DEFAULT_PROMPT["prompt"])
 
 # Runtime config (set by interactive menu)
-config = {
-    "source_lang": "tr",
-    "source_lang_name": "Turkish",
-    "target_lang": "en",
-    "target_lang_name": "English",
-    "voice_id": "29vD33N1CtxCmqQRPOHJ",
-    "voice_name": "Drew",
-    "mic_device_index": None,  # None = default device
-    "mic_device_name": "Default",
-    "prompt_key": "risale_i_nur",  # Key for selected translation prompt
-    "session_id": "LECTURE",  # Custom session ID for persistent listener links
-    "main_speaker_name": "Speaker",  # Name displayed for main speaker
-    "enable_review_pass": False,  # Enable second-pass translation review
-    "translation_model": "gpt-4o-mini",  # Model for translation (gpt-4o or gpt-4o-mini)
-    "tts_service": "elevenlabs",  # Service: elevenlabs, openai, fish_audio, deepgram
-    "tts_speed": 0.8,  # Speech speed (0.7-1.2 for ElevenLabs, 0.25-4.0 for OpenAI)
-}
+@dataclass
+class Session:
+    """Represents a translation session"""
+    id: str
+    source_lang: str = "tr"
+    target_lang: str = "en"
+    source_lang_name: str = "Turkish"
+    target_lang_name: str = "English"
+    voice_id: str = "29vD33N1CtxCmqQRPOHJ"
+    is_live: bool = False
+    created_at: datetime = field(default_factory=datetime.now)
+    listener_ws_set: Set[WebSocket] = field(default_factory=set)
+    speaker_map: Dict[int, str] = field(default_factory=dict)  # speaker_id -> voice_id mapping
+    
+    # Session-specific API keys (Straight BYOK - No fallback)
+    api_keys: Dict[str, str] = field(default_factory=dict)
+    
+    # Session-specific config
+    config: Dict[str, any] = field(default_factory=dict)
+    
+    # Context buffer (per session)
+    translation_context: list = field(default_factory=list)
+    context_buffer_size: int = 5
 
-def get_speaker_name(speaker_id: int) -> str:
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "source_lang": self.source_lang,
+            "target_lang": self.target_lang,
+            "source_lang_name": self.source_lang_name,
+            "target_lang_name": self.target_lang_name,
+            "is_live": self.is_live,
+            "listener_count": len(self.listener_ws_set),
+            "created_at": self.created_at.isoformat()
+        }
+
+# Active sessions: session_id -> Session
+sessions: Dict[str, Session] = {}
+
+
+def validate_session_id(session_id: str) -> str:
+    """Validate and sanitize session ID to prevent path traversal.
+    
+    Args:
+        session_id: The session ID to validate
+        
+    Returns:
+        Sanitized session ID
+        
+    Raises:
+        HTTPException: If session ID is invalid
+    """
+    if not session_id:
+        raise HTTPException(status_code=400, detail="Session ID required")
+    
+    # Allow only alphanumeric, underscores, and hyphens
+    sanitized = re.sub(r'[^a-zA-Z0-9_-]', '', session_id)
+    
+    if not sanitized:
+         raise HTTPException(status_code=400, detail="Invalid Session ID")
+         
+    return sanitized.upper()
+
+
+def get_session(session_id: str) -> Optional[Session]:
+    """Get session by ID."""
+    return sessions.get(session_id.upper())
+
+def get_speaker_name(speaker_id: int, session: Session = None, config_dict: dict = None) -> str:
     """Get display name for a speaker based on ID."""
+    cfg = config_dict or (session.config if session else {})
     if speaker_id == 0:
-        return config.get("main_speaker_name", "Speaker")
+        return cfg.get("main_speaker_name", "Speaker")
     else:
         return f"Contributor {speaker_id}"
 
-def get_speaker_voice(speaker_id: int) -> str:
-    """Get voice ID for a speaker based on current service configuration.
+def get_speaker_voice(speaker_id: int, session: Session = None, config_dict: dict = None) -> str:
+    """Get voice ID for a speaker based on session configuration."""
     
-    For main speaker (0), uses the voice selected in GUI (ElevenLabs only) or default for other services.
-    For contributors, uses the predefined per-service mapping.
-    """
-    service = config.get("tts_service", "elevenlabs")
+    # Priority: Session map -> Config fallback -> Service Default
     
-    if service == "openai":
-        return SPEAKER_VOICES_OPENAI.get(speaker_id, SPEAKER_VOICES_OPENAI[0])
+    # Check active session for dynamic mapping
+    if session and speaker_id in session.speaker_map:
+        return session.speaker_map[speaker_id]
+    
+    # Use provided config or session config
+    cfg = config_dict or (session.config if session else {})
+    
+    # Checking personal mode config fallback
+    if speaker_id == 0 and cfg.get("voice_id"):
+        vid = cfg.get("voice_id")
+        service = cfg.get("tts_service", "elevenlabs")
         
-    elif service == "fish_audio":
-        return SPEAKER_VOICES_FISH_AUDIO.get(speaker_id, SPEAKER_VOICES_FISH_AUDIO[0])
+        # Validate OpenAI voices
+        if service == "openai":
+            valid_voices = {"alloy", "echo", "fable", "onyx", "nova", "shimmer", "ash", "sage", "coral"}
+            if vid not in valid_voices:
+                return "onyx" # Fallback to valid voice if mismatched
+        
+        return vid
+        
+    # Service defaults if no specific mapping found
+    service = cfg.get("tts_service", "elevenlabs")
+    target_lang = cfg.get("target_lang", "en")
     
-    elif service == "deepgram":
-        return SPEAKER_VOICES_DEEPGRAM.get(speaker_id, SPEAKER_VOICES_DEEPGRAM[0])
+    if service == "deepgram":
+        # Check for language-specific mapping
+        if target_lang in DEEPGRAM_VOICE_MAP:
+             return DEEPGRAM_VOICE_MAP[target_lang]
+             
+        return "aura-2-orion-en" # Orion default
     
-    # ElevenLabs - use config voice for main speaker, predefined for others
-    if speaker_id == 0:
-        return config.get("voice_id", SPEAKER_VOICES_ELEVENLABS[0])
-    return SPEAKER_VOICES_ELEVENLABS.get(speaker_id, SPEAKER_VOICES_ELEVENLABS[0])
+    elif service == "openai":
+        return "onyx" # Default fallback
+        
+    if service == "inworld":
+        return cfg.get("voice_id") or providers.INWORLD_DEFAULT_VOICE
+        
+    # ElevenLabs - use config voice for main speaker as last resort
+    return cfg.get("voice_id") or "29vD33N1CtxCmqQRPOHJ" # Drew default (also when no voice was chosen)
 
-# ============== API Clients ==============
-
-# Default keys from .env (used as fallback)
-_env_deepgram_key = os.getenv("DEEPGRAM_API_KEY")
-_env_openai_key = os.getenv("OPENAI_API_KEY")
-_env_elevenlabs_key = os.getenv("ELEVENLABS_API_KEY")
-_env_fish_audio_key = os.getenv("FISH_AUDIO_API_KEY")
-
-# Active API keys (can be overwritten by config)
-deepgram_key = _env_deepgram_key
-openai_key = _env_openai_key
-elevenlabs_key = _env_elevenlabs_key
-fish_audio_key = _env_fish_audio_key
-
-# API Clients (initialized with defaults, can be re-initialized)
-deepgram_client = DeepgramClient(deepgram_key or "dummy_key")
-openai_client = AsyncOpenAI(api_key=openai_key or "dummy_key")
-elevenlabs_client = ElevenLabs(api_key=elevenlabs_key or "dummy_key")
-# Fish Audio session is created per-request to handle async context properly
+# Removed global config and active_session
+# Removed global API clients
 
 
-def init_api_clients(user_keys: dict = None):
-    """Initialize or re-initialize API clients with user-provided keys.
-    
-    Args:
-        user_keys: Dict with keys like {"deepgram": "key", "openai": "key", ...}
-                   If a key is empty/None, falls back to .env value.
-    """
-    global deepgram_key, openai_key, elevenlabs_key, fish_audio_key
-    global deepgram_client, openai_client, elevenlabs_client
-    
-    if user_keys:
-        # Use user-provided keys if present, otherwise fall back to .env
-        deepgram_key = user_keys.get("deepgram") or _env_deepgram_key
-        openai_key = user_keys.get("openai") or _env_openai_key
-        elevenlabs_key = user_keys.get("elevenlabs") or _env_elevenlabs_key
-        fish_audio_key = user_keys.get("fish_audio") or _env_fish_audio_key
-    else:
-        # Use .env keys
-        deepgram_key = _env_deepgram_key
-        openai_key = _env_openai_key
-        elevenlabs_key = _env_elevenlabs_key
-        fish_audio_key = _env_fish_audio_key
-    
-    # Re-initialize clients with new keys
-    deepgram_client = DeepgramClient(deepgram_key or "dummy_key")
-    openai_client = AsyncOpenAI(api_key=openai_key or "dummy_key")
-    elevenlabs_client = ElevenLabs(api_key=elevenlabs_key or "dummy_key")
-    
-    print(f"🔑 API clients initialized (Deepgram: {'✓' if deepgram_key else '✗'}, "
-          f"OpenAI: {'✓' if openai_key else '✗'}, "
-          f"ElevenLabs: {'✓' if elevenlabs_key else '✗'}, "
-          f"Fish Audio: {'✓' if fish_audio_key else '✗'})")
 
-
-def check_api_keys(user_keys: dict = None):
-    """Validate that required API keys are present.
+def check_api_keys(user_keys: dict) -> bool:
+    """Validate that required API keys are present in the provided dictionary.
     
     Args:
-        user_keys: Optional dict of user-provided keys to validate
+        user_keys: Dict of user-provided keys to validate
+        
+    Returns:
+        bool: True if valid, False if missing required keys
     """
-    dg = (user_keys or {}).get("deepgram") or deepgram_key
-    oai = (user_keys or {}).get("openai") or openai_key
-    el = (user_keys or {}).get("elevenlabs") or elevenlabs_key
+    if not user_keys:
+        return False
+        
+    dg = user_keys.get("deepgram")
+    oai = user_keys.get("openai")
+    el = user_keys.get("elevenlabs")
     
     missing = []
-    if not dg or dg == "dummy_key":
-        missing.append("DEEPGRAM_API_KEY")
+    if providers.STT_PROVIDER == "soniox":
+        # Budget tier: Soniox key comes from the session or SONIOX_API_KEY
+        if not providers.resolve_key(user_keys, "soniox"):
+            print("Missing Soniox API key: set SONIOX_API_KEY in .env (STT provider is 'soniox')")
+            missing.append("soniox")
+    elif not dg or dg == "dummy_key":
+        missing.append("deepgram")
     if not oai or oai == "dummy_key":
-        missing.append("OPENAI_API_KEY")
+        missing.append("openai")
     
-    # ElevenLabs is optional if using other TTS
-    tts_service = config.get("tts_service", "elevenlabs")
-    if tts_service == "elevenlabs" and (not el or el == "dummy_key"):
-        missing.append("ELEVENLABS_API_KEY")
+    # ElevenLabs is optional if using other TTS, but we check if it's selected?
+    # For simplicity, we just check core ones or warn. 
+    # Strict BYOK: We need at least STT (Deepgram) and LLM (OpenAI)
     
     if missing:
-        print(f"⚠️  Missing API keys: {', '.join(missing)}")
-        print("   Please provide them in the GUI or .env file")
         return False
     return True
+
+# ============== Background Processing ==============
+
+# Minimum words required to process (filters out breathing, "um", etc.)
+MIN_WORDS_TO_PROCESS = 3
+
+@dataclass
+class ProcessingTask:
+    """Task for the translation queue."""
+    text: str
+    session_id: str # Store ID instead of session object to avoid circular dep issues in some contexts
+    speaker_id: int
+    history: list = field(default_factory=list)
+
+class TranslationProcessor:
+    """Background processor for translation and TTS tasks.
+    
+    Decouples the 'listen' loop from the 'process' loop.
+    Now designed to be instantiated PER SESSION or PER USER.
+    """
+    def __init__(self, session_obj):
+        self.queue = asyncio.Queue()
+        self.is_running = False
+        self.session = session_obj # Reference to the owner session
+        
+    def start(self):
+        """Start the background worker."""
+        if not self.is_running:
+            self.is_running = True
+            asyncio.create_task(self._worker())
+            print(f"✅ Translation Processor started for Session {self.session.id}")
+            
+    def stop(self):
+        """Stop the background worker."""
+        self.is_running = False
+        print(f"🛑 Translation Processor stopped for Session {self.session.id}")
+
+    async def enqueue(self, text: str, speaker_id: int = 0, history: list = None):
+        """Add a sentence to the processing queue."""
+        task = ProcessingTask(text, self.session.id, speaker_id, history or [])
+        await self.queue.put(task)
+        
+    async def _worker(self):
+        """Main worker loop."""
+        while self.is_running:
+            try:
+                # Wait for task with timeout to allow checking is_running
+                try:
+                    task = await asyncio.wait_for(self.queue.get(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    continue
+                    
+                await self._process_task(task)
+                self.queue.task_done()
+            except Exception as e:
+                print(f"❌ Worker Error ({self.session.id}): {e}")
+                await asyncio.sleep(0.1)
+                
+    async def _process_task(self, task: ProcessingTask):
+        """Process a single task."""
+        text = task.text
+        speaker_id = task.speaker_id
+        history = task.history
+        
+        # Access session from self
+        session = self.session
+        
+        if not session:
+            return
+        
+        # Filter out very short fragments
+        words = text.strip().split()
+        if len(words) < MIN_WORDS_TO_PROCESS:
+            print(f"  (skipped short fragment: '{text}')")
+            return
+        
+        # Get speaker name for display
+        speaker_name = get_speaker_name(speaker_id, session=session)
+        source_lang_name = session.config.get("source_lang_name", "Unknown")
+        target_lang_name = session.config.get("target_lang_name", "Unknown")
+        
+        # Clear the buffering line and show the translation
+        print(" " * 120, end="\r")  # Clear buffering line
+        print(f"\n{'─'*60}")
+        print(f"🎤 [{session.id}/{speaker_name}] [{source_lang_name}]")
+        print(f"   {text}")
+        
+        # Translate with context
+        translation = await translate_text(text, session, history=history)
+        print(f"🔊 [{session.id}/{speaker_name}] [{target_lang_name}]")
+        print(f"   {translation}")
+        print(f"{'─'*60}")
+        
+        # Show the translation in the host's transcript (Host Mode only)
+        host_ws = getattr(session, "host_ws", None)
+        if host_ws is not None:
+            try:
+                await host_ws.send_json({
+                    "type": "translation",
+                    "text": translation,
+                    "speaker": speaker_name
+                })
+            except Exception:
+                pass
+        
+        # Generate TTS with speaker-specific voice
+        audio_data = await generate_speech(translation, session, speaker_id)
+        
+        if audio_data:
+            # Save to local recording (only for Host/Main sessions, check if recording manager compatible?)
+            # Recording manager likely expects global session or similar. 
+            # For now, we only save if it's a "real" session, not ephemeral personal one?
+            # Actually, standard sessions are fine.
+            if session.id != "PERSONAL":
+                 recording_manager.save_segment(audio_data, text, translation, speaker_name)
+            
+            # Broadcast logic depends on session type
+            # Host Mode: uses broadcast_to_listeners (WebSocket JSON 'data' field)
+            # Personal Mode: uses direct socket send (WebSocket JSON 'audio' field)
+            
+            audio_base64 = base64.b64encode(audio_data).decode('utf-8')
+            
+            if session.id == "PERSONAL":
+                # Personal Mode Handling (Direct Send)
+                # We expect session.listener_ws_set to contain the ONE user socket
+                for ws in session.listener_ws_set:
+                    try:
+                         # Send single message with both audio and text for strict sync
+                         await ws.send_json({
+                            "type": "audio", 
+                            "audio": audio_base64,
+                            "text": translation,
+                            "original": text,
+                            "speaker": speaker_name
+                        })
+                    except Exception as e:
+                        print(f"Error sending to personal user: {e}")
+            else:
+                # Host Mode Handling (Broadcast)
+                await broadcast_to_listeners(session, {
+                    "type": "audio",
+                    "data": audio_base64,
+                    "text": translation,
+                    "original": text,
+                    "speaker_id": speaker_id,
+                    "speaker_name": speaker_name
+                })
+            
+            # Add a small pause after each segment
+            await asyncio.sleep(0.5)
 
 # ============== FastAPI App ==============
 
 app = FastAPI(title="Realtime Translator")
 app.mount("/static", StaticFiles(directory="static"), name="static")
+
+@app.on_event("startup")
+async def startup_event():
+    """Server startup tasks."""
+    # Start caching in background to not block startup
+    asyncio.create_task(cache_voices())
+    
+    """Server startup tasks."""
+    # Start caching in background to not block startup
+    asyncio.create_task(cache_voices())
 
 # ============== Session Management ==============
 
@@ -361,7 +696,28 @@ class Session:
     is_live: bool = False
     created_at: datetime = field(default_factory=datetime.now)
     listener_ws_set: Set[WebSocket] = field(default_factory=set)
+    speaker_map: Dict[int, str] = field(default_factory=dict)  # speaker_id -> voice_id mapping
+
+    # Session-specific API keys (strict BYOK - no fallback) and config
+    api_keys: Dict[str, str] = field(default_factory=dict)
+    config: Dict[str, object] = field(default_factory=dict)
+
+    # Context buffer (per session)
+    translation_context: list = field(default_factory=list)
+    context_buffer_size: int = 5
+
+    # The single host connection that owns this session (None when no host is live)
+    host_ws: Optional[WebSocket] = None
+    # Signed-in user (Firebase uid) who created the session; only they may host it again
+    owner_uid: Optional[str] = None
+
+    processor: 'TranslationProcessor' = field(init=False)
     
+    def __post_init__(self):
+        # Initialize the per-session processor
+        self.processor = TranslationProcessor(self)
+        self.processor.start()
+        
     def to_dict(self):
         return {
             "id": self.id,
@@ -375,29 +731,9 @@ class Session:
         }
 
 # Global session (created on startup)
-active_session: Optional[Session] = None
+# Removed global active_session
 
-# ============== Producer State ==============
 
-class ProducerState:
-    """Manages the audio capture and transcription state"""
-    def __init__(self):
-        self.is_running = False
-        self.dg_connection = None
-        self.audio_thread: Optional[threading.Thread] = None
-        self.pyaudio_instance: Optional[pyaudio.PyAudio] = None
-        self.stream = None
-        self.current_speaker = 0  # Track current speaker for diarization
-        self.loop: Optional[asyncio.AbstractEventLoop] = None
-        # Reconnection state
-        self.is_reconnecting = False
-        self.connection_healthy = False
-        # Buffer timeout tracking
-        self.buffer_timeout_task: Optional[asyncio.Task] = None
-        # Translation buffer for time-based sentence accumulation
-        self.translation_buffer: Optional['TranslationBuffer'] = None
-
-producer = ProducerState()
 
 
 class TranslationBuffer:
@@ -408,7 +744,7 @@ class TranslationBuffer:
     Uses timeout as fallback to prevent stalling.
     """
     
-    def __init__(self, timeout_seconds: float = 8.0, batch_threshold: int = 10):
+    def __init__(self, timeout_seconds: float = 5.0, batch_threshold: int = 10):
         self.pending_text = ""  # Incomplete text waiting for sentence end
         self.sentence_queue = []  # List of complete sentences ready for batching
         self.last_flush_time = time.time()
@@ -541,23 +877,25 @@ class RecordingManager:
         self.transcript_file = None
         self.audio_segments: list = []  # List of (path, speaker_name) for merging
     
-    def start_recording(self, session_id: str):
+    def start_recording(self, session: Session):
         """Start a new recording session"""
         # Create recordings directory if it doesn't exist
         recordings_base = os.path.join(os.path.dirname(__file__), "recordings")
         os.makedirs(recordings_base, exist_ok=True)
         
         # Create session-specific directory with timestamp
+        # Use sanitized session ID and timestamp
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.session_dir = os.path.join(recordings_base, f"session_{session_id}_{timestamp}")
+        safe_id = validate_session_id(session.id)
+        self.session_dir = os.path.join(recordings_base, f"session_{safe_id}_{timestamp}")
         os.makedirs(self.session_dir, exist_ok=True)
         
         # Initialize transcript file
         transcript_path = os.path.join(self.session_dir, "transcript.txt")
         self.transcript_file = open(transcript_path, "w", encoding="utf-8")
-        self.transcript_file.write(f"# Translation Session: {session_id}\n")
+        self.transcript_file.write(f"# Translation Session: {session.id}\n")
         self.transcript_file.write(f"# Date: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
-        self.transcript_file.write(f"# Source: {config['source_lang_name']} → Target: {config['target_lang_name']}\n")
+        self.transcript_file.write(f"# Source: {session.config.get('source_lang_name', 'Unknown')} → Target: {session.config.get('target_lang_name', 'Unknown')}\n")
         self.transcript_file.write("=" * 60 + "\n\n")
         self.transcript_file.flush()
         
@@ -757,23 +1095,33 @@ async def is_likely_target_language(text: str, target_lang: str) -> bool:
     return False
 
 
-async def translate_text(text: str, history: list = None) -> str:
+async def translate_text(text: str, session: Session, history: list = None) -> str:
     """Translate text using OpenAI with context-aware prompting.
     
     Args:
         text: The text to translate
+        session: The active session containing configuration and keys
         history: Optional list of previous original texts for context
     """
-    global translation_context
+    # Use session context buffer
+    if not hasattr(session, "translation_context"):
+        session.translation_context = []
+        
+    translation_context = session.translation_context
+    openai_key = session.api_keys.get("openai")
     
+    if not openai_key:
+        return "[Error: Missing OpenAI Key]"
+
     try:
         # Get the selected translation prompt
-        prompt_key = config.get("prompt_key", "default")
+        prompt_key = session.config.get("prompt_key", "default")
+
         base_prompt = get_prompt(prompt_key)
         
         # CRITICAL: Inject source and target language into the prompt
-        source_lang = config.get("source_lang_name", "English")
-        target_lang = config.get("target_lang_name", "Turkish")
+        source_lang = session.config.get("source_lang_name", "English")
+        target_lang = session.config.get("target_lang_name", "Turkish")
         
         # Prepend AND append language direction to ensure it overrides any hardcoded language in custom prompts
         language_prefix = f"""**TRANSLATION DIRECTION:** {source_lang} → {target_lang}
@@ -781,7 +1129,7 @@ You MUST translate from {source_lang} into {target_lang}. IGNORE any conflicting
 
 """
         # User-provided context comes AFTER the base prompt (domain-specific additions)
-        user_context = config.get("user_context", "")
+        user_context = session.config.get("user_context", "")
         context_section = ""
         if user_context:
             # Debug: Show that user context is being used
@@ -807,25 +1155,29 @@ You MUST translate from {source_lang} into {target_lang}. IGNORE any conflicting
             current=text
         )
         
-        response = await openai_client.chat.completions.create(
-            model=config.get("translation_model", "gpt-4o-mini"),
+        client = AsyncOpenAI(api_key=openai_key)
+        
+        translation = await providers.chat_complete(
+            client,
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content}
             ],
             temperature=0.3,
-            max_tokens=500
+            max_tokens=500,
+            model=session.config.get("translation_model") or providers.TRANSLATION_MODEL
         )
         
-        translation = response.choices[0].message.content.strip()
-        
         # Optional: Run translation review/polish pass with context history
-        if config.get("enable_review_pass", False):
-            translation = await polish_translation(text, translation, translation_context)
+        if session.config.get("enable_review_pass", False):
+            translation = await polish_translation(text, translation, session, translation_context)
         
         # Add to context buffer (limit size) for backward compatibility
+        # Add to context buffer (limit size) for backward compatibility
+        # Add to context buffer (limit size) for backward compatibility
         translation_context.append((text, translation))
-        if len(translation_context) > CONTEXT_BUFFER_SIZE:
+        buffer_size = getattr(session, "context_buffer_size", 5)
+        if len(translation_context) > buffer_size:
             translation_context.pop(0)
         
         return translation
@@ -888,26 +1240,33 @@ def construct_history_section(history: list, source_lang: str, target_lang: str)
     return "\n".join(lines)
 
 
-async def polish_translation(original: str, translation: str, history: list = None) -> str:
+async def polish_translation(original: str, translation: str, session: Session, history: list = None) -> str:
     """Optional second pass to review and polish the translation with theological context.
     
     Args:
         original: The original source text
         translation: The first-pass translation
+        session: Active session
         history: Optional list of (original, translation) tuples for context
     """
     try:
+        openai_key = session.api_keys.get("openai")
+        if not openai_key:
+            return translation
+
         # Get languages from config
-        source_lang = config.get("source_lang_name", "English")
-        target_lang = config.get("target_lang_name", "Turkish")
+        source_lang = session.config.get("source_lang_name", "English")
+        target_lang = session.config.get("target_lang_name", "Turkish")
         
         history_section = construct_history_section(history or [], source_lang, target_lang)
         
         # Build the review prompt with dynamic languages
         review_prompt = get_review_prompt(source_lang, target_lang)
         
-        response = await openai_client.chat.completions.create(
-            model="gpt-4o-mini",
+        client = AsyncOpenAI(api_key=openai_key)
+        
+        polished = await providers.chat_complete(
+            client,
             messages=[
                 {"role": "user", "content": review_prompt.format(
                     original=original,
@@ -918,8 +1277,6 @@ async def polish_translation(original: str, translation: str, history: list = No
             temperature=0.2,
             max_tokens=500
         )
-        
-        polished = response.choices[0].message.content.strip()
         
         # If the model returned something, use it; otherwise keep original
         if polished and len(polished) > 5:
@@ -952,13 +1309,14 @@ def format_text_for_tts(text: str) -> str:
 
 
 
-async def generate_openai_audio(text: str, voice_id: str) -> Optional[bytes]:
+async def generate_openai_audio(text: str, voice_id: str, api_key: str) -> Optional[bytes]:
     """Generate speech using OpenAI TTS."""
     try:
+        client = AsyncOpenAI(api_key=api_key)
         # Simple cleanup for OpenAI
         clean_text = text.replace("||", "... ")
         
-        response = await openai_client.audio.speech.create(
+        response = await client.audio.speech.create(
             model="tts-1",
             voice=voice_id,
             input=clean_text
@@ -1004,10 +1362,11 @@ async def generate_fish_audio(text: str, voice_id: str) -> Optional[bytes]:
         print(f"Fish Audio TTS Error: {e}")
         return None
 
-async def generate_deepgram_audio(text: str, voice_id: str) -> Optional[bytes]:
+async def generate_deepgram_audio(text: str, voice_id: str, api_key: str) -> Optional[bytes]:
     """Generate speech using Deepgram TTS (Aura-2)."""
     try:
         from deepgram import SpeakOptions
+        client = DeepgramClient(api_key)
         
         # Configure TTS options
         options = SpeakOptions(
@@ -1016,7 +1375,7 @@ async def generate_deepgram_audio(text: str, voice_id: str) -> Optional[bytes]:
         )
         
         # Use stream_memory() to get audio as BytesIO (new API, replaces deprecated stream())
-        response = deepgram_client.speak.rest.v("1").stream_memory(
+        response = client.speak.rest.v("1").stream_memory(
             source={"text": text},
             options=options
         )
@@ -1029,12 +1388,23 @@ async def generate_deepgram_audio(text: str, voice_id: str) -> Optional[bytes]:
         print(f"Deepgram TTS Error: {e}")
         return None
 
-async def generate_speech(text: str, speaker_id: int = 0) -> Optional[bytes]:
+async def generate_speech(text: str, session: Session, speaker_id: int = 0) -> Optional[bytes]:
     """Generate speech using the configured service."""
-    service = config.get("tts_service", "elevenlabs")
+    service = session.config.get("tts_service", "elevenlabs")
+    target_lang = session.config.get("target_lang", "en")
     
-    # Get voice based on speaker ID (for diarization)
-    voice_id = get_speaker_voice(speaker_id)
+    # FALLBACK: If Deepgram is selected but the language is not supported (e.g. Turkish),
+    # automatically switch to OpenAI to avoid "foreigner accent" issues.
+    # Supported Deepgram Aura languages: en, fr, de, es, nl, it, ja
+    # We check if it's NOT in our explicit map and NOT English
+    if service == "deepgram" and target_lang not in ["en", "fr", "de", "es", "nl", "it", "ja"]:
+        print(f"⚠️  Deepgram does not support TTS for '{target_lang}'. Falling back to OpenAI.")
+        service = "openai"
+        # Force a compatible voice for OpenAI
+        voice_id = "onyx" 
+    else:
+        # Get voice based on speaker ID (for diarization)
+        voice_id = get_speaker_voice(speaker_id, session=session)
     
     # Format text with SSML breaks for natural pauses (applies mostly to EL)
     # Start with standard formatting
@@ -1042,37 +1412,44 @@ async def generate_speech(text: str, speaker_id: int = 0) -> Optional[bytes]:
     
     try:
         if service == "elevenlabs":
-            from elevenlabs import VoiceSettings
-            
             # Get speed from config and clamp to valid range (0.7-1.2)
-            speed = config.get("tts_speed", 1.0)
+            speed = session.config.get("tts_speed", 1.0)
             speed = max(0.7, min(1.2, speed))
             
-            # ElevenLabs returns a generator - must collect all chunks
-            audio_generator = elevenlabs_client.generate(
-                text=formatted_text,
-                voice=voice_id,
-                model="eleven_turbo_v2",
-                voice_settings=VoiceSettings(
-                    stability=0.5,
-                    similarity_boost=0.75,
-                    speed=speed
-                )
+            el_key = session.api_keys.get("elevenlabs")
+            if not el_key:
+                print("TTS Error (elevenlabs): no ElevenLabs API key provided for this session")
+                return None
+            
+            # Model comes from ELEVENLABS_MODEL (default: a current multilingual model);
+            # the target language is passed so non-English text is pronounced correctly.
+            return await providers.elevenlabs_tts(
+                el_key, voice_id, formatted_text, speed=speed, language_code=target_lang
             )
-            # Collect audio chunks into bytes
-            audio_bytes = b""
-            for chunk in audio_generator:
-                audio_bytes += chunk
-            return audio_bytes
+            
+        elif service == "inworld":
+            iw_key = providers.resolve_key(session.api_keys, "inworld")
+            if not iw_key:
+                print("TTS Error (inworld): no Inworld API key - set INWORLD_API_KEY in .env")
+                return None
+            return await providers.inworld_tts(
+                iw_key, voice_id, text, language=target_lang,
+                speaking_rate=session.config.get("tts_speed", 1.0)
+            )
             
         elif service == "openai":
-            return await generate_openai_audio(text, voice_id)
+            key = session.api_keys.get("openai")
+            if not key: return None
+            return await generate_openai_audio(text, voice_id, key)
             
         elif service == "fish_audio":
-            return await generate_fish_audio(text, voice_id)
+             # Legacy/Removed but if reactivated needs key
+             pass
         
         elif service == "deepgram":
-            return await generate_deepgram_audio(text, voice_id)
+             key = session.api_keys.get("deepgram")
+             if not key: return None
+             return await generate_deepgram_audio(text, voice_id, key)
             
         else:
             print(f"Unknown TTS service: {service}")
@@ -1082,381 +1459,68 @@ async def generate_speech(text: str, speaker_id: int = 0) -> Optional[bytes]:
         print(f"TTS Error ({service}): {e}")
         return None
 
-async def broadcast_to_listeners(message: dict):
-    """Broadcast a message to all connected listeners"""
-    if not active_session:
+async def broadcast_to_listeners(session: Session, message: dict):
+    """Broadcast a message to all connected listeners in a session in parallel."""
+    if not session or not session.listener_ws_set:
         return
     
-    disconnected = set()
-    for ws in active_session.listener_ws_set:
+    # Define a safe send function that captures failures locally
+    async def safe_send(ws):
         try:
             await ws.send_json(message)
+            return None # Success
         except Exception:
-            disconnected.add(ws)
+            return ws # Failure (return the ws to mark for removal)
+
+    # Run all sends concurrently
+    # return_exceptions=True is implicit effectively because we catch Exception inside safe_send
+    results = await asyncio.gather(*(safe_send(ws) for ws in session.listener_ws_set))
+    
+    # Collect disconnected sockets (those that returned themselves)
+    disconnected = {ws for ws in results if ws is not None}
     
     # Remove disconnected listeners
-    active_session.listener_ws_set -= disconnected
+    if disconnected:
+        session.listener_ws_set -= disconnected
+        # Optional: Print only if a significant number dropped to avoid log spam
+        if len(disconnected) > 0:
+             print(f"  📉 Removed {len(disconnected)} disconnected listeners")
+
+async def notify_host_status(session: Session):
+    """Tell the host how many listeners are connected."""
+    host_ws = getattr(session, "host_ws", None)
+    if host_ws is None:
+        return
+    try:
+        await host_ws.send_json({
+            "type": "status",
+            "listener_count": len(session.listener_ws_set)
+        })
+    except Exception:
+        pass
+
+
+def discard_session_if_idle(session: Session):
+    """Remove a session that has neither a host nor listeners, and stop its worker."""
+    if session.host_ws is None and not session.listener_ws_set:
+        if sessions.get(session.id) is session:
+            sessions.pop(session.id, None)
+        session.processor.stop()
+
 
 # Minimum words required to process (filters out breathing, "um", etc.)
 MIN_WORDS_TO_PROCESS = 3
 
-async def process_complete_sentence(text: str, speaker_id: int = 0,
+# Removed global translation_processor instance
+
+async def process_complete_sentence(text: str, session: Session, speaker_id: int = 0,
                                       history: list = None):
-    """Process a complete sentence through the translation + TTS pipeline.
-    
-    Args:
-        text: The text to translate
-        speaker_id: ID of the speaker for voice selection
-        history: Optional list of previous texts for context
-    """
-    if not active_session or not active_session.is_live:
-        return
-    
-    # Filter out very short fragments (breathing, filler sounds, etc.)
-    words = text.strip().split()
-    if len(words) < MIN_WORDS_TO_PROCESS:
-        print(f"  (skipped short fragment: '{text}')")
-        return
-    
-    # Get speaker name for display
-    speaker_name = get_speaker_name(speaker_id)
-    
-    # Clear the buffering line and show the translation
-    print(" " * 120, end="\r")  # Clear buffering line
-    print(f"\n{'─'*60}")
-    print(f"🎤 [{speaker_name}] [{active_session.source_lang_name}]")
-    print(f"   {text}")
-    
-    # Translate with context
-    translation = await translate_text(text, history=history)
-    print(f"🔊 [{speaker_name}] [{active_session.target_lang_name}]")
-    print(f"   {translation}")
-    print(f"{'─'*60}")
-    
-    # Generate TTS with speaker-specific voice
-    audio_data = await generate_speech(translation, speaker_id)
-    
-    if audio_data:
-        # Save to local recording
-        recording_manager.save_segment(audio_data, text, translation, speaker_name)
-        
-        # Broadcast to listeners with speaker info
-        audio_base64 = base64.b64encode(audio_data).decode('utf-8')
-        await broadcast_to_listeners({
-            "type": "audio",
-            "data": audio_base64,
-            "text": translation,
-            "original": text,
-            "speaker_id": speaker_id,
-            "speaker_name": speaker_name
-        })
-        
-        # Add a small pause after each segment for natural pacing
-        await asyncio.sleep(0.5)
-
-# ============== Deepgram Handlers ==============
-
-def on_transcript(self, result, **kwargs):
-    """Handle incoming transcription from Deepgram with buffered sentence-boundary translation."""
-    transcript = result.channel.alternatives[0].transcript
-    is_final = result.is_final
-    words = result.channel.alternatives[0].words
-    
-    if not transcript:
-        return
-    
-    # Extract speaker ID from diarization (if available)
-    speaker_id = producer.current_speaker  # Default to current speaker
-    if words and len(words) > 0:
-        first_word = words[0]
-        if hasattr(first_word, 'speaker') and first_word.speaker is not None:
-            speaker_id = min(first_word.speaker, 2)  # Cap at 2 voices
-    
-    if is_final:
-        # Check if speaker changed - if so, flush the buffer first
-        if speaker_id != producer.current_speaker and producer.translation_buffer:
-            if producer.translation_buffer.has_pending():
-                content, old_speaker, history = producer.translation_buffer.flush()
-                if content and producer.loop:
-                    asyncio.run_coroutine_threadsafe(
-                        process_complete_sentence(content, old_speaker, history=history),
-                        producer.loop
-                    )
-        
-        # Update current speaker
-        producer.current_speaker = speaker_id
-        
-        # Add transcript to buffer
-        if producer.translation_buffer:
-            producer.translation_buffer.add_segment(transcript, speaker_id)
-            
-            # Check if we should flush (semantic + length OR timeout)
-            if producer.translation_buffer.should_flush():
-                content, flush_speaker, history = producer.translation_buffer.flush()
-                if content and producer.loop:
-                    asyncio.run_coroutine_threadsafe(
-                        process_complete_sentence(content, flush_speaker, history=history),
-                        producer.loop
-                    )
-            else:
-                # Show buffering status
-                speaker_name = get_speaker_name(speaker_id)
-                word_count = producer.translation_buffer.get_word_count()
-                time_elapsed = producer.translation_buffer.get_time_elapsed()
-                buffer_preview = producer.translation_buffer.get_buffer_content()[:60]
-                if len(producer.translation_buffer.get_buffer_content()) > 60:
-                    buffer_preview += "..."
-                print(f"  [{speaker_name}] ({word_count}w, {time_elapsed:.0f}s/{producer.translation_buffer.timeout_seconds:.0f}s) {buffer_preview}", end="\r")
+    """Enqueue a complete sentence for processing (Non-blocking)."""
+    if session and hasattr(session, 'processor'):
+        await session.processor.enqueue(text, speaker_id, history)
     else:
-        # Show interim results
-        buffer_content = producer.translation_buffer.get_buffer_content() if producer.translation_buffer else ""
-        current = buffer_content + " " + transcript if buffer_content else transcript
-        speaker_name = get_speaker_name(speaker_id)
-        print(f"  [{speaker_name}] ... {current[:100]}", end="\r")
+        print("❌ Error: Session has no processor!")
 
-def on_error(self, error, **kwargs):
-    print(f"\n⚠️  Deepgram ERROR: {error}")
-    print("   This may be a network issue. Attempting to reconnect...")
-    producer.connection_healthy = False
-    # Trigger reconnection
-    if producer.loop and producer.is_running and not producer.is_reconnecting:
-        asyncio.run_coroutine_threadsafe(reconnect_deepgram(), producer.loop)
-
-def on_close(self, close, **kwargs):
-    print(f"\n⚠️  Deepgram connection closed: {close}")
-    producer.connection_healthy = False
-    if producer.is_running and not producer.is_reconnecting:
-        print("   Attempting to reconnect...")
-        if producer.loop:
-            asyncio.run_coroutine_threadsafe(reconnect_deepgram(), producer.loop)
-
-def on_open(self, open, **kwargs):
-    print("✓ Deepgram connection opened!")
-    producer.connection_healthy = True
-    producer.is_reconnecting = False
-
-# ============== Auto-Reconnect & Buffer Timeout ==============
-
-# Reconnection settings
-MAX_RECONNECT_DELAY = 30  # Maximum seconds between reconnection attempts
-INITIAL_RECONNECT_DELAY = 2  # Start with 2 second delay
-
-async def reconnect_deepgram(retry_count: int = 0):
-    """Reconnect to Deepgram after a disconnection with exponential backoff"""
-    if producer.is_reconnecting or not producer.is_running:
-        return
-    
-    producer.is_reconnecting = True
-    
-    # Calculate delay with exponential backoff (2, 4, 8, 16, 30, 30, ...)
-    delay = min(INITIAL_RECONNECT_DELAY * (2 ** retry_count), MAX_RECONNECT_DELAY)
-    print(f"\n🔄 Reconnecting to Deepgram in {delay} seconds... (attempt {retry_count + 1})")
-    
-    await asyncio.sleep(delay)
-    
-    if not producer.is_running:
-        producer.is_reconnecting = False
-        return
-    
-    try:
-        # Close existing connection if any
-        if producer.dg_connection:
-            try:
-                producer.dg_connection.finish()
-            except Exception:
-                pass
-        
-        # Create new connection
-        producer.dg_connection = deepgram_client.listen.live.v("1")
-        producer.dg_connection.on(LiveTranscriptionEvents.Transcript, on_transcript)
-        producer.dg_connection.on(LiveTranscriptionEvents.Error, on_error)
-        producer.dg_connection.on(LiveTranscriptionEvents.Close, on_close)
-        producer.dg_connection.on(LiveTranscriptionEvents.Open, on_open)
-        
-        # Configure Deepgram options
-        options = LiveOptions(
-            model="nova-3",
-            language=active_session.source_lang,
-            smart_format=True,
-            encoding="linear16",
-            channels=CHANNELS,
-            sample_rate=SAMPLE_RATE,
-            interim_results=True,
-            punctuate=True,
-            diarize=True,
-        )
-        
-        result = producer.dg_connection.start(options)
-        if result is False:
-            print("WARNING: Deepgram start() returned False, but proceeding...")
-        
-        print("✓ Reconnection successful!")
-        # Reset reconnecting flag - on_open will also set connection_healthy = True
-        
-    except Exception as e:
-        print(f"❌ Reconnection failed: {e}")
-        producer.is_reconnecting = False
-        
-        # Keep retrying with exponential backoff until connection succeeds
-        if producer.is_running:
-            print(f"   Will retry in {min(INITIAL_RECONNECT_DELAY * (2 ** (retry_count + 1)), MAX_RECONNECT_DELAY)} seconds...")
-            asyncio.create_task(reconnect_deepgram(retry_count + 1))
-
-# Buffer timeout is now handled by TranslationBuffer.should_flush(), but we still
-# need a background checker to trigger flushes when speaker is idle
-
-async def buffer_timeout_checker():
-    """Background task that checks for translation buffer timeout."""
-    while producer.is_running:
-        await asyncio.sleep(2)  # Check every 2 seconds
-        
-        # Check if translation buffer should be flushed (timeout condition)
-        if producer.translation_buffer and producer.translation_buffer.has_pending():
-            if producer.translation_buffer.should_flush():
-                print(f"\n⏱️  Buffer timeout ({producer.translation_buffer.timeout_seconds}s) - processing accumulated text...")
-                content, speaker_id, history = producer.translation_buffer.flush()
-                if content:
-                    await process_complete_sentence(content, speaker_id, history=history)
-
-# ============== Audio Capture ==============
-
-def audio_capture_thread():
-    """Background thread that captures audio from microphone"""
-    try:
-        producer.pyaudio_instance = pyaudio.PyAudio()
-        
-        # Open microphone stream with selected device
-        device_index = config.get("mic_device_index")  # None = default
-        producer.stream = producer.pyaudio_instance.open(
-            format=FORMAT,
-            channels=CHANNELS,
-            rate=SAMPLE_RATE,
-            input=True,
-            input_device_index=device_index,
-            frames_per_buffer=CHUNK_SIZE
-        )
-        
-        print(f"\n{'='*50}")
-        print(f"MICROPHONE: {config['mic_device_name']}")
-        print(f"LISTENING... Speak {active_session.source_lang_name}!")
-        print(f"Translations will appear in {active_session.target_lang_name}")
-        print("Press Ctrl+C to stop")
-        print(f"{'='*50}\n")
-        
-        while producer.is_running:
-            try:
-                data = producer.stream.read(CHUNK_SIZE, exception_on_overflow=False)
-                # Only send if connection exists and is healthy
-                if producer.dg_connection and producer.connection_healthy:
-                    try:
-                        producer.dg_connection.send(data)
-                    except Exception:
-                        # Connection lost - don't spam logs, reconnect handler will fire
-                        producer.connection_healthy = False
-            except Exception as e:
-                if producer.is_running:
-                    print(f"Audio capture error: {e}")
-                break
-    
-    except Exception as e:
-        print(f"Audio thread error: {e}")
-    
-    finally:
-        cleanup_audio()
-
-def cleanup_audio():
-    """Clean up audio resources"""
-    if producer.stream:
-        try:
-            producer.stream.stop_stream()
-            producer.stream.close()
-        except Exception:
-            pass
-        producer.stream = None
-    
-    if producer.pyaudio_instance:
-        try:
-            producer.pyaudio_instance.terminate()
-        except Exception:
-            pass
-        producer.pyaudio_instance = None
-
-def start_producer():
-    """Start the audio capture and Deepgram connection"""
-    global active_session
-    
-    if producer.is_running:
-        return
-    
-    producer.is_running = True
-    producer.sentence_buffer = []
-    producer.current_speaker = 0  # Reset speaker tracking
-    producer.translation_buffer = TranslationBuffer()  # Initialize look-ahead buffer
-    
-    # Create Deepgram connection
-    producer.dg_connection = deepgram_client.listen.live.v("1")
-    producer.dg_connection.on(LiveTranscriptionEvents.Transcript, on_transcript)
-    producer.dg_connection.on(LiveTranscriptionEvents.Error, on_error)
-    producer.dg_connection.on(LiveTranscriptionEvents.Close, on_close)
-    producer.dg_connection.on(LiveTranscriptionEvents.Open, on_open)
-    
-    # Configure Deepgram options with diarization enabled
-    # Note: SDK v3.9 uses 'keywords' but Nova-3 requires 'keyterms' (not yet in this SDK version)
-    options = LiveOptions(
-        model="nova-3",
-        language=active_session.source_lang,
-        smart_format=True,
-        encoding="linear16",
-        channels=CHANNELS,
-        sample_rate=SAMPLE_RATE,
-        interim_results=True,
-        punctuate=True,
-        diarize=True,  # Enable speaker diarization for multi-speaker support
-    )
-
-    
-    print("Starting Deepgram connection...")
-    result = producer.dg_connection.start(options)
-    if result is False:
-        print("WARNING: Deepgram start() returned False, but proceeding...")
-    
-    # Mark session as live
-    active_session.is_live = True
-    
-    # Auto-start recording
-    recording_manager.start_recording(active_session.id)
-    
-    # Start audio capture thread
-    producer.audio_thread = threading.Thread(target=audio_capture_thread, daemon=True)
-    producer.audio_thread.start()
-
-def stop_producer():
-    """Stop the audio capture and Deepgram connection"""
-    global active_session
-    
-    producer.is_running = False
-    
-    if active_session:
-        active_session.is_live = False
-    
-    # Close Deepgram
-    if producer.dg_connection:
-        try:
-            producer.dg_connection.finish()
-        except Exception as e:
-            print(f"Warning closing Deepgram: {e}")
-        producer.dg_connection = None
-    
-    # Wait for audio thread
-    if producer.audio_thread and producer.audio_thread.is_alive():
-        producer.audio_thread.join(timeout=2.0)
-    
-    cleanup_audio()
-    
-    # Stop recording
-    recording_manager.stop_recording()
-    
-    print("\nProducer stopped.")
 
 # ============== Static File Routes ==============
 
@@ -1480,21 +1544,36 @@ async def serve_host():
 async def serve_personal():
     return FileResponse("static/personal.html")
 
+@app.get("/setup", response_class=HTMLResponse)
+async def serve_setup():
+    return FileResponse("static/setup.html")
+
+@app.get("/login", response_class=HTMLResponse)
+async def serve_login():
+    return FileResponse("static/login.html")
+
 # ============== API Routes ==============
 
 @app.get("/health")
 async def health_check():
     return {"status": "healthy", "timestamp": datetime.now().isoformat()}
 
-@app.get("/api/context")
-async def get_context():
-    """Get current context buffer info"""
-    global CONTEXT_BUFFER_SIZE, translation_context
+@app.get("/api/context/{session_id}")
+async def get_context(session_id: str):
+    """Get current context buffer info for a session"""
+    session = get_session(session_id)
+    if not session:
+         raise HTTPException(status_code=404, detail="Session not found")
+         
     return {
-        "buffer_size": CONTEXT_BUFFER_SIZE,
-        "current_count": len(translation_context),
-        "context": [{"original": o, "translation": t} for o, t in translation_context]
+        "buffer_size": session.context_buffer_size,
+        "current_count": len(session.translation_context),
+        "context": [{"original": o, "translation": t} for o, t in session.translation_context]
     }
+
+# Removed global context setters (size/clear) as they need session context
+# Can add back later if needed per-session via WebSocket commands
+
 
 @app.post("/api/context/size/{size}")
 async def set_context_size(size: int):
@@ -1523,138 +1602,50 @@ async def clear_context():
     return {"message": f"Cleared {old_count} items from context"}
 
 @app.get("/api/session/{session_id}")
-async def get_session(session_id: str):
+async def get_session_info(session_id: str):
     """Get session information"""
-    if not active_session or active_session.id != session_id.upper():
+    session = get_session(session_id)
+    if not session:
         raise HTTPException(status_code=404, detail="Session not found")
-    return active_session.to_dict()
+    return session.to_dict()
 
-# ============== GUI Control API Routes ==============
 
 @app.get("/api/config")
-async def get_config():
-    """Get current configuration"""
-    return {
-        "source_lang": config["source_lang"],
-        "source_lang_name": config["source_lang_name"],
-        "target_lang": config["target_lang"],
-        "target_lang_name": config["target_lang_name"],
-        "voice_id": config["voice_id"],
-        "voice_name": config["voice_name"],
-        "mic_device_index": config["mic_device_index"],
-        "mic_device_name": config["mic_device_name"],
-        "session_id": config["session_id"],
-        "main_speaker_name": config["main_speaker_name"],
-        "prompt_key": config["prompt_key"],
-        "enable_review_pass": config["enable_review_pass"],
-        "translation_model": config.get("translation_model", "gpt-4o-mini"),
-    }
+async def get_public_config():
+    """Public, non-secret settings the web pages need."""
+    return {"host_login_required": HOST_LOGIN_REQUIRED, **providers.describe()}
 
-@app.post("/api/config")
-async def update_config(new_config: dict):
-    """Update configuration (only when producer is stopped)"""
-    if producer.is_running:
-        raise HTTPException(status_code=400, detail="Cannot update config while server is running")
-    
-    # Update allowed fields
-    allowed_fields = [
-        "source_lang", "source_lang_name", "target_lang", "target_lang_name",
-        "voice_id", "voice_name", "mic_device_index", "mic_device_name",
-        "session_id", "main_speaker_name", "prompt_key", "enable_review_pass",
-        "translation_model"
-    ]
-    
-    for field in allowed_fields:
-        if field in new_config:
-            config[field] = new_config[field]
-    
-    return {"message": "Configuration updated", "config": config}
+# Key tests are throttled per visitor so the endpoint can't be used to try many keys
+KEY_TEST_LIMIT = 20          # tests ...
+KEY_TEST_WINDOW = 60.0       # ... per this many seconds
+_key_test_times: Dict[str, list] = {}
 
-@app.post("/api/config/live")
-async def update_config_live(new_config: dict):
-    """Update configuration WHILE running (only safe fields).
-    
-    Fields that can be changed live:
-    - voice_id, voice_name: Change TTS voice
-    - enable_review_pass: Toggle second-pass review
-    - translation_model: Switch between gpt-4o and gpt-4o-mini
-    - main_speaker_name: Change speaker display name
+@app.post("/api/keys/test")
+async def test_api_key(request: Request, service: str,
+                       x_api_key: Optional[str] = Header(default=None)):
+    """Check that an API key works (used by the guided setup page).
+
+    The key arrives in the X-API-Key header, is used for one small request to the
+    provider, and is neither stored nor logged.
     """
-    # Fields safe to change while running
-    live_changeable = ["voice_id", "voice_name", "enable_review_pass", "translation_model", "main_speaker_name", "tts_service", "tts_speed"]
-    
-    changed = []
-    for field in live_changeable:
-        if field in new_config and new_config[field] != config.get(field):
-            old_val = config.get(field)
-            config[field] = new_config[field]
-            changed.append(f"{field}: {old_val} → {new_config[field]}")
-            print(f"⚡ Live config change: {field} = {new_config[field]}")
-    
-    if changed:
-        return {"message": "Live configuration updated", "changes": changed}
-    return {"message": "No changes made"}
+    if service not in ("deepgram", "openai", "elevenlabs"):
+        raise HTTPException(status_code=400, detail="Unknown service")
 
-@app.get("/api/producer/status")
-async def get_producer_status():
-    """Get producer status"""
-    return {
-        "is_running": producer.is_running,
-        "connection_healthy": producer.connection_healthy,
-        "is_reconnecting": producer.is_reconnecting,
-        "buffer_pending": producer.translation_buffer.pending_count() if producer.translation_buffer else 0,
-        "session_id": active_session.id if active_session else None,
-        "listener_count": len(active_session.listener_ws_set) if active_session else 0,
-    }
+    client_id = request.client.host if request.client else "unknown"
+    now = time.time()
+    recent = [t for t in _key_test_times.get(client_id, []) if now - t < KEY_TEST_WINDOW]
+    if len(recent) >= KEY_TEST_LIMIT:
+        return JSONResponse(status_code=429, content={
+            "ok": False, "status": "error",
+            "message": "Too many tests in a short time. Wait a minute and try again."
+        })
+    recent.append(now)
+    _key_test_times[client_id] = recent
+    if len(_key_test_times) > 5000:   # keep the table small
+        for k in [k for k, v in _key_test_times.items() if not v or now - v[-1] > KEY_TEST_WINDOW]:
+            _key_test_times.pop(k, None)
 
-@app.post("/api/producer/start")
-async def api_start_producer():
-    """Start the producer"""
-    global active_session
-    
-    if producer.is_running:
-        return {"message": "Producer already running"}
-    
-    # Create session if not exists
-    if not active_session:
-        session_id = config["session_id"].upper()
-        active_session = Session(
-            id=session_id,
-            source_lang=config["source_lang"],
-            target_lang=config["target_lang"],
-            source_lang_name=config["source_lang_name"],
-            target_lang_name=config["target_lang_name"],
-            voice_id=config["voice_id"]
-        )
-    
-    # Store event loop
-    producer.loop = asyncio.get_running_loop()
-    
-    # Start producer
-    start_producer()
-    
-    # Start buffer timeout checker
-    producer.buffer_timeout_task = asyncio.create_task(buffer_timeout_checker())
-    
-    return {"message": "Producer started", "session_id": active_session.id}
-
-@app.post("/api/producer/stop")
-async def api_stop_producer():
-    """Stop the producer"""
-    if not producer.is_running:
-        return {"message": "Producer not running"}
-    
-    # Cancel buffer timeout task
-    if producer.buffer_timeout_task:
-        producer.buffer_timeout_task.cancel()
-        try:
-            await producer.buffer_timeout_task
-        except asyncio.CancelledError:
-            pass
-    
-    stop_producer()
-    
-    return {"message": "Producer stopped"}
+    return await providers.test_key(service, x_api_key or "")
 
 @app.get("/api/languages")
 async def get_languages():
@@ -1662,9 +1653,49 @@ async def get_languages():
     return {"languages": [{"code": c, "name": n} for c, n, _ in LANGUAGES]}
 
 @app.get("/api/voices")
-async def get_voices():
-    """Get available voices"""
-    return {"voices": [{"id": vid, "name": name, "description": desc} for vid, name, desc in VOICES]}
+async def get_voices(service: str = "elevenlabs", refresh: bool = False,
+                     x_api_key: Optional[str] = Header(default=None)):
+    """Get available voices for a specific service.
+    
+    Args:
+        service: Service name
+        refresh: Force refresh
+        x_api_key: API key for the service, sent in the X-API-Key header
+                   (never in the URL, so it stays out of access logs)
+    """
+    api_key = x_api_key
+    
+    # Check for custom voices first
+    custom_voices = load_custom_voices()
+    
+    if service == "elevenlabs":
+        if not api_key:
+            return {"voices": [], "error": "API key required"}
+            
+        print(f"Fetching ElevenLabs voices with key ending in ...{api_key[-4:] if len(api_key)>4 else '****'}")
+        voices = await fetch_elevenlabs_voices_api(api_key)
+            
+        # Add custom voices at the top
+        return {"voices": [{"id": v[0], "name": v[1], "description": v[2]} for v in custom_voices + voices]}
+        
+    elif service == "openai":
+         # OpenAI voices are static/hardcoded for now, no key check needed for listing
+        return {"voices": [{"id": v[0], "name": v[1], "description": v[2]} for v in OPENAI_VOICES]}
+        
+    elif service == "deepgram":
+        if not api_key:
+             return {"voices": [], "error": "API key required"}
+             
+        print(f"Fetching Deepgram voices with key ending in ...{api_key[-4:] if len(api_key)>4 else '****'}")
+        voices = await fetch_deepgram_voices_api(api_key)
+            
+        return {"voices": [{"id": v[0], "name": v[1], "description": v[2]} for v in voices]}
+        
+    elif service == "inworld":
+        voices = await providers.inworld_voices(api_key or providers.resolve_key(None, "inworld"))
+        return {"voices": [{"id": v[0], "name": v[1], "description": v[2]} for v in voices]}
+        
+    return {"voices": []}
 
 @app.get("/api/prompts")
 async def get_prompts():
@@ -1676,46 +1707,43 @@ async def get_prompts():
         ]
     }
 
-@app.get("/api/microphones")
-async def get_microphones():
-    """Get available microphones"""
-    p = pyaudio.PyAudio()
-    devices = []
-    
-    for i in range(p.get_device_count()):
-        info = p.get_device_info_by_index(i)
-        if info.get('maxInputChannels', 0) > 0:
-            devices.append({
-                "index": i,
-                "name": info.get('name', f'Device {i}')
-            })
-    
-    p.terminate()
-    return {"microphones": devices}
-
 # ============== WebSocket Routes ==============
 
 @app.websocket("/ws/listener/{session_id}")
 async def listener_websocket(websocket: WebSocket, session_id: str):
     """WebSocket endpoint for listeners"""
+    
+    # Validate/Sanitize ID
+    try:
+        session_id = validate_session_id(session_id)
+    except HTTPException:
+        await websocket.accept()
+        await websocket.close(code=4000, reason="Invalid Session ID")
+        return
+
+    # Look up session
+    session = get_session(session_id)
+    
     # Debug logging
     print(f"DEBUG: Listener connecting with session_id='{session_id}'")
-    print(f"DEBUG: Active session id='{active_session.id if active_session else 'None'}'")
     
-    if not active_session or active_session.id != session_id.upper():
-        print(f"DEBUG: Session mismatch! Rejecting connection.")
+    if not session:
+        print(f"DEBUG: Session not found! Rejecting connection.")
+        # Accept first so the browser receives the 4004 code (otherwise it only sees a generic failure)
+        await websocket.accept()
         await websocket.close(code=4004, reason="Session not found")
         return
     
     await websocket.accept()
-    active_session.listener_ws_set.add(websocket)
+    session.listener_ws_set.add(websocket)
+    await notify_host_status(session)
     
-    print(f"Listener connected ({len(active_session.listener_ws_set)} total)")
+    print(f"Listener connected to {session_id} ({len(session.listener_ws_set)} total)")
     
     # Send current session status
     await websocket.send_json({
         "type": "session_info",
-        "session": active_session.to_dict()
+        "session": session.to_dict()
     })
     
     try:
@@ -1741,8 +1769,11 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
         pass
     
     finally:
-        active_session.listener_ws_set.discard(websocket)
-        print(f"Listener disconnected ({len(active_session.listener_ws_set)} remaining)")
+        if session:
+             session.listener_ws_set.discard(websocket)
+             print(f"Listener disconnected from {session_id} ({len(session.listener_ws_set)} remaining)")
+             await notify_host_status(session)
+             discard_session_if_idle(session)
 
 
 @app.websocket("/ws/personal")
@@ -1775,7 +1806,15 @@ async def personal_translation_ws(websocket: WebSocket):
         user_context = config_msg.get("context", "")  # User-provided translation context
         
         # Initialize API clients with user's keys
-        init_api_clients(user_keys)
+        # Strict BYOK Check
+        if not check_api_keys(user_keys):
+            print("Personal Mode: Missing API keys")
+            await websocket.send_json({
+                "type": "error", 
+                "message": "Missing API Keys. Please provide Deepgram and OpenAI keys in Settings (budget tier also needs SONIOX_API_KEY on the server)."
+            })
+            await websocket.close(code=4003, reason="Missing API Keys")
+            return
         
         # Get language codes and names
         source_lang_code = config_msg.get("source_lang", "tr")
@@ -1785,20 +1824,44 @@ async def personal_translation_ws(websocket: WebSocket):
         dg_lang_code = next((dg for code, name, dg in LANGUAGES if code == source_lang_code), "en")
         
         # Update config with user preferences including language names
-        config.update({
+        # Local config dict, not global 'config'
+        local_config = {
             "source_lang": source_lang_code,
             "target_lang": target_lang_code,
             "source_lang_name": source_lang_name,
             "target_lang_name": target_lang_name,
-            "tts_service": config_msg.get("tts_service", "elevenlabs"),
+            "tts_service": config_msg.get("tts_service") or providers.TTS_PROVIDER,
+            "voice_id": config_msg.get("voice_id"), # Update voice preference
             "user_context": user_context,  # Store user context for translation
-        })
+        }
+        
+        # Create a temporary session object for this personal connection
+        # so we can use the helper functions that expect a Session
+        session = Session(id="PERSONAL")
+        session.api_keys = user_keys
+        session.config = local_config
+        # Add the current websocket to the listener set so the processor can send to it
+        session.listener_ws_set.add(websocket)
         
         if user_context:
             print(f"Personal Mode: Using custom context ({len(user_context)} chars)")
         
         # Initialize Deepgram connection
-        dg_connection = deepgram_client.listen.asyncwebsocket.v("1")
+        async def _stt_error(message: str):
+            try:
+                await websocket.send_json({"type": "error", "message": message})
+            except Exception:
+                pass
+        
+        if providers.STT_PROVIDER == "soniox":
+            dg_connection = providers.SonioxConnection(
+                api_key=providers.resolve_key(user_keys, "soniox"),
+                language=source_lang_code, diarize=False, interim=True,
+                on_error=_stt_error
+            )
+        else:
+            dg_client = DeepgramClient(user_keys["deepgram"])
+            dg_connection = dg_client.listen.asyncwebsocket.v("1")
         
         # Buffer for accumulating transcripts - SAME SETTINGS AS GUI MODE
         # timeout_seconds=15.0 for batching, batch_threshold=10 words, min_words=3
@@ -1878,57 +1941,12 @@ async def personal_translation_ws(websocket: WebSocket):
                 })
         
         async def process_and_send(text: str, speaker_id: int, history: list):
-            """Process translation and send to client - matches GUI mode logic"""
-            # Filter out short fragments
-            words = text.strip().split()
-            if len(words) < MIN_WORDS_TO_PROCESS:
-                print(f"  (skipped short fragment: '{text}')")
-                return
-            
-            # Echo prevention: Skip if text appears to already be in target language
-            target_lang = config.get("target_lang", "en")
-            if await is_likely_target_language(text, target_lang):
-                print(f"  🔇 (skipped - detected target language: '{text[:50]}...')")
-                return
-            
-            speaker_name = get_speaker_name(speaker_id)
-            source_lang_name = config.get("source_lang_name", "Turkish")
-            target_lang_name = config.get("target_lang_name", "English")
-            
-            # Clear buffering line and show formatted output like GUI mode
-            print(" " * 120, end="\r")
-            print(f"\n{'─'*60}")
-            print(f"🎤 [Personal/{speaker_name}] [{source_lang_name}]")
-            print(f"   {text}")
-            
-            try:
-                # Translate with context
-                translation = await translate_text(text, history=history)
-                print(f"🔊 [Personal/{speaker_name}] [{target_lang_name}]")
-                print(f"   {translation}")
-                print(f"{'─'*60}")
-                
-                # Send translation to webpage
-                await websocket.send_json({
-                    "type": "translation", 
-                    "text": translation,
-                    "original": text,
-                    "speaker": speaker_name
-                })
-                
-                # Generate TTS
-                audio_data = await generate_speech(translation, speaker_id)
-                if audio_data:
-                    audio_b64 = base64.b64encode(audio_data).decode('utf-8')
-                    await websocket.send_json({
-                        "type": "audio", 
-                        "audio": audio_b64,
-                        "speaker": speaker_name
-                    })
-                    
-            except Exception as e:
-                print(f"Personal Mode error: {e}")
-                await websocket.send_json({"type": "error", "message": str(e)})
+            """Enqueue to the session's personal worker queue."""
+            if session and session.processor:
+                await session.processor.enqueue(text, speaker_id, history)
+            else:
+                 # Fallback (shouldn't happen)
+                 print("Error: Personal session has no processor")
         
         # Set handlers
         dg_connection.on(LiveTranscriptionEvents.Transcript, on_transcript)
@@ -1946,10 +1964,10 @@ async def personal_translation_ws(websocket: WebSocket):
         
         connected = await dg_connection.start(options)
         if not connected:
-            await websocket.send_json({"type": "error", "message": "Failed to connect to Deepgram"})
+            await websocket.send_json({"type": "error", "message": f"Failed to connect to speech recognition ({providers.STT_PROVIDER}). Check the API key."})
             return
         
-        print(f"Personal Mode: Deepgram connected ({source_lang_code} -> {config['target_lang']})")
+        print(f"Personal Mode: Deepgram connected ({source_lang_code} -> {target_lang_code})")
         
         # Receive audio chunks
         while True:
@@ -1975,7 +1993,7 @@ async def personal_translation_ws(websocket: WebSocket):
     except Exception as e:
         print(f"Personal Mode error: {e}")
         try:
-            await websocket.send_json({"type": "error", "message": str(e)})
+            await websocket.send_json({"type": "error", "message": "Something went wrong on the server. Please try again."})
         except Exception:
             pass
     finally:
@@ -1984,6 +2002,11 @@ async def personal_translation_ws(websocket: WebSocket):
                 await dg_connection.finish()
             except Exception:
                 pass
+        
+        # Cleanup processor
+        if session and hasattr(session, 'processor'):
+            session.processor.stop()
+            
         print("Personal Mode: Connection closed")
 
 
@@ -1993,26 +2016,60 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
     
     Similar to Personal Mode but also broadcasts to listeners.
     """
-    global active_session
     
+    # Validate ID
+    try:
+         session_id = validate_session_id(session_id)
+    except HTTPException:
+         await websocket.close(code=4000, reason="Invalid Session ID")
+         return
+         
     await websocket.accept()
-    session_id = session_id.upper()
     print(f"Host Mode: Client connected for session {session_id}")
     
     dg_connection = None
+    session: Optional[Session] = None
     
     try:
-        # Wait for config message
+        # Wait for config message with KEYS (Strict BYOK)
         config_msg = await websocket.receive_json()
         if config_msg.get("type") != "config":
             await websocket.send_json({"type": "error", "message": "Expected config message first"})
             return
         
-        user_keys = config_msg.get("api_keys", {})
-        user_context = config_msg.get("context", "")  # User-provided translation context
+        # Hosting requires a signed-in user: verify the Firebase ID token on the server.
+        # (The login page alone is not protection - anyone can open a WebSocket directly.)
+        host_uid: Optional[str] = None
+        if HOST_LOGIN_REQUIRED:
+            host_uid = await verify_host_token(config_msg.get("id_token"))
+            if not host_uid:
+                print(f"Host Mode: Rejected unauthenticated host for session {session_id}")
+                await websocket.send_json({
+                    "type": "error",
+                    "code": "login_required",
+                    "message": "Please sign in to host a session. If you are signed in, sign out and back in, then try again."
+                })
+                await websocket.close(code=4001, reason="Login required")
+                return
         
-        # Initialize API clients
-        init_api_clients(user_keys)
+        user_keys = config_msg.get("api_keys", {})
+        
+        # Strict BYOK Check
+        if not check_api_keys(user_keys):
+            await websocket.send_json({
+                "type": "error", 
+                "message": "Missing API Keys. Please provide Deepgram and OpenAI keys in Settings (budget tier also needs SONIOX_API_KEY on the server)."
+            })
+            # Give client a moment to read error before closing?
+            # Actually, just return, client can stay connected to try again or we close?
+            # Let's close with policy violation
+            await websocket.close(code=4003, reason="Missing API Keys")
+            return
+            
+        user_context = config_msg.get("context", "")
+        
+        # Initialize Clients logic is now per-request/session based on keys
+        # We don't init global clients.
         
         # Get language codes and names
         source_lang_code = config_msg.get("source_lang", "tr")
@@ -2021,36 +2078,112 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
         target_lang_name = next((name for code, name, dg in LANGUAGES if code == target_lang_code), "English")
         dg_lang_code = next((dg for code, name, dg in LANGUAGES if code == source_lang_code), "en")
         
-        # Update config with language names
-        config.update({
-            "source_lang": source_lang_code,
+        # Create Session if not exists, or update if exists
+        # NOTE: If we want strict isolation, maybe we fail if session exists and keys don't match?
+        # For simplicity: First host "claims" the session. Subsequent hosts on same ID?
+        # If multiple hosts connect to same session ID, they share it.
+        # But keys are stored in the Session object.
+        # Ideally, we update the keys with the latest connector?
+        # Let's say: Update keys.
+        
+        existing = sessions.get(session_id)
+        if existing is not None and existing.host_ws is not None:
+            # Someone is already broadcasting on this ID - never let a second
+            # connection take over (or reconfigure) a live session.
+            print(f"Host Mode: Rejected second host for live session {session_id}")
+            await websocket.send_json({
+                "type": "error",
+                "message": "This Session ID is already being broadcast by another host. Please choose a different Session ID."
+            })
+            await websocket.close(code=4009, reason="Session in use")
+            return
+        
+        if (existing is not None and HOST_LOGIN_REQUIRED
+                and existing.owner_uid and existing.owner_uid != host_uid):
+            # The session still has listeners from a different host's broadcast -
+            # another account must not be able to step in and speak to them.
+            print(f"Host Mode: Rejected non-owner host for session {session_id}")
+            await websocket.send_json({
+                "type": "error",
+                "message": "This Session ID belongs to another host. Please choose a different Session ID."
+            })
+            await websocket.close(code=4009, reason="Session in use")
+            return
+        
+        session = existing
+        if not session:
+            session = Session(
+                id=session_id,
+                source_lang=source_lang_code,
+                target_lang=target_lang_code,
+                source_lang_name=source_lang_name,
+                target_lang_name=target_lang_name,
+                is_live=True
+            )
+            sessions[session_id] = session
+        else:
+            # Update existing session
+            session.source_lang = source_lang_code
+            session.target_lang = target_lang_code
+            session.source_lang_name = source_lang_name
+            session.target_lang_name = target_lang_name
+            session.is_live = True
+            
+        # This connection now owns the session
+        session.host_ws = websocket
+        if host_uid:
+            session.owner_uid = host_uid
+        
+        # Store keys and config in session
+        session.api_keys = user_keys
+        session.config = {
+             "source_lang": source_lang_code,
             "target_lang": target_lang_code,
             "source_lang_name": source_lang_name,
             "target_lang_name": target_lang_name,
-            "tts_service": config_msg.get("tts_service", "elevenlabs"),
-            "session_id": session_id,
-            "user_context": user_context,  # Store user context for translation
-        })
+            "tts_service": config_msg.get("tts_service") or providers.TTS_PROVIDER,
+            "voice_id": config_msg.get("voice_id"),
+            "translation_model": providers.TRANSLATION_MODEL,  # from TRANSLATOR_TIER / TRANSLATION_MODEL
+            "prompt_key": "risale_i_nur", # Could be configurable
+            "tts_speed": 0.8,
+            "main_speaker_name": "Speaker"
+        }
         
         if user_context:
             print(f"Host Mode: Using custom context ({len(user_context)} chars)")
-        
-        # Create session if needed
-        if not active_session or active_session.id != session_id:
-            active_session = Session(
-                id=session_id,
-                source_lang=config["source_lang"],
-                target_lang=config["target_lang"],
-                is_live=True
-            )
-        else:
-            active_session.is_live = True
-        
-        # Initialize translation buffer
+            session.config["user_context"] = user_context
+            
+        # Update speaker map
+        if "speakers" in config_msg:
+            speakers_config = config_msg["speakers"]
+            for sid, vid in speakers_config.items():
+                try:
+                    session.speaker_map[int(sid)] = vid
+                except ValueError:
+                    pass
+        elif config_msg.get("voice_id"):
+             session.speaker_map[0] = config_msg.get("voice_id")
+             
+        # Initialize translation buffer (local to this connection loop, 
+        # but context is in session)
         transcript_buffer = TranslationBuffer(timeout_seconds=8.0, batch_threshold=10)
         
         # Initialize Deepgram
-        dg_connection = deepgram_client.listen.asyncwebsocket.v("1")
+        async def _stt_error(message: str):
+            try:
+                await websocket.send_json({"type": "error", "message": message})
+            except Exception:
+                pass
+        
+        if providers.STT_PROVIDER == "soniox":
+            dg_connection = providers.SonioxConnection(
+                api_key=providers.resolve_key(user_keys, "soniox"),
+                language=source_lang_code, diarize=True, interim=False,
+                on_error=_stt_error
+            )
+        else:
+            dg_client = DeepgramClient(user_keys["deepgram"])
+            dg_connection = dg_client.listen.asyncwebsocket.v("1")
         
         async def on_transcript(self, result, **kwargs):
             transcript = result.channel.alternatives[0].transcript
@@ -2077,34 +2210,15 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 content, spk_id, history = transcript_buffer.flush()
                 if content:
                     try:
-                        spk_name = get_speaker_name(spk_id)
+                        # Process translation + TTS (using helper which uses session)
+                        # We need to call process_complete_sentence but it needs 'session'
+                        # Wait, the helper `process_complete_sentence` handles broadcast too.
+                        # So we can just call that!
                         
-                        # Translate
-                        translation = await translate_text(content, history)
-                        
-                        # Send to host
-                        await websocket.send_json({
-                            "type": "translation",
-                            "text": translation,
-                            "speaker": spk_name
-                        })
-                        
-                        # Generate TTS
-                        audio_data = await generate_speech(translation, spk_id)
-                        
-                        if audio_data:
-                            audio_b64 = base64.b64encode(audio_data).decode('utf-8')
-                            
-                            # Broadcast to all listeners (use 'data' key for consistency)
-                            await broadcast_to_listeners({
-                                "type": "audio",
-                                "data": audio_b64,
-                                "text": translation,
-                                "original": content,
-                                "speaker_id": spk_id,
-                                "speaker_name": spk_name
-                            })
-                            
+                        # The session worker translates, sends the text to the host,
+                        # generates speech and broadcasts to listeners - exactly once.
+                        await process_complete_sentence(content, session, spk_id, history)
+
                     except Exception as e:
                         print(f"Host Mode translation error: {e}")
         
@@ -2123,15 +2237,16 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
         
         connected = await dg_connection.start(options)
         if not connected:
-            await websocket.send_json({"type": "error", "message": "Failed to connect to Deepgram"})
+            await websocket.send_json({"type": "error", "message": f"Failed to connect to speech recognition ({providers.STT_PROVIDER}). Check the API key."})
             return
         
         print(f"Host Mode: Broadcasting session {session_id}")
+        await notify_host_status(session)
+        await broadcast_to_listeners(session, {"type": "status", "is_live": True})
         
         # Main loop
         while True:
             message = await websocket.receive()
-            
             if message["type"] == "websocket.disconnect":
                 break
             
@@ -2143,7 +2258,7 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                     if data.get("type") == "ping":
                         await websocket.send_json({
                             "type": "pong",
-                            "listener_count": len(active_session.listener_ws_set) if active_session else 0
+                            "listener_count": len(session.listener_ws_set) if session else 0
                         })
                 except Exception:
                     pass
@@ -2153,7 +2268,7 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
     except Exception as e:
         print(f"Host Mode error: {e}")
         try:
-            await websocket.send_json({"type": "error", "message": str(e)})
+            await websocket.send_json({"type": "error", "message": "Something went wrong on the server. Please try again."})
         except Exception:
             pass
     finally:
@@ -2162,8 +2277,21 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 await dg_connection.finish()
             except Exception:
                 pass
-        if active_session:
-            active_session.is_live = False
+        
+        # We don't necessarily destroy the session? 
+        # Listeners might still be there waiting for reconnect?
+        # But if host leaves, it's not live.
+        if session and session.host_ws is websocket:
+            session.is_live = False
+            session.host_ws = None
+            # Tell listeners the speaker has stopped (they stay connected in case the host returns)
+            await broadcast_to_listeners(session, {
+                "type": "status",
+                "is_live": False,
+                "message": "The speaker has paused or ended the session."
+            })
+            discard_session_if_idle(session)
+                
         print(f"Host Mode: Session {session_id} ended")
 
 # ============== Startup / Shutdown ==============
@@ -2171,228 +2299,28 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
 @app.on_event("startup")
 async def startup_event():
     """Initialize on server startup"""
-    global active_session
+    # Removed global session creation for Strict BYOK
+    # Sessions are now created on demand
     
-    check_api_keys()
-    
-    # Use custom session ID from config
-    session_id = config.get("session_id", "LECTURE").upper()
-    active_session = Session(
-        id=session_id,
-        source_lang=config.get("source_lang", "tr"),
-        target_lang=config.get("target_lang", "en"),
-        source_lang_name=config.get("source_lang_name", "Turkish"),
-        target_lang_name=config.get("target_lang_name", "English"),
-        voice_id=config.get("voice_id", "29vD33N1CtxCmqQRPOHJ")
-    )
-    
-    # Store event loop for background thread
-    producer.loop = asyncio.get_running_loop()
-    
-    # Only auto-start producer if NOT in web-only mode
-    # Web-only mode uses browser mic via WebSocket, not desktop mic
-    if config.get("auto_start_producer", False):
-        start_producer()
-        # Start buffer timeout checker background task
-        producer.buffer_timeout_task = asyncio.create_task(buffer_timeout_checker())
-        
-        # Print listener link
-        print(f"\n{'='*50}")
-        print(f"Listener link: http://localhost:8000/listen/{session_id}")
-        print("Share this link with your audience!")
-        print(f"{'='*50}")
-    else:
-        # Web-only mode
-        print(f"\n{'='*50}")
-        print("🌐 Web App Mode - Ready!")
-        print(f"   Landing:  http://localhost:8000/")
-        print(f"   Host:     http://localhost:8000/host")
-        print(f"   Personal: http://localhost:8000/personal")
-        print(f"   Settings: http://localhost:8000/settings")
-        print(f"{'='*50}\n")
+    # Web-only mode - print startup info
+    print(f"\n{'='*50}")
+    print("[ Realtime Translator Server ]")
+    print(f"   Landing:  http://localhost:8000/")
+    print(f"   Host:     http://localhost:8000/host")
+    print(f"   Personal: http://localhost:8000/personal")
+    print(f"{'='*50}\n")
+    print("running in strict BYOK mode - Keys required per session")
+    d = providers.describe()
+    print(f"Tier: {d['tier'].upper()}  |  speech-to-text: {d['stt_provider']}  |  "
+          f"translation: {d['translation_model']}  |  default voice service: {d['tts_provider']}")
 
 @app.on_event("shutdown")
 async def shutdown_event():
     """Cleanup on server shutdown"""
-    # Cancel buffer timeout task
-    if producer.buffer_timeout_task:
-        producer.buffer_timeout_task.cancel()
-        try:
-            await producer.buffer_timeout_task
-        except asyncio.CancelledError:
-            pass
-    
-    stop_producer()
-    
-    # Notify all listeners
-    if active_session:
-        await broadcast_to_listeners({
-            "type": "status",
-            "is_live": False,
-            "message": "Server shutting down"
-        })
+    # Notify sessions
+    # (Optional: iterate sessions and notify)
+    pass
 
-# ============== Interactive Menu ==============
-
-def print_menu(title: str, options: list, show_index: bool = True) -> None:
-    """Print a numbered menu"""
-    print(f"\n{title}")
-    print("-" * len(title))
-    for i, opt in enumerate(options, 1):
-        if show_index:
-            print(f"  {i}. {opt}")
-        else:
-            print(f"  {opt}")
-
-def get_choice(prompt: str, max_val: int, default: int = 1) -> int:
-    """Get user's numeric choice"""
-    while True:
-        try:
-            raw = input(f"{prompt} [default: {default}]: ").strip()
-            if not raw:
-                return default
-            choice = int(raw)
-            if 1 <= choice <= max_val:
-                return choice
-            print(f"  Please enter a number between 1 and {max_val}")
-        except ValueError:
-            print("  Please enter a valid number")
-
-def get_input_devices() -> list:
-    """Get list of available audio input devices"""
-    p = pyaudio.PyAudio()
-    devices = []
-    
-    for i in range(p.get_device_count()):
-        info = p.get_device_info_by_index(i)
-        # Only include input devices
-        if info.get('maxInputChannels', 0) > 0:
-            name = info.get('name', f'Device {i}')
-            devices.append((i, name))
-    
-    p.terminate()
-    return devices
-
-def interactive_setup() -> None:
-    """Interactive configuration menu"""
-    global config
-    
-    print("\n" + "=" * 50)
-    print("   REALTIME TRANSLATOR - SETUP")
-    print("=" * 50)
-    
-    # Source language
-    lang_options = [f"{name} ({code})" for code, name, _ in LANGUAGES]
-    print_menu("Select SOURCE language (what you will speak):", lang_options)
-    
-    # Default to Turkish (index 12)
-    default_source = next((i+1 for i, (c,_,_) in enumerate(LANGUAGES) if c == "tr"), 1)
-    source_choice = get_choice("Enter number", len(LANGUAGES), default_source)
-    source_code, source_name, _ = LANGUAGES[source_choice - 1]
-    config["source_lang"] = source_code
-    config["source_lang_name"] = source_name
-    print(f"  ✓ Source: {source_name}")
-    
-    # Target language
-    print_menu("\nSelect TARGET language (translation output):", lang_options)
-    
-    # Default to English (index 1)
-    default_target = 1
-    target_choice = get_choice("Enter number", len(LANGUAGES), default_target)
-    target_code, target_name, _ = LANGUAGES[target_choice - 1]
-    config["target_lang"] = target_code
-    config["target_lang_name"] = target_name
-    print(f"  ✓ Target: {target_name}")
-    
-    # Voice selection
-    voice_options = [f"{name} ({gender})" for _, name, gender in VOICES]
-    print_menu("\nSelect VOICE for TTS output:", voice_options)
-    
-    # Default to Drew (index 2)
-    default_voice = 2
-    voice_choice = get_choice("Enter number", len(VOICES), default_voice)
-    voice_id, voice_name, _ = VOICES[voice_choice - 1]
-    config["voice_id"] = voice_id
-    config["voice_name"] = voice_name
-    print(f"  ✓ Voice: {voice_name}")
-    
-    # Microphone selection
-    input_devices = get_input_devices()
-    if input_devices:
-        mic_options = [name for _, name in input_devices]
-        print_menu("\nSelect MICROPHONE:", mic_options)
-        
-        mic_choice = get_choice("Enter number", len(input_devices), 1)
-        mic_index, mic_name = input_devices[mic_choice - 1]
-        config["mic_device_index"] = mic_index
-        config["mic_device_name"] = mic_name
-        print(f"  ✓ Microphone: {mic_name}")
-    else:
-        print("\n  No microphones found, using system default.")
-    
-    # Session ID (for persistent listener links)
-    print("\n" + "-" * 50)
-    print("Session ID (used in listener URL - same ID = same link after restart)")
-    default_session = config.get("session_id", "LECTURE")
-    session_input = input(f"  Enter session name [default: {default_session}]: ").strip()
-    if session_input:
-        # Sanitize: uppercase, alphanumeric only
-        config["session_id"] = ''.join(c for c in session_input.upper() if c.isalnum())[:20]
-    else:
-        config["session_id"] = default_session
-    print(f"  ✓ Session ID: {config['session_id']}")
-    
-    # Main speaker name
-    print("\n" + "-" * 50)
-    print("Main Speaker Name (displayed to listeners)")
-    default_speaker = config.get("main_speaker_name", "Speaker")
-    speaker_input = input(f"  Enter main speaker name [default: {default_speaker}]: ").strip()
-    if speaker_input:
-        config["main_speaker_name"] = speaker_input[:30]  # Limit length
-    else:
-        config["main_speaker_name"] = default_speaker
-    print(f"  ✓ Main Speaker: {config['main_speaker_name']}")
-    print("     (Other speakers will be shown as 'Contributor 1', 'Contributor 2')")
-    
-    # Summary
-    print("\n" + "=" * 50)
-    print("   CONFIGURATION SUMMARY")
-    print("=" * 50)
-    print(f"  Source:       {config['source_lang_name']} ({config['source_lang']})")
-    print(f"  Target:       {config['target_lang_name']} ({config['target_lang']})")
-    print(f"  Voice:        {config['voice_name']}")
-    print(f"  Microphone:   {config['mic_device_name']}")
-    print(f"  Session ID:   {config['session_id']}")
-    print(f"  Main Speaker: {config['main_speaker_name']}")
-    
-    # Translation prompt selection
-    print("\n" + "-" * 50)
-    print("Translation Prompt Profile")
-    prompt_keys = list(TRANSLATION_PROMPTS.keys())
-    prompt_options = [f"{TRANSLATION_PROMPTS[k]['name']} - {TRANSLATION_PROMPTS[k].get('description', '')[:40]}" for k in prompt_keys]
-    print_menu("", prompt_options)
-    
-    # Find default index (risale_i_nur if available, else default)
-    default_prompt_idx = next((i+1 for i, k in enumerate(prompt_keys) if k == "risale_i_nur"), 1)
-    prompt_choice = get_choice("Enter number", len(prompt_keys), default_prompt_idx)
-    config["prompt_key"] = prompt_keys[prompt_choice - 1]
-    print(f"  ✓ Prompt: {TRANSLATION_PROMPTS[config['prompt_key']]['name']}")
-    
-    # Summary
-    print("\n" + "=" * 50)
-    print("   CONFIGURATION SUMMARY")
-    print("=" * 50)
-    print(f"  Source:       {config['source_lang_name']} ({config['source_lang']})")
-    print(f"  Target:       {config['target_lang_name']} ({config['target_lang']})")
-    print(f"  Voice:        {config['voice_name']}")
-    print(f"  Microphone:   {config['mic_device_name']}")
-    print(f"  Session ID:   {config['session_id']}")
-    print(f"  Main Speaker: {config['main_speaker_name']}")
-    print(f"  Prompt:       {TRANSLATION_PROMPTS[config['prompt_key']]['name']}")
-    print(f"  Listener URL: http://localhost:8000/listen/{config['session_id']}")
-    print("=" * 50)
-    
-    input("\nPress Enter to start the server...")
 
 # ============== Main ==============
 
@@ -2401,22 +2329,15 @@ if __name__ == "__main__":
     import argparse
     
     parser = argparse.ArgumentParser(description="Realtime Translator Server")
-    parser.add_argument("--no-setup", action="store_true", 
-                        help="Skip interactive setup (for GUI mode)")
     parser.add_argument("--host", default="0.0.0.0", help="Host to bind to")
     parser.add_argument("--port", type=int, default=8000, help="Port to bind to")
     args = parser.parse_args()
     
-    print("\n🎙️  REALTIME TRANSLATOR")
-    print("   Speak → Transcribe → Translate → TTS → Broadcast")
-    
-    if not args.no_setup:
-        # Run interactive setup for console mode
-        interactive_setup()
-    else:
-        print("\n   Running in headless mode (configuration via API/GUI)")
-    
-    print("\nStarting server...")
+    print("\n[ REALTIME TRANSLATOR ]")
+    print("   Web-based translation server")
+    print(f"\n   Open http://localhost:{args.port} in your browser")
+    print("   - Host Mode: Broadcast translations to listeners")
+    print("   - Personal Mode: Private translation for yourself")
     
     uvicorn.run(
         app,
@@ -2425,4 +2346,3 @@ if __name__ == "__main__":
         ws_ping_interval=30,
         ws_ping_timeout=60
     )
-

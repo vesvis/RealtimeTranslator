@@ -356,106 +356,86 @@
         <div class="card">
             <h2 class="card-title">🔑 API Keys</h2>
             <p class="card-description">
-                Your keys are stored locally on this device only. They're never sent to our servers.
+                Your keys are saved in this browser, and in your account if you are signed in. They are sent to
+                this app's server only to test them and while you translate.
             </p>
+
+            <a href="/setup" class="guide-banner">
+                <span class="guide-icon" aria-hidden="true">🧭</span>
+                <span class="guide-text">
+                    <strong>Don't have your keys yet?</strong>
+                    <span>The guided setup shows where to get each one, step by step.</span>
+                </span>
+                <span class="guide-arrow" aria-hidden="true">→</span>
+            </a>
 
             <form id="settingsForm">
                 <!-- Deepgram -->
                 <div class="form-group">
                     <div class="form-label">
-                        <span class="label-text">Deepgram (Speech-to-Text)</span>
-                        <a href="https://console.deepgram.com" target="_blank" class="label-link">Get key →</a>
+                        <span class="label-text">Deepgram (Speech-to-Text) · Required</span>
+                        <a href="https://console.deepgram.com" target="_blank" rel="noopener" class="label-link">Get key →</a>
                     </div>
-                    <div class="input-wrapper">
-                        <input type="password" id="deepgramKey" class="form-input"
-                            placeholder="Enter your Deepgram API key..." autocomplete="off">
-                        <button type="button" class="toggle-visibility"
-                            onclick="toggleVisibility('deepgramKey')">👁️</button>
+                    <div class="key-row">
+                        <div class="input-wrapper">
+                            <input type="password" id="deepgramKey" class="form-input"
+                                placeholder="Enter your Deepgram API key..." autocomplete="off" spellcheck="false"
+                                aria-label="Deepgram (Speech-to-Text) · Required key" aria-describedby="result-deepgram">
+                            <button type="button" class="toggle-visibility" aria-label="Show or hide the key"
+                                onclick="toggleVisibility('deepgramKey')">👁️</button>
+                        </div>
+                        <button type="button" class="test-btn" data-test="deepgram" data-input="deepgramKey">Test</button>
                     </div>
+                    <div class="key-result" id="result-deepgram" role="status" aria-live="polite"></div>
                 </div>
 
                 <!-- OpenAI -->
                 <div class="form-group">
                     <div class="form-label">
-                        <span class="label-text">OpenAI (Translation)</span>
-                        <a href="https://platform.openai.com/api-keys" target="_blank" class="label-link">Get key →</a>
+                        <span class="label-text">OpenAI (Translation) · Required</span>
+                        <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener" class="label-link">Get key →</a>
                     </div>
-                    <div class="input-wrapper">
-                        <input type="password" id="openaiKey" class="form-input"
-                            placeholder="Enter your OpenAI API key..." autocomplete="off">
-                        <button type="button" class="toggle-visibility"
-                            onclick="toggleVisibility('openaiKey')">👁️</button>
+                    <div class="key-row">
+                        <div class="input-wrapper">
+                            <input type="password" id="openaiKey" class="form-input"
+                                placeholder="Enter your OpenAI API key..." autocomplete="off" spellcheck="false"
+                                aria-label="OpenAI (Translation) · Required key" aria-describedby="result-openai">
+                            <button type="button" class="toggle-visibility" aria-label="Show or hide the key"
+                                onclick="toggleVisibility('openaiKey')">👁️</button>
+                        </div>
+                        <button type="button" class="test-btn" data-test="openai" data-input="openaiKey">Test</button>
                     </div>
+                    <div class="key-result" id="result-openai" role="status" aria-live="polite"></div>
                 </div>
 
                 <!-- ElevenLabs -->
                 <div class="form-group">
                     <div class="form-label">
-                        <span class="label-text">ElevenLabs (Text-to-Speech)</span>
-                        <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" class="label-link">Get key
-                            →</a>
+                        <span class="label-text">ElevenLabs (Voice) · Optional</span>
+                        <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener" class="label-link">Get key →</a>
                     </div>
-                    <div class="input-wrapper">
-                        <input type="password" id="elevenlabsKey" class="form-input"
-                            placeholder="Enter your ElevenLabs API key..." autocomplete="off">
-                        <button type="button" class="toggle-visibility"
-                            onclick="toggleVisibility('elevenlabsKey')">👁️</button>
+                    <div class="key-row">
+                        <div class="input-wrapper">
+                            <input type="password" id="elevenlabsKey" class="form-input"
+                                placeholder="Enter your ElevenLabs API key..." autocomplete="off" spellcheck="false"
+                                aria-label="ElevenLabs (Voice) · Optional key" aria-describedby="result-elevenlabs">
+                            <button type="button" class="toggle-visibility" aria-label="Show or hide the key"
+                                onclick="toggleVisibility('elevenlabsKey')">👁️</button>
+                        </div>
+                        <button type="button" class="test-btn" data-test="elevenlabs" data-input="elevenlabsKey">Test</button>
                     </div>
+                    <div class="key-result" id="result-elevenlabs" role="status" aria-live="polite"></div>
                 </div>
 
-                <!-- Fish Audio (optional) -->
-                <div class="form-group">
-                    <div class="form-label">
-                        <span class="label-text">Fish Audio (Optional TTS)</span>
-                        <a href="https://fish.audio" target="_blank" class="label-link">Get key →</a>
-                    </div>
-                    <div class="input-wrapper">
-                        <input type="password" id="fishAudioKey" class="form-input"
-                            placeholder="Optional - Enter Fish Audio API key..." autocomplete="off">
-                        <button type="button" class="toggle-visibility"
-                            onclick="toggleVisibility('fishAudioKey')">👁️</button>
-                    </div>
-                </div>
+                <!-- Fish Audio is no longer used by the app; any saved value is kept untouched -->
+                <input type="hidden" id="fishAudioKey">
 
-                <button type="submit" class="save-btn">Save Settings</button>
+                <button type="submit" class="save-btn">Save Keys</button>
 
                 <div class="success-message" id="successMessage">
-                    ✓ Settings saved successfully
+                    ✓ Keys saved
                 </div>
             </form>
-        </div>
-
-        <!-- Help Card -->
-        <div class="card help-card">
-            <h2 class="card-title">💡 Need API Keys?</h2>
-            <p class="card-description">Get started free with generous credits:</p>
-
-            <ul class="help-list">
-                <li class="help-item">
-                    <span class="help-icon">🎤</span>
-                    <div class="help-text">
-                        <div class="help-name">Deepgram</div>
-                        <div class="help-bonus">$200 free credit (~775 hours!)</div>
-                    </div>
-                    <a href="https://console.deepgram.com/signup" target="_blank" class="help-link">Sign up</a>
-                </li>
-                <li class="help-item">
-                    <span class="help-icon">🧠</span>
-                    <div class="help-text">
-                        <div class="help-name">OpenAI</div>
-                        <div class="help-bonus">~$5 free credit</div>
-                    </div>
-                    <a href="https://platform.openai.com/signup" target="_blank" class="help-link">Sign up</a>
-                </li>
-                <li class="help-item">
-                    <span class="help-icon">🔊</span>
-                    <div class="help-text">
-                        <div class="help-name">ElevenLabs</div>
-                        <div class="help-bonus">10,000 chars/month free</div>
-                    </div>
-                    <a href="https://elevenlabs.io/sign-up" target="_blank" class="help-link">Sign up</a>
-                </li>
-            </ul>
         </div>
 
         <!-- Translation Context Card -->
@@ -524,6 +504,124 @@ Key terms:
             gap: 8px;
         }
 
+        /* Key row: input + Test button */
+        .key-row {
+            display: flex;
+            gap: 8px;
+        }
+
+        .key-row .input-wrapper {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .test-btn {
+            min-width: 72px;
+            min-height: 44px;
+            padding: 0 16px;
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid var(--border-subtle);
+            border-radius: 12px;
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 0.9rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .test-btn:hover:not(:disabled) {
+            border-color: var(--accent-purple);
+        }
+
+        .test-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .test-btn:focus-visible,
+        .guide-banner:focus-visible {
+            outline: 2px solid var(--accent-violet);
+            outline-offset: 2px;
+        }
+
+        .key-result {
+            display: none;
+            margin-top: 8px;
+            padding: 10px 12px;
+            border-radius: 10px;
+            font-size: 0.85rem;
+            border: 1px solid transparent;
+        }
+
+        .key-result.show {
+            display: block;
+        }
+
+        .key-result.valid {
+            background: rgba(34, 197, 94, 0.1);
+            border-color: rgba(34, 197, 94, 0.35);
+            color: #86efac;
+        }
+
+        .key-result.warning {
+            background: rgba(245, 158, 11, 0.1);
+            border-color: rgba(245, 158, 11, 0.35);
+            color: #fcd34d;
+        }
+
+        .key-result.invalid,
+        .key-result.error {
+            background: rgba(239, 68, 68, 0.1);
+            border-color: rgba(239, 68, 68, 0.35);
+            color: #fca5a5;
+        }
+
+        .key-result.checking {
+            background: rgba(99, 102, 241, 0.1);
+            border-color: var(--border-subtle);
+            color: var(--text-secondary);
+        }
+
+        /* Link to the guided setup */
+        .guide-banner {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 14px 16px;
+            margin-bottom: 24px;
+            border-radius: 12px;
+            border: 1px solid var(--accent-purple);
+            background: rgba(99, 102, 241, 0.1);
+            color: var(--text-primary);
+            text-decoration: none;
+        }
+
+        .guide-banner:hover {
+            background: rgba(99, 102, 241, 0.2);
+        }
+
+        .guide-icon {
+            font-size: 1.4rem;
+        }
+
+        .guide-text {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+        }
+
+        .guide-text strong {
+            color: var(--text-primary);
+            font-size: 0.95rem;
+        }
+
+        .guide-arrow {
+            font-size: 1.2rem;
+            color: var(--accent-violet);
+        }
+
         .form-select {
             flex: 1;
             padding: 14px 16px;
@@ -570,29 +668,102 @@ Key terms:
         }
     </style>
 
+    <!-- Auth Module -->
+    <script type="module">
+        import {
+            onAuthStateChanged,
+            getApiKeys,
+            saveApiKeys,
+            getContextProfiles,
+            saveContextProfiles,
+            signOut,
+            getCurrentUser
+        } from '/static/js/auth.js';
+
+        // Make functions available globally
+        window.firebaseAuth = { getApiKeys, saveApiKeys, getContextProfiles, saveContextProfiles, signOut, getCurrentUser };
+        window.isLoggedIn = false;
+
+        // Load data from Firestore when user is logged in
+        async function loadFromFirestore() {
+            // Load API keys
+            const apiKeys = await getApiKeys();
+            if (apiKeys) {
+                document.getElementById('deepgramKey').value = apiKeys.deepgram || '';
+                document.getElementById('openaiKey').value = apiKeys.openai || '';
+                document.getElementById('elevenlabsKey').value = apiKeys.elevenlabs || '';
+                document.getElementById('fishAudioKey').value = apiKeys.fishAudio || '';
+            }
+
+            // Load context profiles
+            const contextData = await getContextProfiles();
+            if (contextData && contextData.profiles) {
+                // Update the global contextProfiles variable used by the regular script
+                window.contextProfiles = contextData.profiles;
+                window.activeProfileName = contextData.activeProfile || '';
+
+                // Wait for updateProfileDropdown to be defined, then call it
+                const waitForFunction = setInterval(() => {
+                    if (typeof window.updateProfileDropdown === 'function') {
+                        clearInterval(waitForFunction);
+                        window.updateProfileDropdown();
+
+                        // Also set the form values
+                        if (window.activeProfileName && window.contextProfiles[window.activeProfileName]) {
+                            document.getElementById('profileName').value = window.activeProfileName;
+                            document.getElementById('translationContext').value = window.contextProfiles[window.activeProfileName];
+                        }
+                    }
+                }, 100);
+            }
+        }
+
+        // Check if user is logged in (optional)
+        onAuthStateChanged(async (user) => {
+            if (user) {
+                window.isLoggedIn = true;
+                // Wait for DOM to be ready
+                if (document.readyState === 'complete') {
+                    await loadFromFirestore();
+                } else {
+                    window.addEventListener('load', loadFromFirestore);
+                }
+            }
+        });
+    </script>
+
     <script>
         // Context profiles storage
         let contextProfiles = {};
         let activeProfileName = '';
 
-        // Load saved data on page load
-        document.addEventListener('DOMContentLoaded', () => {
-            // Load API keys
-            const saved = localStorage.getItem('rt_api_keys');
-            if (saved) {
-                try {
-                    const keys = JSON.parse(saved);
-                    document.getElementById('deepgramKey').value = keys.deepgram || '';
-                    document.getElementById('openaiKey').value = keys.openai || '';
-                    document.getElementById('elevenlabsKey').value = keys.elevenlabs || '';
-                    document.getElementById('fishAudioKey').value = keys.fish_audio || '';
-                } catch (e) {
-                    console.error('Error loading saved keys:', e);
-                }
-            }
+        // Sync window vars (set by module script above)
+        if (window.contextProfiles) contextProfiles = window.contextProfiles;
+        if (window.activeProfileName) activeProfileName = window.activeProfileName;
 
-            // Load context profiles
-            loadProfiles();
+        // Load saved data on page load (fallback for localStorage if not logged in)
+        document.addEventListener('DOMContentLoaded', () => {
+            // Local storage fallback only if Firebase hasn't loaded yet
+            setTimeout(() => {
+                if (!document.getElementById('deepgramKey').value) {
+                    const saved = localStorage.getItem('rt_api_keys');
+                    if (saved) {
+                        try {
+                            const keys = JSON.parse(saved);
+                            document.getElementById('deepgramKey').value = keys.deepgram || '';
+                            document.getElementById('openaiKey').value = keys.openai || '';
+                            document.getElementById('elevenlabsKey').value = keys.elevenlabs || '';
+                            document.getElementById('fishAudioKey').value = keys.fish_audio || '';
+                        } catch (e) {
+                            console.error('Error loading saved keys:', e);
+                        }
+                    }
+                }
+                // Load context profiles from localStorage if not already loaded
+                if (Object.keys(contextProfiles).length === 0) {
+                    loadProfiles();
+                }
+            }, 500);
         });
 
         function loadProfiles() {
@@ -619,6 +790,14 @@ Key terms:
         }
 
         function updateProfileDropdown() {
+            // Sync with window variables if they exist (from Firestore)
+            if (window.contextProfiles && Object.keys(window.contextProfiles).length > 0) {
+                contextProfiles = window.contextProfiles;
+            }
+            if (window.activeProfileName) {
+                activeProfileName = window.activeProfileName;
+            }
+
             const select = document.getElementById('contextProfile');
             select.innerHTML = '<option value="">-- No Context --</option>';
 
@@ -632,6 +811,9 @@ Key terms:
                 select.appendChild(option);
             });
         }
+
+        // Make function globally accessible for the auth module
+        window.updateProfileDropdown = updateProfileDropdown;
 
         function loadSelectedProfile() {
             const select = document.getElementById('contextProfile');
@@ -652,7 +834,7 @@ Key terms:
             }
         }
 
-        function saveProfile() {
+        async function saveProfile() {
             const name = document.getElementById('profileName').value.trim();
             const context = document.getElementById('translationContext').value.trim();
 
@@ -669,6 +851,11 @@ Key terms:
             activeProfileName = name;
             localStorage.setItem('rt_active_profile', name);
             localStorage.setItem('rt_context', context);  // Backward compatibility
+
+            // Save to Firestore if authenticated
+            if (window.firebaseAuth) {
+                await window.firebaseAuth.saveContextProfiles(contextProfiles, activeProfileName);
+            }
 
             // Update dropdown
             updateProfileDropdown();
@@ -704,7 +891,51 @@ Key terms:
             document.getElementById('profileName').value = '';
             document.getElementById('translationContext').value = '';
             updateProfileDropdown();
+
+            // Update Firestore
+            if (window.firebaseAuth) {
+                window.firebaseAuth.saveContextProfiles(contextProfiles, activeProfileName);
+            }
         }
+
+        // Test a key with the provider (same check the guided setup uses)
+        const KEY_NAMES = { deepgram: 'Deepgram', openai: 'OpenAI', elevenlabs: 'ElevenLabs' };
+
+        function setKeyResult(service, kind, message) {
+            const el = document.getElementById('result-' + service);
+            const icon = { valid: '✅ ', warning: '⚠️ ', invalid: '❌ ', error: '⚠️ ', checking: '⏳ ' }[kind] || '';
+            el.className = 'key-result' + (kind ? ' show ' + kind : '');
+            el.textContent = kind ? icon + message : '';
+        }
+
+        document.querySelectorAll('.test-btn').forEach(btn => {
+            const service = btn.dataset.test;
+            const field = document.getElementById(btn.dataset.input);
+            field.addEventListener('input', () => setKeyResult(service, '', ''));   // old result no longer applies
+            btn.addEventListener('click', async () => {
+                const key = field.value.trim();
+                if (!key) {
+                    setKeyResult(service, 'invalid', 'Paste your key in the box first.');
+                    field.focus();
+                    return;
+                }
+                btn.disabled = true;
+                setKeyResult(service, 'checking', `Checking with ${KEY_NAMES[service]}...`);
+                try {
+                    const res = await fetch(`/api/keys/test?service=${encodeURIComponent(service)}`, {
+                        method: 'POST',
+                        headers: { 'X-API-Key': key }   // header, never the URL
+                    });
+                    const data = await res.json();
+                    const kind = res.status === 429 ? 'error' : (data.status || 'error');
+                    const hint = data.ok ? ' Press Save Keys to keep it.' : '';
+                    setKeyResult(service, kind, (data.message || 'Unexpected answer from the server.') + hint);
+                } catch (e) {
+                    setKeyResult(service, 'error', 'Could not reach the app server to run the test. Check your connection and try again.');
+                }
+                btn.disabled = false;
+            });
+        });
 
         // Toggle password visibility
         function toggleVisibility(inputId) {
@@ -713,17 +944,32 @@ Key terms:
         }
 
         // Save API keys
-        document.getElementById('settingsForm').addEventListener('submit', (e) => {
+        document.getElementById('settingsForm').addEventListener('submit', async (e) => {
             e.preventDefault();
 
             const keys = {
                 deepgram: document.getElementById('deepgramKey').value.trim(),
                 openai: document.getElementById('openaiKey').value.trim(),
                 elevenlabs: document.getElementById('elevenlabsKey').value.trim(),
-                fish_audio: document.getElementById('fishAudioKey').value.trim()
+                fishAudio: document.getElementById('fishAudioKey').value.trim()
             };
 
-            localStorage.setItem('rt_api_keys', JSON.stringify(keys));
+            // Save to localStorage (for backward compatibility)
+            localStorage.setItem('rt_api_keys', JSON.stringify({
+                deepgram: keys.deepgram,
+                openai: keys.openai,
+                elevenlabs: keys.elevenlabs,
+                fish_audio: keys.fishAudio
+            }));
+
+            // Save to Firestore if authenticated
+            if (window.firebaseAuth && window.isLoggedIn) {
+                console.log('Saving API keys to Firestore...');
+                const result = await window.firebaseAuth.saveApiKeys(keys);
+                console.log('Firestore save result:', result);
+            } else {
+                console.log('Not logged in, only saved to localStorage');
+            }
 
             // Show success message
             const msg = document.getElementById('successMessage');

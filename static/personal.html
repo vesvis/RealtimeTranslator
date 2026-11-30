@@ -377,6 +377,27 @@
             </select>
         </div>
 
+        <!-- Config Bar -->
+        <div class="lang-bar" style="margin-top: 0;">
+            <div style="flex: 1;">
+                <label
+                    style="display: block; color: var(--text-muted); font-size: 0.75rem; margin-bottom: 4px;">Service</label>
+                <select id="ttsService" class="lang-select" style="width: 100%; padding: 8px;">
+                    <option value="elevenlabs">ElevenLabs</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="deepgram">Deepgram</option>
+                    <option value="inworld">Inworld (Budget)</option>
+                </select>
+            </div>
+            <div style="flex: 1;">
+                <label
+                    style="display: block; color: var(--text-muted); font-size: 0.75rem; margin-bottom: 4px;">Voice</label>
+                <select id="voiceSelect" class="lang-select" style="width: 100%; padding: 8px;">
+                    <option value="" disabled selected>Loading...</option>
+                </select>
+            </div>
+        </div>
+
         <!-- Headphone Warning -->
         <div class="warning-banner" id="headphoneWarning">
             <span class="warning-icon">🎧</span>
@@ -417,6 +438,29 @@
         </div>
     </main>
 
+    <!-- Optional auth - sync from cloud if logged in -->
+    <script type="module">
+        import { onAuthStateChanged, getApiKeys } from '/static/js/auth.js';
+
+        // Check if user is logged in (optional)
+        onAuthStateChanged(async (user) => {
+            if (user) {
+                // User is logged in - load API keys from Firestore
+                const cloudKeys = await getApiKeys();
+                if (cloudKeys) {
+                    // Sync to localStorage for compatibility with existing code
+                    localStorage.setItem('rt_api_keys', JSON.stringify({
+                        deepgram: cloudKeys.deepgram || '',
+                        openai: cloudKeys.openai || '',
+                        elevenlabs: cloudKeys.elevenlabs || '',
+                        fish_audio: cloudKeys.fishAudio || ''
+                    }));
+                }
+            }
+            // If not logged in, just use localStorage (existing behavior)
+        });
+    </script>
+
     <script>
         // State
         let isListening = false;
@@ -424,6 +468,7 @@
         let mediaRecorder = null;
         let audioContext = null;
         let analyser = null;
+        let micStream = null;
 
         // DOM elements
         const startBtn = document.getElementById('startBtn');
@@ -436,6 +481,97 @@
         const sourceLang = document.getElementById('sourceLang');
         const targetLang = document.getElementById('targetLang');
         const headphoneWarning = document.getElementById('headphoneWarning');
+        const ttsServiceSelect = document.getElementById('ttsService');
+        const voiceSelect = document.getElementById('voiceSelect');
+
+        // Load voices logic
+        async function loadVoices(service) {
+            voiceSelect.innerHTML = '<option value="" disabled selected>Loading...</option>';
+            try {
+                const url = `/api/voices?service=${encodeURIComponent(service)}`;
+
+                // Send the key in a header (never in the URL, so it stays out of logs/history)
+                const headers = {};
+                const keysJson = localStorage.getItem('rt_api_keys');
+                if (keysJson) {
+                    try {
+                        const keys = JSON.parse(keysJson);
+                        if (keys[service]) {
+                            headers['X-API-Key'] = keys[service];
+                        }
+                    } catch (e) { }
+                }
+
+                const res = await fetch(url, { headers });
+                const data = await res.json();
+
+                voiceSelect.innerHTML = '';
+                if (data.voices && data.voices.length > 0) {
+                    data.voices.forEach(v => {
+                        const opt = document.createElement('option');
+                        opt.value = v.id;
+                        // Format: Name (Description)
+                        opt.textContent = v.name + (v.description ? ` (${v.description})` : '');
+                        voiceSelect.appendChild(opt);
+                    });
+
+                    // Restore previous selection
+                    const saved = localStorage.getItem(`rt_voice_${service}`);
+                    if (saved && data.voices.some(v => v.id === saved)) {
+                        voiceSelect.value = saved;
+                    } else {
+                        voiceSelect.selectedIndex = 0;
+                    }
+                } else {
+                    if (data.error) {
+                        voiceSelect.innerHTML = `<option value="" disabled>Error: ${data.error}</option>`;
+                    } else {
+                        voiceSelect.innerHTML = '<option value="" disabled>No voices found</option>';
+                    }
+                }
+            } catch (e) {
+                console.error("Error loading voices:", e);
+                voiceSelect.innerHTML = `<option value="" disabled>Error: ${e.message}</option>`;
+            }
+        }
+
+        // Initialize TTS selection: start from the voice service of the server's tier
+        // (TRANSLATOR_TIER=premium|budget), then adjust for missing keys
+        async function initConfig() {
+            try {
+                const cfg = await fetch('/api/config').then(r => r.json());
+                if (cfg.tts_provider && ttsServiceSelect.querySelector(`option[value="${cfg.tts_provider}"]`)) {
+                    ttsServiceSelect.value = cfg.tts_provider;
+                }
+                console.log('Server tier:', cfg.tier, '| STT:', cfg.stt_provider, '| translation:', cfg.translation_model, '| voice:', cfg.tts_provider);
+            } catch (e) { }
+
+            const keys = localStorage.getItem('rt_api_keys');
+            if (keys) {
+                try {
+                    const parsed = JSON.parse(keys);
+                    // Default logic: prefer elevenlabs if key exists
+                    if (!parsed.elevenlabs) {
+                        // If no EL key, default to deepgram in dropdown
+                        if (ttsServiceSelect.value === 'elevenlabs') {
+                            ttsServiceSelect.value = 'deepgram';
+                        }
+                    }
+                } catch (e) { }
+            }
+
+            loadVoices(ttsServiceSelect.value);
+        }
+
+        ttsServiceSelect.addEventListener('change', () => {
+            loadVoices(ttsServiceSelect.value);
+        });
+
+        voiceSelect.addEventListener('change', () => {
+            localStorage.setItem(`rt_voice_${ttsServiceSelect.value}`, voiceSelect.value);
+        });
+
+        initConfig();
 
         // Check if user dismissed the warning before
         if (localStorage.getItem('rt_headphone_warning_dismissed') === 'true') {
@@ -452,13 +588,13 @@
         function checkApiKeys() {
             const keys = localStorage.getItem('rt_api_keys');
             if (!keys) {
-                showError('Please configure your API keys in Settings first.');
+                showSetupError('Your API keys are not set up yet.');
                 return null;
             }
             try {
                 const parsed = JSON.parse(keys);
                 if (!parsed.deepgram || !parsed.openai) {
-                    showError('Missing required API keys. Please configure in Settings.');
+                    showSetupError('A required API key is missing.');
                     return null;
                 }
                 return parsed;
@@ -470,6 +606,17 @@
 
         function showError(msg) {
             errorMessage.textContent = msg;
+            errorMessage.classList.add('show');
+        }
+
+        // Missing keys: point to the guided setup instead of leaving people to find Settings
+        function showSetupError(msg) {
+            errorMessage.textContent = msg + ' ';
+            const link = document.createElement('a');
+            link.href = '/setup';
+            link.textContent = 'Open the guided setup →';
+            link.style.cssText = 'color: inherit; font-weight: 600; text-decoration: underline;';
+            errorMessage.appendChild(link);
             errorMessage.classList.add('show');
         }
 
@@ -502,6 +649,7 @@
                         sampleRate: 16000
                     }
                 });
+                micStream = stream;
 
                 // Setup audio analysis for level meter
                 audioContext = new AudioContext();
@@ -509,7 +657,6 @@
                 analyser = audioContext.createAnalyser();
                 analyser.fftSize = 256;
                 source.connect(analyser);
-                updateAudioLevel();
 
                 // Connect WebSocket
                 const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -517,8 +664,8 @@
 
                 ws.onopen = () => {
                     // Send config with API keys
-                    // Determine TTS service: elevenlabs if key exists, else deepgram (free with Deepgram account)
-                    const ttsService = keys.elevenlabs ? 'elevenlabs' : 'deepgram';
+                    // Use selected service
+                    const selectedService = ttsServiceSelect.value;
 
                     // Get translation context from localStorage
                     const translationContext = localStorage.getItem('rt_context') || '';
@@ -528,7 +675,8 @@
                         api_keys: keys,
                         source_lang: sourceLang.value,
                         target_lang: targetLang.value,
-                        tts_service: ttsService,
+                        tts_service: selectedService,
+                        voice_id: voiceSelect.value,
                         context: translationContext
                     }));
 
@@ -538,7 +686,7 @@
                     });
 
                     mediaRecorder.ondataavailable = (e) => {
-                        if (e.data.size > 0 && ws.readyState === WebSocket.OPEN) {
+                        if (e.data.size > 0 && ws && ws.readyState === WebSocket.OPEN) {
                             ws.send(e.data);
                         }
                     };
@@ -547,6 +695,7 @@
 
                     isListening = true;
                     updateUI();
+                    updateAudioLevel();  // must start after isListening is true
                 };
 
                 ws.onmessage = (e) => {
@@ -555,10 +704,11 @@
                     if (data.type === 'transcript') {
                         originalText.textContent = data.text || '—';
                     } else if (data.type === 'translation') {
-                        translationText.textContent = data.text || '—';
+                        // Legacy handling or if text sent separately (optional)
+                        if (data.text) translationText.textContent = data.text;
                     } else if (data.type === 'audio') {
-                        // Play translation audio
-                        playAudio(data.audio);
+                        // Play translation audio (now includes text for sync)
+                        playAudio(data.audio, data.text, data.original);
                     } else if (data.type === 'error') {
                         showError(data.message);
                     } else if (data.type === 'warning') {
@@ -605,6 +755,12 @@
                 audioContext = null;
             }
 
+            // Release the microphone so the browser's recording indicator turns off
+            if (micStream) {
+                micStream.getTracks().forEach(t => t.stop());
+                micStream = null;
+            }
+
             updateUI();
         }
 
@@ -638,9 +794,43 @@
             requestAnimationFrame(updateAudioLevel);
         }
 
-        function playAudio(base64Audio) {
+        const audioQueue = [];
+        let isPlayingAudio = false;
+
+        function playNextInQueue() {
+            if (isPlayingAudio || audioQueue.length === 0) return;
+
+            isPlayingAudio = true;
+            const item = audioQueue.shift();
+            const base64Audio = item.audio;
+
+            // Update text ONLY when audio starts playing for perfect sync
+            if (item.text) translationText.textContent = item.text;
+            if (item.original) originalText.textContent = item.original;
+
             const audio = new Audio(`data:audio/mp3;base64,${base64Audio}`);
-            audio.play().catch(e => console.log('Audio play failed:', e));
+
+            audio.onended = () => {
+                isPlayingAudio = false;
+                playNextInQueue();
+            };
+
+            audio.onerror = (e) => {
+                console.error('Audio play failed:', e);
+                isPlayingAudio = false;
+                playNextInQueue();
+            };
+
+            audio.play().catch(e => {
+                console.error('Audio play start failed:', e);
+                isPlayingAudio = false;
+                playNextInQueue();
+            });
+        }
+
+        function playAudio(base64Audio, text, original) {
+            audioQueue.push({ audio: base64Audio, text: text, original: original });
+            playNextInQueue();
         }
 
         // Show warning toast for low audio quality
@@ -655,7 +845,13 @@
                 document.body.appendChild(toast);
             }
 
-            toast.innerHTML = `<span>⚠️ ${message}</span>`;
+            // Safe content update
+            toast.textContent = '';
+            const icon = document.createElement('span');
+            icon.textContent = '⚠️ ';
+            toast.appendChild(icon);
+            toast.appendChild(document.createTextNode(message));
+
             toast.classList.add('show');
 
             // Auto-dismiss after 5 seconds

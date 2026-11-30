@@ -20,3 +20,6 @@ Thumbs.db
 # Custom local configs (not shared)
 custom_voices.json
 prompts.json
+
+# Local backups
+_backup_before_fixes/

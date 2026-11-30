@@ -26,10 +26,15 @@ function debugLog(message) {
         const transcriptEl = document.getElementById('liveTranscriptText');
         if (transcriptEl) {
             const time = new Date().toLocaleTimeString();
-            transcriptEl.innerHTML = `<small style="opacity:0.6">[${time}] ${message}</small><br>${transcriptEl.innerHTML}`;
-            const lines = transcriptEl.innerHTML.split('<br>');
-            if (lines.length > 8) {
-                transcriptEl.innerHTML = lines.slice(0, 8).join('<br>');
+            const logLine = document.createElement('div');
+            logLine.innerHTML = `<small style="opacity:0.6">[${time}]</small> `; // Safe (time is trusted)
+            logLine.appendChild(document.createTextNode(message)); // Safe message
+
+            transcriptEl.insertBefore(logLine, transcriptEl.firstChild);
+
+            // Limit lines logic would need DOM check, simplified for debug:
+            while (transcriptEl.children.length > 8) {
+                transcriptEl.removeChild(transcriptEl.lastChild);
             }
         }
     }
@@ -232,9 +237,30 @@ function connectWebSocket(code) {
 
     websocket.onclose = (event) => {
         debugLog(`WebSocket closed: ${event.code} ${event.reason}`);
+        isConnected = false;
+
+        // 4000: the code in the link is not valid - retrying will never help
+        if (event.code === 4000) {
+            showError('This link is not valid. Please check it and try again.');
+            return;
+        }
+
+        // 4004: no session with this code yet - usually the speaker has not started
+        if (event.code === 4004) {
+            if (elements.status) elements.status.className = 'listener-status connecting';
+            if (elements.statusText) elements.statusText.textContent = 'Waiting for the session to start...';
+            if (elements.errorMessage) {
+                elements.errorMessage.textContent = "This session hasn't started yet. You'll be connected automatically when it begins. If it never does, check the link.";
+                elements.errorMessage.classList.remove('hidden');
+            }
+            reconnectTimeout = setTimeout(() => {
+                if (!isConnected) connectWebSocket(code);
+            }, 5000);
+            return;
+        }
+
         if (elements.status) elements.status.className = 'listener-status offline';
         if (elements.statusText) elements.statusText.textContent = 'Disconnected';
-        isConnected = false;
 
         // Reconnect with short delay
         reconnectTimeout = setTimeout(() => {
@@ -306,8 +332,14 @@ function playAudioInternal(base64Data, text, speakerName) {
 
     // Display the text when audio starts playing (synced with audio)
     if (text && elements.transcriptText) {
+        elements.transcriptText.textContent = ''; // Clear
+
         if (speakerName) {
-            elements.transcriptText.innerHTML = `<strong style="color: var(--primary);">[${speakerName}]</strong> ${text}`;
+            const strong = document.createElement('strong');
+            strong.style.color = 'var(--primary)';
+            strong.textContent = `[${speakerName}]`;
+            elements.transcriptText.appendChild(strong);
+            elements.transcriptText.appendChild(document.createTextNode(` ${text}`));
         } else {
             elements.transcriptText.textContent = text;
         }
