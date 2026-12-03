@@ -3,166 +3,129 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Guided Setup - Realtime Translator</title>
-    <meta name="theme-color" content="#6366f1">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Guided Setup — Realtime Translator</title>
+    <meta name="theme-color" content="#13161b">
+    <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+    <link rel="manifest" href="/static/manifest.json">
+    <script src="/static/js/theme.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400&family=Fira+Code:wght@400;500&family=IBM+Plex+Mono:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/styles.css">
     <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        :root {
-            --bg-primary: #0a0a12;
-            --bg-secondary: #12121f;
-            --bg-card: rgba(25, 25, 45, 0.8);
-            --accent-purple: #6366f1;
-            --accent-violet: #8b5cf6;
-            --accent-green: #22c55e;
-            --accent-amber: #f59e0b;
-            --accent-red: #ef4444;
-            --text-primary: #f3f4f6;
-            --text-secondary: #9ca3af;
-            --text-muted: #6b7280;
-            --border-subtle: rgba(99, 102, 241, 0.2);
-            --input-bg: rgba(35, 35, 55, 0.9);
-        }
-
-        body {
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-            background: linear-gradient(135deg, var(--bg-primary) 0%, var(--bg-secondary) 100%);
-            color: var(--text-primary);
-            min-height: 100vh;
-            padding: 20px 16px 48px;
-            line-height: 1.5;
-        }
-
-        .container {
-            max-width: 620px;
+        .setup-wrap {
+            max-width: 700px;
             margin: 0 auto;
+            padding: 20px calc(18px + var(--safe-right)) calc(44px + var(--safe-bottom)) calc(18px + var(--safe-left));
+            display: flex;
+            flex-direction: column;
+            gap: 18px;
         }
 
-        .header {
+        .setup-top {
             display: flex;
             align-items: center;
-            gap: 16px;
-            margin-bottom: 28px;
+            gap: 12px;
         }
 
-        .back-btn {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            width: 44px;
-            height: 44px;
-            flex-shrink: 0;
-            background: var(--bg-card);
-            border: 1px solid var(--border-subtle);
-            border-radius: 12px;
-            color: var(--text-primary);
-            text-decoration: none;
-            font-size: 1.2rem;
-        }
-
-        .back-btn:hover {
-            background: rgba(99, 102, 241, 0.2);
-            border-color: var(--accent-purple);
-        }
-
-        .header-title {
-            font-size: 1.4rem;
+        .setup-top h1 {
+            font-family: var(--font-display);
+            font-size: 1.5rem;
             font-weight: 700;
+            letter-spacing: -0.02em;
         }
 
-        /* Progress */
         .progress {
             display: flex;
             align-items: center;
             list-style: none;
-            margin-bottom: 24px;
+            gap: 0;
         }
 
         .progress li {
+            flex: 1 1 auto;
             display: flex;
             align-items: center;
-            flex: 1;
-            min-width: 0;
-            color: var(--text-muted);
-            font-size: 0.8rem;
+            gap: 8px;
+            color: var(--ink-muted);
+            font-size: 0.85rem;
             font-weight: 500;
+            min-width: 0;
         }
 
         .progress li:last-child {
             flex: 0 0 auto;
         }
 
-        .progress .dot {
-            display: flex;
+        .progress-step-btn {
+            display: inline-flex;
             align-items: center;
-            justify-content: center;
-            width: 30px;
-            height: 30px;
+            gap: 8px;
+            background: transparent;
+            border: none;
+            color: inherit;
+            font: inherit;
+            padding: 6px 4px;
+            border-radius: var(--radius-sm);
+            cursor: default;
+            white-space: nowrap;
             flex-shrink: 0;
-            border-radius: 50%;
-            border: 2px solid var(--border-subtle);
-            background: var(--bg-card);
-            font-weight: 700;
-            font-size: 0.85rem;
-            font-variant-numeric: tabular-nums;
         }
 
-        .progress .name {
-            margin-left: 8px;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
+        .progress li.clickable .progress-step-btn {
+            cursor: pointer;
+        }
+
+        .progress li.clickable .progress-step-btn:hover {
+            color: var(--ink-primary);
+        }
+
+        .progress .dot {
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-family: var(--font-mono);
+            font-size: 0.82rem;
+            font-weight: 700;
+            background: var(--surface-raised);
+            border: 1px solid var(--line-control);
+            flex-shrink: 0;
         }
 
         .progress .line {
-            flex: 1;
-            height: 2px;
+            flex: 1 1 12px;
             min-width: 10px;
-            margin: 0 8px;
-            background: var(--border-subtle);
+            height: 1px;
+            margin-right: 8px;
+            background: var(--line-subtle);
         }
 
         .progress li.current {
-            color: var(--text-primary);
+            color: var(--ink-primary);
         }
 
         .progress li.current .dot {
-            border-color: var(--accent-purple);
-            background: rgba(99, 102, 241, 0.25);
+            background: var(--brand-fill);
+            border-color: var(--btn-cta-border);
+            color: var(--brand-fg);
+        }
+
+        .progress li.done {
+            color: var(--status-ok-fg);
         }
 
         .progress li.done .dot {
-            border-color: var(--accent-green);
-            background: rgba(34, 197, 94, 0.18);
-            color: var(--accent-green);
+            background: var(--status-ok-bg);
+            border-color: var(--status-ok-dot);
+            color: var(--status-ok-fg);
         }
 
         .progress li.done .line {
-            background: var(--accent-green);
-        }
-
-        @media (max-width: 520px) {
-            .progress li:not(.current) .name {
-                display: none;
-            }
-        }
-
-        /* Card */
-        .card {
-            background: var(--bg-card);
-            border: 1px solid var(--border-subtle);
-            border-radius: 20px;
-            padding: 28px 24px;
-            backdrop-filter: blur(20px);
+            background: var(--status-ok-dot);
         }
 
         .step {
@@ -173,156 +136,156 @@
             display: block;
         }
 
-        .eyebrow {
-            font-size: 0.75rem;
-            font-weight: 600;
-            letter-spacing: 0.06em;
-            text-transform: uppercase;
-            color: var(--accent-violet);
-            margin-bottom: 6px;
-        }
-
-        h2 {
-            font-size: 1.35rem;
+        .step h2 {
+            font-family: var(--font-display);
+            font-size: 1.38rem;
             font-weight: 700;
             margin-bottom: 8px;
-            text-wrap: balance;
+            line-height: 1.3;
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
         }
 
         .lead {
-            color: var(--text-secondary);
-            font-size: 0.95rem;
-            margin-bottom: 20px;
+            color: var(--ink-secondary);
+            font-size: 0.96rem;
+            margin-bottom: 18px;
+            line-height: 1.6;
         }
 
-        .tag {
-            display: inline-block;
-            padding: 2px 10px;
-            border-radius: 999px;
-            font-size: 0.72rem;
-            font-weight: 600;
-            vertical-align: middle;
-            margin-left: 8px;
-        }
-
-        .tag.required {
-            background: rgba(99, 102, 241, 0.2);
-            color: #a5b4fc;
-        }
-
-        .tag.optional {
-            background: rgba(156, 163, 175, 0.18);
-            color: var(--text-secondary);
-        }
-
-        /* Checklist on the intro */
         .needs {
             list-style: none;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
             margin-bottom: 20px;
         }
 
         .needs li {
             display: flex;
-            gap: 12px;
             align-items: flex-start;
-            padding: 12px 0;
-            border-bottom: 1px solid var(--border-subtle);
+            gap: 12px;
+            padding: 13px 14px;
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+            border-radius: var(--radius-md);
+            transition: border-color 140ms ease, background-color 140ms ease;
         }
 
-        .needs li:last-child {
-            border-bottom: none;
+        .needs li.is-clickable {
+            cursor: pointer;
         }
 
-        .needs .icon {
-            font-size: 1.3rem;
-            line-height: 1.4;
+        .needs li.is-clickable:hover {
+            border-color: var(--line-control);
+            background: var(--surface-hover);
+        }
+
+        .needs li > div {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .needs-icon {
+            color: var(--brand-text);
+            padding-top: 2px;
+            flex-shrink: 0;
         }
 
         .needs strong {
-            display: block;
-            font-size: 0.95rem;
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 3px;
+            color: var(--ink-primary);
         }
 
-        .needs span.sub {
-            color: var(--text-secondary);
-            font-size: 0.85rem;
+        .needs .sub {
+            display: block;
+            font-size: 0.88rem;
+            color: var(--ink-secondary);
+            line-height: 1.45;
         }
 
         .needs .state {
             margin-left: auto;
-            font-size: 0.78rem;
+            padding-top: 2px;
+            padding-left: 12px;
+            font-size: 0.82rem;
             font-weight: 600;
             white-space: nowrap;
-            padding-top: 2px;
+            max-width: 220px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            flex-shrink: 0;
         }
 
-        .state.ok {
-            color: var(--accent-green);
-        }
+        .needs .state.saved { color: var(--status-ok-fg); }
+        .needs .state.missing { color: var(--ink-muted); }
 
-        .state.missing {
-            color: var(--text-muted);
-        }
-
-        /* Instructions */
         .how {
-            margin: 0 0 18px 0;
-            padding-left: 22px;
-            color: var(--text-secondary);
-            font-size: 0.92rem;
+            counter-reset: item;
+            list-style: none;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            margin-bottom: 16px;
         }
 
         .how li {
-            margin-bottom: 8px;
-            padding-left: 4px;
+            counter-increment: item;
+            position: relative;
+            padding-left: 32px;
+            color: var(--ink-secondary);
+            font-size: 0.94rem;
+            line-height: 1.55;
         }
 
-        .how strong {
-            color: var(--text-primary);
-            font-weight: 600;
+        .how li::before {
+            content: counter(item);
+            position: absolute;
+            left: 0;
+            top: 2px;
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            background: var(--surface-active);
+            border: 1px solid var(--line-focus);
+            color: var(--brand-text);
+            font-family: var(--font-mono);
+            font-size: 0.76rem;
+            font-weight: 700;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .how strong { color: var(--ink-primary); font-weight: 600; }
+
+        .how code {
+            font-family: var(--font-mono);
+            font-size: 0.88em;
+            background: var(--surface-raised);
+            border: 1px solid var(--line-subtle);
+            padding: 1px 6px;
+            border-radius: var(--radius-sm);
+            color: var(--ink-primary);
         }
 
         .open-link {
             display: inline-flex;
             align-items: center;
-            gap: 8px;
-            min-height: 44px;
-            padding: 10px 18px;
-            margin-bottom: 20px;
-            border-radius: 12px;
-            border: 1px solid var(--accent-purple);
-            color: #c7d2fe;
-            background: rgba(99, 102, 241, 0.12);
-            text-decoration: none;
-            font-weight: 600;
-            font-size: 0.92rem;
-        }
-
-        .open-link:hover {
-            background: rgba(99, 102, 241, 0.25);
-        }
-
-        .note {
-            font-size: 0.85rem;
-            color: var(--text-secondary);
-            background: rgba(245, 158, 11, 0.08);
-            border: 1px solid rgba(245, 158, 11, 0.25);
-            border-radius: 12px;
-            padding: 10px 14px;
+            gap: 6px;
             margin-bottom: 18px;
-        }
-
-        /* Key field */
-        label.field-label {
-            display: block;
-            font-size: 0.85rem;
-            font-weight: 600;
-            margin-bottom: 8px;
         }
 
         .key-row {
             display: flex;
-            gap: 8px;
+            gap: 10px;
+            align-items: stretch;
         }
 
         .input-wrapper {
@@ -331,26 +294,9 @@
             min-width: 0;
         }
 
-        .key-input {
-            width: 100%;
-            min-height: 48px;
-            padding: 12px 46px 12px 14px;
-            background: var(--input-bg);
-            border: 1px solid var(--border-subtle);
-            border-radius: 12px;
-            color: var(--text-primary);
-            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            font-size: 0.9rem;
-        }
-
-        .key-input:focus-visible,
-        .btn:focus-visible,
-        .open-link:focus-visible,
-        .toggle-visibility:focus-visible,
-        .back-btn:focus-visible,
-        .link-btn:focus-visible {
-            outline: 2px solid var(--accent-violet);
-            outline-offset: 2px;
+        .input-wrapper .form-input {
+            padding-right: 46px;
+            font-family: var(--font-mono);
         }
 
         .toggle-visibility {
@@ -358,589 +304,1030 @@
             right: 4px;
             top: 50%;
             transform: translateY(-50%);
-            width: 40px;
-            height: 40px;
-            background: none;
-            border: none;
-            border-radius: 8px;
-            color: var(--text-secondary);
-            cursor: pointer;
-            font-size: 1rem;
-        }
-
-        .btn {
-            min-height: 48px;
-            padding: 12px 20px;
-            border-radius: 12px;
-            border: 1px solid transparent;
-            font-family: inherit;
-            font-size: 0.95rem;
-            font-weight: 600;
-            cursor: pointer;
-            white-space: nowrap;
-            text-decoration: none;
+            min-width: 38px;
+            min-height: 38px;
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            gap: 8px;
-        }
-
-        .btn:disabled {
-            opacity: 0.5;
-            cursor: not-allowed;
-        }
-
-        .btn-primary {
-            background: linear-gradient(135deg, var(--accent-purple), var(--accent-violet));
-            color: white;
-        }
-
-        .btn-secondary {
-            background: rgba(255, 255, 255, 0.06);
-            border-color: var(--border-subtle);
-            color: var(--text-primary);
-        }
-
-        .btn-secondary:hover:not(:disabled) {
-            border-color: var(--accent-purple);
-        }
-
-        .link-btn {
-            background: none;
+            background: transparent;
             border: none;
-            color: var(--text-secondary);
-            font-family: inherit;
-            font-size: 0.88rem;
-            text-decoration: underline;
+            border-radius: var(--radius-sm);
+            color: var(--ink-secondary);
             cursor: pointer;
-            padding: 12px 4px;
-            min-height: 44px;
         }
 
-        /* Test result */
+        .toggle-visibility:hover {
+            background: var(--surface-hover);
+            color: var(--ink-primary);
+        }
+
         .result {
-            display: none;
-            margin-top: 12px;
-            padding: 12px 14px;
-            border-radius: 12px;
+            margin-top: 10px;
+            min-height: 22px;
             font-size: 0.9rem;
-            border: 1px solid transparent;
+            line-height: 1.5;
         }
 
-        .result.show {
-            display: block;
-        }
-
-        .result.valid {
-            background: rgba(34, 197, 94, 0.1);
-            border-color: rgba(34, 197, 94, 0.35);
-            color: #86efac;
-        }
-
-        .result.warning {
-            background: rgba(245, 158, 11, 0.1);
-            border-color: rgba(245, 158, 11, 0.35);
-            color: #fcd34d;
-        }
-
-        .result.invalid,
-        .result.error {
-            background: rgba(239, 68, 68, 0.1);
-            border-color: rgba(239, 68, 68, 0.35);
-            color: #fca5a5;
-        }
-
-        .result.checking {
-            background: rgba(99, 102, 241, 0.1);
-            border-color: var(--border-subtle);
-            color: var(--text-secondary);
-        }
+        .result.ok { color: var(--status-ok-fg); }
+        .result.bad { color: var(--status-live-fg); }
+        .result.warn { color: var(--status-warn-fg); }
+        .result.checking { color: var(--ink-secondary); }
 
         .nav {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 12px;
-            margin-top: 26px;
-            padding-top: 20px;
-            border-top: 1px solid var(--border-subtle);
             flex-wrap: wrap;
+            gap: 12px;
+            margin-top: 22px;
+            padding-top: 16px;
+            border-top: 1px solid var(--line-subtle);
         }
 
         .nav .right {
             display: flex;
             align-items: center;
-            gap: 8px;
-            margin-left: auto;
             flex-wrap: wrap;
-            justify-content: flex-end;
+            gap: 10px;
+            margin-left: auto;
         }
 
-        .privacy {
-            margin-top: 18px;
-            font-size: 0.8rem;
-            color: var(--text-muted);
-            text-align: center;
+        .link-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            background: transparent;
+            border: none;
+            color: var(--brand-text);
+            font-family: var(--font-body);
+            font-size: 0.9rem;
+            font-weight: 500;
+            text-decoration: none;
+            min-height: 40px;
+            padding: 6px 8px;
+            border-radius: var(--radius-sm);
+            cursor: pointer;
+            transition: background-color 140ms ease;
+        }
+
+        .link-btn:hover {
+            background: var(--surface-hover);
+            text-decoration: none;
         }
 
         .finish-actions {
             display: grid;
-            grid-template-columns: 1fr 1fr;
+            grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
             gap: 12px;
-            margin-top: 8px;
+            margin-bottom: 12px;
         }
 
-        @media (max-width: 480px) {
-            .card {
-                padding: 22px 16px;
-            }
-
-            .key-row {
-                flex-direction: column;
-            }
-
-            .finish-actions {
-                grid-template-columns: 1fr;
-            }
+        .privacy {
+            text-align: center;
+            color: var(--ink-muted);
+            font-size: 0.85rem;
         }
 
-        @media (prefers-reduced-motion: no-preference) {
+        .prompt-builder-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 10px;
+            margin-bottom: 12px;
+        }
 
-            .btn,
-            .open-link,
-            .back-btn {
-                transition: background 0.2s ease, border-color 0.2s ease;
-            }
+        .ai-prompt-box {
+            width: 100%;
+            min-height: 210px;
+            max-height: 300px;
+            padding: 12px 14px;
+            border-radius: var(--radius-md);
+            border: 1px solid var(--line-control);
+            background: var(--surface-canvas);
+            color: var(--ink-primary);
+            font-family: var(--font-mono);
+            font-size: 0.82rem;
+            line-height: 1.55;
+            resize: vertical;
+            white-space: pre-wrap;
+        }
+
+        .prompt-actions {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 10px;
+            margin-bottom: 14px;
+        }
+
+        .schema-details {
+            border: 1px solid var(--line-subtle);
+            border-radius: var(--radius-md);
+            background: var(--surface-canvas);
+            padding: 10px 14px;
+            margin-top: 4px;
+        }
+
+        .schema-details summary {
+            cursor: pointer;
+            font-size: 0.86rem;
+            font-weight: 600;
+            color: var(--ink-secondary);
+        }
+
+        .schema-details summary:hover {
+            color: var(--ink-primary);
+        }
+
+        .schema-details pre {
+            margin-top: 10px;
+            padding: 10px 12px;
+            border-radius: var(--radius-sm);
+            background: var(--surface-raised);
+            border: 1px solid var(--line-subtle);
+            font-family: var(--font-mono);
+            font-size: 0.8rem;
+            line-height: 1.5;
+            overflow-x: auto;
+            color: var(--ink-primary);
+        }
+
+        @media (max-width: 600px) {
+            .progress .name { display: none; }
+            .key-row { flex-direction: column; }
+            .key-row .btn { width: 100%; }
         }
     </style>
 </head>
 
 <body>
-    <div class="container">
-        <header class="header">
-            <a href="/settings" class="back-btn" aria-label="Back to Settings">←</a>
-            <h1 class="header-title">Guided Setup</h1>
-        </header>
+    <div class="app-shell">
+        <nav class="app-nav" aria-label="Primary">
+            <a href="/" class="nav-brand">
+                <span class="nav-brand-mark" data-rt-icon="wave" data-rt-size="16"></span>
+                <span>Realtime Translator</span>
+            </a>
+            <div class="nav-links">
+                <a href="/" class="nav-link"><span data-rt-icon="home" data-rt-size="15"></span><span>Home</span></a>
+                <a href="/host" class="nav-link"><span data-rt-icon="mic" data-rt-size="15"></span><span>Host</span></a>
+                <a href="/listen" class="nav-link"><span data-rt-icon="radio" data-rt-size="15"></span><span>Listener</span></a>
+                <a href="/personal" class="nav-link"><span data-rt-icon="headphones" data-rt-size="15"></span><span>Personal</span></a>
+                <a href="/settings" class="nav-link"><span data-rt-icon="settings" data-rt-size="15"></span><span>Settings</span></a>
+            </div>
+            <div class="nav-utils">
+                <button type="button" id="surfaceToggleBtn" class="nav-surface-btn"></button>
+            </div>
+        </nav>
 
-        <ol class="progress" id="progress" aria-label="Setup progress">
-            <li data-step="1"><span class="dot">1</span><span class="name">Deepgram</span><span class="line"></span></li>
-            <li data-step="2"><span class="dot">2</span><span class="name">OpenAI</span><span class="line"></span></li>
-            <li data-step="3"><span class="dot">3</span><span class="name">ElevenLabs</span><span class="line"></span></li>
-            <li data-step="4"><span class="dot">✓</span><span class="name">Ready</span></li>
-        </ol>
+        <main class="app-main">
+            <div class="setup-wrap">
+                <header class="setup-top">
+                    <a href="/" id="backBtn" class="back-btn" aria-label="Back">
+                        <span data-rt-icon="arrow-left" data-rt-size="16"></span>
+                    </a>
+                    <h1>Guided setup</h1>
+                </header>
 
-        <main class="card">
-            <!-- Intro -->
-            <section class="step active" data-step="0" aria-labelledby="t0">
-                <p class="eyebrow">About 10 minutes</p>
-                <h2 id="t0" tabindex="-1">Connect the three services the translator uses</h2>
-                <p class="lead">Each service gives you a personal key, a long code that lets this app use your
-                    account. You paste each key here once, and we check that it works before you move on.</p>
-
-                <ul class="needs">
-                    <li>
-                        <span class="icon" aria-hidden="true">🎤</span>
-                        <div><strong>Deepgram <span class="tag required">Required</span></strong>
-                            <span class="sub">Listens and turns speech into text. New accounts get $200 of free
-                                credit.</span>
-                        </div>
-                        <span class="state missing" id="state-deepgram">Not set</span>
+                <ol class="progress" id="progress" aria-label="Setup progress">
+                    <li data-step="1">
+                        <button type="button" class="progress-step-btn" data-jump="1">
+                            <span class="dot" aria-hidden="true">1</span>
+                            <span class="name">Deepgram</span>
+                        </button>
+                        <span class="line" aria-hidden="true"></span>
                     </li>
-                    <li>
-                        <span class="icon" aria-hidden="true">🌐</span>
-                        <div><strong>OpenAI <span class="tag required">Required</span></strong>
-                            <span class="sub">Translates the text. Needs a payment method and a few dollars of
-                                credit.</span>
-                        </div>
-                        <span class="state missing" id="state-openai">Not set</span>
+                    <li data-step="2">
+                        <button type="button" class="progress-step-btn" data-jump="2">
+                            <span class="dot" aria-hidden="true">2</span>
+                            <span class="name">OpenAI</span>
+                        </button>
+                        <span class="line" aria-hidden="true"></span>
                     </li>
-                    <li>
-                        <span class="icon" aria-hidden="true">🔊</span>
-                        <div><strong>ElevenLabs <span class="tag optional">Optional</span></strong>
-                            <span class="sub">The most natural voices. Without it, the app uses another voice
-                                service.</span>
-                        </div>
-                        <span class="state missing" id="state-elevenlabs">Not set</span>
+                    <li data-step="3">
+                        <button type="button" class="progress-step-btn" data-jump="3">
+                            <span class="dot" aria-hidden="true">3</span>
+                            <span class="name">ElevenLabs</span>
+                        </button>
+                        <span class="line" aria-hidden="true"></span>
                     </li>
-                </ul>
-
-                <div class="nav">
-                    <a href="/settings" class="link-btn" style="text-decoration: underline;">I already have my keys: enter them in Settings</a>
-                    <div class="right">
-                        <button type="button" class="btn btn-primary" data-go="1">Start setup</button>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Step 1: Deepgram -->
-            <section class="step" data-step="1" data-service="deepgram" aria-labelledby="t1">
-                <p class="eyebrow">Step 1 of 3</p>
-                <h2 id="t1" tabindex="-1">Deepgram key <span class="tag required">Required</span></h2>
-                <p class="lead">Deepgram listens to the speaker and writes down what is said.</p>
-                <ol class="how">
-                    <li>Open Deepgram and <strong>sign up</strong> with Google or email.</li>
-                    <li>In the left menu, choose <strong>API Keys</strong>, then <strong>Create a New API Key</strong>.
+                    <li data-step="4">
+                        <button type="button" class="progress-step-btn" data-jump="4">
+                            <span class="dot" aria-hidden="true">4</span>
+                            <span class="name">Profile</span>
+                        </button>
+                        <span class="line" aria-hidden="true"></span>
                     </li>
-                    <li>Name it "Realtime Translator" and create it.</li>
-                    <li><strong>Copy the key</strong> straight away. Deepgram shows it only once.</li>
+                    <li data-step="5">
+                        <button type="button" class="progress-step-btn" data-jump="5">
+                            <span class="dot" aria-hidden="true">5</span>
+                            <span class="name">Ready</span>
+                        </button>
+                    </li>
                 </ol>
-                <a class="open-link" href="https://console.deepgram.com/signup" target="_blank" rel="noopener">Open
-                    Deepgram in a new tab ↗</a>
 
-                <label class="field-label" for="key-deepgram">Paste your Deepgram key</label>
-                <div class="key-row">
-                    <div class="input-wrapper">
-                        <input type="password" id="key-deepgram" class="key-input" autocomplete="off"
-                            spellcheck="false" aria-describedby="result-deepgram">
-                        <button type="button" class="toggle-visibility" data-toggle="key-deepgram"
-                            aria-label="Show or hide the key">👁️</button>
-                    </div>
-                    <button type="button" class="btn btn-secondary" data-test="deepgram">Test key</button>
+                <div id="syncWarning" class="banner banner-warning" role="alert"></div>
+
+                <div class="panel">
+                    <!-- Step 0: Intro -->
+                    <section class="step active" data-step="0" aria-labelledby="t0">
+                        <h2 id="t0" tabindex="-1">Connect the services the translator uses</h2>
+                        <p class="lead">Each service gives you a personal API key that lets this app use your account. Paste each key once and verify it works before continuing.</p>
+
+                        <div id="tierNote" class="banner banner-info" style="margin-bottom: 16px;" role="status"></div>
+
+                        <ul class="needs">
+                            <li class="is-clickable" data-go="1" role="button" tabindex="0">
+                                <span class="needs-icon" data-rt-icon="mic" data-rt-size="18"></span>
+                                <div>
+                                    <strong>Deepgram <span class="badge-chip accent" id="tag-deepgram">Required</span></strong>
+                                    <span class="sub">Listens and turns speech into text. New accounts get $200 of free credit.</span>
+                                </div>
+                                <span class="state missing" id="state-deepgram">Not set</span>
+                            </li>
+                            <li class="is-clickable" data-go="2" role="button" tabindex="0">
+                                <span class="needs-icon" data-rt-icon="wave" data-rt-size="18"></span>
+                                <div>
+                                    <strong>OpenAI <span class="badge-chip accent">Required</span></strong>
+                                    <span class="sub">Translates the text. Needs a payment method and a few dollars of credit.</span>
+                                </div>
+                                <span class="state missing" id="state-openai">Not set</span>
+                            </li>
+                            <li class="is-clickable" data-go="3" role="button" tabindex="0">
+                                <span class="needs-icon" data-rt-icon="volume" data-rt-size="18"></span>
+                                <div>
+                                    <strong>ElevenLabs <span class="badge-chip">Optional</span></strong>
+                                    <span class="sub">Natural voices. Without it, the app falls back to OpenAI or Deepgram voices.</span>
+                                </div>
+                                <span class="state missing" id="state-elevenlabs">Not set</span>
+                            </li>
+                            <li class="is-clickable" data-go="4" role="button" tabindex="0">
+                                <span class="needs-icon" data-rt-icon="book" data-rt-size="18"></span>
+                                <div>
+                                    <strong>Translation profile <span class="badge-chip">Optional</span></strong>
+                                    <span class="sub">Topic instructions and key vocabulary to boost accuracy on specialized terms. Includes an AI prompt generator.</span>
+                                </div>
+                                <span class="state missing" id="state-profile">Not set</span>
+                            </li>
+                        </ul>
+
+                        <div class="nav">
+                            <span style="font-size: 0.85rem; color: var(--ink-muted);">Click any item above to jump straight to it.</span>
+                            <div class="right">
+                                <button type="button" class="btn btn-primary" data-go="1">Start setup</button>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Step 1: Deepgram -->
+                    <section class="step" data-step="1" data-service="deepgram" aria-labelledby="t1">
+                        <h2 id="t1" tabindex="-1">Deepgram key <span class="badge-chip accent" id="step1-tag">Required</span></h2>
+                        <p class="lead">Deepgram listens to the speaker and transcribes speech in real time.</p>
+                        <ol class="how">
+                            <li>Open Deepgram and <strong>sign up</strong> with Google or email.</li>
+                            <li>In the left menu, choose <strong>API Keys</strong>, then <strong>Create a New API Key</strong>.</li>
+                            <li>Name it "Realtime Translator" and create it.</li>
+                            <li><strong>Copy the key</strong> right away — Deepgram shows it only once.</li>
+                        </ol>
+                        <a class="btn btn-secondary open-link" href="https://console.deepgram.com/signup" target="_blank" rel="noopener noreferrer">
+                            <span>Open Deepgram in a new tab</span>
+                            <span data-rt-icon="external" data-rt-size="14"></span>
+                        </a>
+
+                        <label class="form-label" for="key-deepgram">Paste your Deepgram key</label>
+                        <div class="key-row">
+                            <div class="input-wrapper">
+                                <input type="password" id="key-deepgram" class="form-input" autocomplete="off" spellcheck="false"
+                                    aria-describedby="result-deepgram" placeholder="Paste Deepgram API key">
+                                <button type="button" class="toggle-visibility" data-toggle="key-deepgram"
+                                    aria-label="Show Deepgram key" aria-pressed="false">
+                                    <span data-rt-icon="eye" data-rt-size="16"></span>
+                                </button>
+                            </div>
+                            <button type="button" class="btn btn-secondary" data-test="deepgram">Test key</button>
+                        </div>
+                        <div class="result" id="result-deepgram" role="status" aria-live="polite"></div>
+
+                        <div class="nav">
+                            <button type="button" class="btn btn-secondary" data-go="0">Back</button>
+                            <div class="right">
+                                <button type="button" class="link-btn" data-skip="deepgram" hidden>Continue without testing</button>
+                                <button type="button" class="btn btn-primary" data-next="deepgram" disabled>Next</button>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Step 2: OpenAI -->
+                    <section class="step" data-step="2" data-service="openai" aria-labelledby="t2">
+                        <h2 id="t2" tabindex="-1">OpenAI key <span class="badge-chip accent">Required</span></h2>
+                        <p class="lead">OpenAI translates each sentence into the listeners' language.</p>
+                        <ol class="how">
+                            <li>Open OpenAI's API console and <strong>sign up</strong> or log in.</li>
+                            <li>Under <strong>Billing</strong>, add a payment method and a small amount of credit.</li>
+                            <li>Go to <strong>API keys</strong> and choose <strong>Create new secret key</strong>.</li>
+                            <li><strong>Copy the key</strong> (starts with <code>sk-</code>). It is shown only once.</li>
+                        </ol>
+                        <div class="banner banner-warning show" style="margin-bottom: 16px;">
+                            <span>Note: This is separate from a ChatGPT Plus subscription, which does not include API credit.</span>
+                        </div>
+                        <a class="btn btn-secondary open-link" href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">
+                            <span>Open OpenAI in a new tab</span>
+                            <span data-rt-icon="external" data-rt-size="14"></span>
+                        </a>
+
+                        <label class="form-label" for="key-openai">Paste your OpenAI key</label>
+                        <div class="key-row">
+                            <div class="input-wrapper">
+                                <input type="password" id="key-openai" class="form-input" autocomplete="off" spellcheck="false"
+                                    aria-describedby="result-openai" placeholder="sk-...">
+                                <button type="button" class="toggle-visibility" data-toggle="key-openai"
+                                    aria-label="Show OpenAI key" aria-pressed="false">
+                                    <span data-rt-icon="eye" data-rt-size="16"></span>
+                                </button>
+                            </div>
+                            <button type="button" class="btn btn-secondary" data-test="openai">Test key</button>
+                        </div>
+                        <div class="result" id="result-openai" role="status" aria-live="polite"></div>
+
+                        <div class="nav">
+                            <button type="button" class="btn btn-secondary" data-go="1">Back</button>
+                            <div class="right">
+                                <button type="button" class="link-btn" data-skip="openai" hidden>Continue without testing</button>
+                                <button type="button" class="btn btn-primary" data-next="openai" disabled>Next</button>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Step 3: ElevenLabs -->
+                    <section class="step" data-step="3" data-service="elevenlabs" aria-labelledby="t3">
+                        <h2 id="t3" tabindex="-1">ElevenLabs key <span class="badge-chip">Optional</span></h2>
+                        <p class="lead">ElevenLabs speaks the translation in a natural voice. You can skip this and add it later.</p>
+                        <ol class="how">
+                            <li>Open ElevenLabs and <strong>sign up</strong> with Google or email (free plan available).</li>
+                            <li>Open <strong>API Keys</strong> (under your profile or Developers) and <strong>create a key</strong>.</li>
+                            <li>If prompted for permissions, enable <strong>Text to Speech</strong> and <strong>Voices</strong>.</li>
+                            <li><strong>Copy the key</strong>.</li>
+                        </ol>
+                        <a class="btn btn-secondary open-link" href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener noreferrer">
+                            <span>Open ElevenLabs in a new tab</span>
+                            <span data-rt-icon="external" data-rt-size="14"></span>
+                        </a>
+
+                        <label class="form-label" for="key-elevenlabs">Paste your ElevenLabs key</label>
+                        <div class="key-row">
+                            <div class="input-wrapper">
+                                <input type="password" id="key-elevenlabs" class="form-input" autocomplete="off" spellcheck="false"
+                                    aria-describedby="result-elevenlabs" placeholder="Optional ElevenLabs API key">
+                                <button type="button" class="toggle-visibility" data-toggle="key-elevenlabs"
+                                    aria-label="Show ElevenLabs key" aria-pressed="false">
+                                    <span data-rt-icon="eye" data-rt-size="16"></span>
+                                </button>
+                            </div>
+                            <button type="button" class="btn btn-secondary" data-test="elevenlabs">Test key</button>
+                        </div>
+                        <div class="result" id="result-elevenlabs" role="status" aria-live="polite"></div>
+
+                        <div class="nav">
+                            <button type="button" class="btn btn-secondary" data-go="2">Back</button>
+                            <div class="right">
+                                <button type="button" class="btn btn-secondary" id="skipEleven">Skip for now</button>
+                                <button type="button" class="btn btn-primary" data-next="elevenlabs" disabled>Next</button>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Step 4: Translation Profile & AI Prompt Generator -->
+                    <section class="step" data-step="4" aria-labelledby="t4">
+                        <h2 id="t4" tabindex="-1">Create a translation profile <span class="badge-chip">Optional</span></h2>
+                        <p class="lead">
+                            A profile gives the translator your topic, preferred tone, glossary, and key vocabulary so it hears specialized names accurately and translates them naturally. Generate one in seconds with ChatGPT, Claude, or Gemini.
+                        </p>
+
+                        <ol class="how">
+                            <li>Fill in your topic and languages below (optional) and click <strong>Copy AI prompt</strong>.</li>
+                            <li>Paste the prompt into your favorite AI tool — attach any slides, notes, book chapters, or word lists if you have them.</li>
+                            <li>Save the JSON response as a <code>.json</code> file and click <strong>Import profile file</strong> below (or anytime later in <strong>Settings</strong>).</li>
+                        </ol>
+
+                        <div class="prompt-builder-grid">
+                            <div>
+                                <label class="form-label" for="aiTopicInput">Your topic or event (optional)</label>
+                                <input type="text" id="aiTopicInput" class="form-input" placeholder="e.g. Cardiology seminar, Weekly lecture, Board meeting" autocomplete="off">
+                            </div>
+                            <div>
+                                <label class="form-label" for="aiLangsInput">Spoken → target language (optional)</label>
+                                <input type="text" id="aiLangsInput" class="form-input" placeholder="e.g. Turkish → English" autocomplete="off">
+                            </div>
+                        </div>
+
+                        <label class="form-label" for="aiPromptPreview">Prompt to paste into ChatGPT, Claude, or Gemini</label>
+                        <textarea id="aiPromptPreview" class="ai-prompt-box" readonly aria-label="Example AI prompt to generate a profile file"></textarea>
+
+                        <div class="prompt-actions">
+                            <button type="button" id="copyAiPromptBtn" class="btn btn-primary btn-sm">
+                                <span data-rt-icon="copy" data-rt-size="14"></span>
+                                <span>Copy AI prompt</span>
+                            </button>
+                            <input type="file" id="setupImportProfileInput" accept=".json,.txt" class="hidden" aria-label="Import generated profile file">
+                            <button type="button" id="setupImportProfileBtn" class="btn btn-secondary btn-sm">
+                                <span data-rt-icon="upload" data-rt-size="14"></span>
+                                <span>Import profile file</span>
+                            </button>
+                            <button type="button" id="downloadExampleProfileBtn" class="btn btn-ghost btn-sm">
+                                <span data-rt-icon="download" data-rt-size="14"></span>
+                                <span>Download example .json</span>
+                            </button>
+                        </div>
+
+                        <div class="result" id="result-profile" role="status" aria-live="polite"></div>
+
+                        <details class="schema-details">
+                            <summary>See expected .json file format</summary>
+                            <pre>{
+  "name": "Cardiology Grand Rounds",
+  "instructions": "Topic: Clinical cardiology case conference.\nTone: Precise, professional medical register.\nCommonly misheard words:\n- \"tacky cardia\" -> tachycardia\nGlossary:\n- EF -> ejection fraction\n- PCI -> percutaneous coronary intervention",
+  "keywords": [
+    "tachycardia",
+    "bradycardia",
+    "echocardiogram",
+    "myocardial infarction",
+    "ejection fraction"
+  ]
+}</pre>
+                        </details>
+
+                        <div class="nav">
+                            <button type="button" class="btn btn-secondary" data-go="3">Back</button>
+                            <div class="right">
+                                <button type="button" class="btn btn-primary" id="profileContinueBtn" data-go="5">Continue</button>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Step 5: Done -->
+                    <section class="step" data-step="5" aria-labelledby="t5">
+                        <h2 id="t5" tabindex="-1">You are ready to translate</h2>
+                        <p class="lead" id="doneLead">Your setup is saved. Choose how you want to start.</p>
+
+                        <div id="hostLoginHint" class="banner banner-info" style="margin-bottom: 16px;" role="status">
+                            <span>Host mode requires signing in to an account. Personal mode works right away.</span>
+                        </div>
+
+                        <ul class="needs" id="summary"></ul>
+
+                        <div class="finish-actions">
+                            <a href="/host" class="btn btn-primary">
+                                <span data-rt-icon="mic" data-rt-size="16"></span>
+                                <span>Host a session</span>
+                            </a>
+                            <a href="/personal" class="btn btn-secondary">
+                                <span data-rt-icon="headphones" data-rt-size="16"></span>
+                                <span>Personal mode</span>
+                            </a>
+                        </div>
+
+                        <div class="nav">
+                            <button type="button" class="btn btn-secondary" data-go="4">Back</button>
+                            <div class="right">
+                                <a href="/settings" class="btn btn-ghost btn-sm">Manage in Settings</a>
+                            </div>
+                        </div>
+                    </section>
                 </div>
-                <div class="result" id="result-deepgram" role="status" aria-live="polite"></div>
 
-                <div class="nav">
-                    <button type="button" class="btn btn-secondary" data-go="0">Back</button>
-                    <div class="right">
-                        <button type="button" class="link-btn" data-skip="deepgram" hidden>Continue without
-                            testing</button>
-                        <button type="button" class="btn btn-primary" data-next="deepgram" disabled>Next</button>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Step 2: OpenAI -->
-            <section class="step" data-step="2" data-service="openai" aria-labelledby="t2">
-                <p class="eyebrow">Step 2 of 3</p>
-                <h2 id="t2" tabindex="-1">OpenAI key <span class="tag required">Required</span></h2>
-                <p class="lead">OpenAI translates each sentence into the listeners' language.</p>
-                <ol class="how">
-                    <li>Open OpenAI's API site and <strong>sign up</strong> or log in.</li>
-                    <li>Under <strong>Billing</strong>, add a payment method and a small amount of credit.</li>
-                    <li>Go to <strong>API keys</strong> and choose <strong>Create new secret key</strong>.</li>
-                    <li><strong>Copy the key</strong> (it starts with <code>sk-</code>). It is shown only once.</li>
-                </ol>
-                <p class="note">This is separate from a ChatGPT subscription. A ChatGPT Plus plan does not include API
-                    credit.</p>
-                <a class="open-link" href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">Open
-                    OpenAI in a new tab ↗</a>
-
-                <label class="field-label" for="key-openai">Paste your OpenAI key</label>
-                <div class="key-row">
-                    <div class="input-wrapper">
-                        <input type="password" id="key-openai" class="key-input" autocomplete="off" spellcheck="false"
-                            aria-describedby="result-openai">
-                        <button type="button" class="toggle-visibility" data-toggle="key-openai"
-                            aria-label="Show or hide the key">👁️</button>
-                    </div>
-                    <button type="button" class="btn btn-secondary" data-test="openai">Test key</button>
-                </div>
-                <div class="result" id="result-openai" role="status" aria-live="polite"></div>
-
-                <div class="nav">
-                    <button type="button" class="btn btn-secondary" data-go="1">Back</button>
-                    <div class="right">
-                        <button type="button" class="link-btn" data-skip="openai" hidden>Continue without
-                            testing</button>
-                        <button type="button" class="btn btn-primary" data-next="openai" disabled>Next</button>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Step 3: ElevenLabs -->
-            <section class="step" data-step="3" data-service="elevenlabs" aria-labelledby="t3">
-                <p class="eyebrow">Step 3 of 3</p>
-                <h2 id="t3" tabindex="-1">ElevenLabs key <span class="tag optional">Optional</span></h2>
-                <p class="lead">ElevenLabs speaks the translation in a natural voice. You can skip this and add it
-                    later; the app will use another voice service in the meantime.</p>
-                <ol class="how">
-                    <li>Open ElevenLabs and <strong>sign up</strong> with Google or email. There is a free plan.</li>
-                    <li>Open <strong>API Keys</strong> (under your profile or Developers) and <strong>create a
-                            key</strong>.</li>
-                    <li>If it asks about permissions, allow <strong>Text to Speech</strong> and
-                        <strong>Voices</strong>.</li>
-                    <li><strong>Copy the key</strong>.</li>
-                </ol>
-                <a class="open-link" href="https://elevenlabs.io/app/settings/api-keys" target="_blank"
-                    rel="noopener">Open ElevenLabs in a new tab ↗</a>
-
-                <label class="field-label" for="key-elevenlabs">Paste your ElevenLabs key</label>
-                <div class="key-row">
-                    <div class="input-wrapper">
-                        <input type="password" id="key-elevenlabs" class="key-input" autocomplete="off"
-                            spellcheck="false" aria-describedby="result-elevenlabs">
-                        <button type="button" class="toggle-visibility" data-toggle="key-elevenlabs"
-                            aria-label="Show or hide the key">👁️</button>
-                    </div>
-                    <button type="button" class="btn btn-secondary" data-test="elevenlabs">Test key</button>
-                </div>
-                <div class="result" id="result-elevenlabs" role="status" aria-live="polite"></div>
-
-                <div class="nav">
-                    <button type="button" class="btn btn-secondary" data-go="2">Back</button>
-                    <div class="right">
-                        <button type="button" class="link-btn" data-skip="elevenlabs" hidden>Continue without
-                            testing</button>
-                        <button type="button" class="btn btn-secondary" id="skipEleven">Skip for now</button>
-                        <button type="button" class="btn btn-primary" data-next="elevenlabs" disabled>Next</button>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Done -->
-            <section class="step" data-step="4" aria-labelledby="t4">
-                <p class="eyebrow">All set</p>
-                <h2 id="t4" tabindex="-1">You're ready to translate</h2>
-                <p class="lead" id="doneLead">Your keys are saved. Choose how you want to start.</p>
-
-                <ul class="needs" id="summary"></ul>
-
-                <div class="finish-actions">
-                    <a href="/host" class="btn btn-primary">🎙️ Host a session</a>
-                    <a href="/personal" class="btn btn-secondary">🎧 Personal mode</a>
-                </div>
-
-                <div class="nav">
-                    <button type="button" class="btn btn-secondary" data-go="3">Back</button>
-                    <div class="right">
-                        <a href="/settings" class="link-btn">Change keys in Settings</a>
-                    </div>
-                </div>
-            </section>
+                <p class="privacy" id="privacyNote">Your keys are saved in this browser and sent to this app's server only to test them and while you translate.</p>
+            </div>
         </main>
-
-        <p class="privacy" id="privacyNote">Your keys are saved in this browser. They are sent to this app's server
-            only to check them and while you translate.</p>
     </div>
 
-    <!-- Optional cloud sync: only if signed in. The wizard works without it. -->
     <script type="module">
-        try {
-            const { onAuthStateChanged, getApiKeys, saveApiKeys } = await import('/static/js/auth.js');
-            onAuthStateChanged(async (user) => {
-                if (!user) return;
-                window.rtCloud = { saveApiKeys };
-                document.getElementById('privacyNote').textContent =
-                    "Your keys are saved in this browser and in your account, so they follow you to other devices. " +
-                    "They are sent to this app's server only to check them and while you translate.";
-                const cloud = await getApiKeys();
-                if (cloud && window.rtSetupMergeCloud) window.rtSetupMergeCloud(cloud);
-            });
-        } catch (e) {
-            console.warn('Account sync unavailable; keys will be saved in this browser only.', e);
-        }
-    </script>
+        import {
+            getApiKeys,
+            saveApiKeys,
+            getContextProfiles,
+            saveContextProfiles,
+            waitForAuthReady,
+            parseKeywordText,
+            syncActiveContextToLocalStorage,
+            getActiveContextConfig
+        } from '/static/js/auth.js';
 
-    <script>
         const SERVICES = ['deepgram', 'openai', 'elevenlabs'];
-        const NAMES = { deepgram: 'Deepgram', openai: 'OpenAI', elevenlabs: 'ElevenLabs' };
-        const REQUIRED = { deepgram: true, openai: true, elevenlabs: false };
-
-        // status per service: '' | 'valid' | 'warning' | 'invalid' | 'error' | 'untested'
-        const status = { deepgram: '', openai: '', elevenlabs: '' };
-        let currentStep = 0;
-
-        function readStored() {
-            try {
-                return JSON.parse(localStorage.getItem('rt_api_keys') || '{}') || {};
-            } catch (e) {
-                return {};
-            }
-        }
-
-        function input(service) {
-            return document.getElementById('key-' + service);
-        }
-
-        // Save everything typed so far (keeps any other stored keys, e.g. Fish Audio)
-        async function saveKeys() {
-            const stored = readStored();
-            SERVICES.forEach(s => { stored[s] = input(s).value.trim(); });
-            localStorage.setItem('rt_api_keys', JSON.stringify(stored));
-            if (window.rtCloud) {
-                try {
-                    await window.rtCloud.saveApiKeys({
-                        deepgram: stored.deepgram || '',
-                        openai: stored.openai || '',
-                        elevenlabs: stored.elevenlabs || '',
-                        fishAudio: stored.fish_audio || ''
-                    });
-                } catch (e) {
-                    console.warn('Could not save keys to your account:', e);
-                }
-            }
-        }
-
-        // Keys already in the account fill empty boxes (never overwrite what was typed here)
-        window.rtSetupMergeCloud = (cloud) => {
-            SERVICES.forEach(s => {
-                if (!input(s).value && cloud[s]) {
-                    input(s).value = cloud[s];
-                    markUntested(s);
-                }
-            });
-            refreshIntro();
+        const state = {
+            currentStep: 0,
+            verified: { deepgram: false, openai: false, elevenlabs: false },
+            inFlight: { deepgram: false, openai: false, elevenlabs: false },
+            savedKeys: {},
+            contextProfiles: {},
+            activeProfileName: '',
+            user: null,
+            serverConfig: { host_login_required: true, tier: 'premium' }
         };
 
-        function setResult(service, kind, message) {
-            const el = document.getElementById('result-' + service);
-            el.className = 'result show ' + kind;
-            const icon = { valid: '✅ ', warning: '⚠️ ', invalid: '❌ ', error: '⚠️ ', checking: '⏳ ' }[kind] || '';
-            el.textContent = icon + message;
+        const backBtn = document.getElementById('backBtn');
+        const syncWarning = document.getElementById('syncWarning');
+        const tierNote = document.getElementById('tierNote');
+        const hostLoginHint = document.getElementById('hostLoginHint');
+        const privacyNote = document.getElementById('privacyNote');
+        const aiTopicInput = document.getElementById('aiTopicInput');
+        const aiLangsInput = document.getElementById('aiLangsInput');
+        const aiPromptPreview = document.getElementById('aiPromptPreview');
+        const copyAiPromptBtn = document.getElementById('copyAiPromptBtn');
+        const setupImportProfileBtn = document.getElementById('setupImportProfileBtn');
+        const setupImportProfileInput = document.getElementById('setupImportProfileInput');
+        const downloadExampleProfileBtn = document.getElementById('downloadExampleProfileBtn');
+        const profileResultEl = document.getElementById('result-profile');
+
+        function buildAiPromptText() {
+            const topic = (aiTopicInput.value || '').trim() || '[DESCRIBE YOUR TOPIC, DOMAIN, OR EVENT HERE]';
+            const langs = (aiLangsInput.value || '').trim() || '[SPOKEN LANGUAGE -> TARGET LANGUAGE, e.g. Turkish -> English]';
+            return [
+                'Create a domain profile JSON file for a live simultaneous speech translator.',
+                '',
+                `Topic / Domain: ${topic}`,
+                `Translation direction: ${langs}`,
+                '',
+                'If I attached or pasted reference materials (slides, documents, books, or word lists), extract terminology directly from them. Otherwise, generate the most important vocabulary and translation guidance for this domain.',
+                '',
+                'Return ONLY a valid JSON object (no markdown fences or extra commentary) with these exact three fields:',
+                '{',
+                '  "name": "Short profile title",',
+                '  "instructions": "Domain guidance as plain text (under 6,000 characters) covering: (1) Topic and audience, (2) Preferred tone and register, (3) Commonly misheard words or homophones to repair from context, and (4) Key glossary mappings and conceptual distinctions. Focus ONLY on language, tone, and meaning — do NOT include formatting, line-break, or speech-engine instructions.",',
+                '  "keywords": [',
+                '    "Priority-ordered list of 50 to 300 specialized terms, proper nouns, acronyms, and domain phrases in the SPOKEN source language.",',
+                '    "Place the most important and most easily misheard 50-100 terms FIRST.",',
+                '    "Use plain strings only (no weights, no duplicates, no everyday common words)."',
+                '  ]',
+                '}',
+                '',
+                '[Optional: Paste your notes, glossary, or sample passages below]'
+            ].join('\n');
         }
 
-        function clearResult(service) {
-            const el = document.getElementById('result-' + service);
-            el.className = 'result';
-            el.textContent = '';
+        function refreshAiPrompt() {
+            aiPromptPreview.value = buildAiPromptText();
         }
 
-        function updateStepButtons(service) {
-            const next = document.querySelector(`[data-next="${service}"]`);
-            const skip = document.querySelector(`[data-skip="${service}"]`);
-            const usable = status[service] === 'valid' || status[service] === 'warning';
-            next.disabled = !usable;
-            // If the check itself could not run, don't trap the person on this step
-            skip.hidden = !(status[service] === 'error' && input(service).value.trim());
+        refreshAiPrompt();
+        aiTopicInput.addEventListener('input', refreshAiPrompt);
+        aiLangsInput.addEventListener('input', refreshAiPrompt);
+
+        copyAiPromptBtn.addEventListener('click', async () => {
+            const text = aiPromptPreview.value;
+            try {
+                await navigator.clipboard.writeText(text);
+            } catch {
+                aiPromptPreview.select();
+                document.execCommand('copy');
+            }
+            const labelSpan = copyAiPromptBtn.querySelector('span:last-child');
+            const prev = labelSpan.textContent;
+            labelSpan.textContent = 'Copied!';
+            setTimeout(() => { labelSpan.textContent = prev; }, 2000);
+        });
+
+        downloadExampleProfileBtn.addEventListener('click', () => {
+            const topic = (aiTopicInput.value || '').trim() || 'Medical Seminar';
+            const example = {
+                name: topic,
+                instructions: `Topic: ${topic}.\nTone: Clear, natural, and accurate to the domain.\nCommonly misheard words:\n- "example homophone" -> intended domain term\nGlossary:\n- Term A -> Preferred translation`,
+                keywords: [
+                    'Primary Domain Term',
+                    'Key Proper Noun',
+                    'Technical Phrase'
+                ]
+            };
+            const blob = new Blob([JSON.stringify(example, null, 2) + '\n'], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'example_profile.json';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+        });
+
+        setupImportProfileBtn.addEventListener('click', () => {
+            setupImportProfileInput.value = '';
+            setupImportProfileInput.click();
+        });
+
+        setupImportProfileInput.addEventListener('change', async () => {
+            const file = setupImportProfileInput.files?.[0];
+            if (!file) return;
+            try {
+                const raw = await file.text();
+                let name = '';
+                let instructions = '';
+                let keywords = [];
+
+                if (file.name.toLowerCase().endsWith('.json')) {
+                    const data = JSON.parse(raw);
+                    if (Array.isArray(data)) {
+                        keywords = parseKeywordText(data, 400);
+                    } else if (data && typeof data === 'object') {
+                        if (typeof data.name === 'string') name = data.name.trim();
+                        if (typeof data.instructions === 'string') instructions = data.instructions.trim();
+                        else if (typeof data.context === 'string') instructions = data.context.trim();
+                        else if (typeof data.prompt === 'string') instructions = data.prompt.trim();
+                        else {
+                            const entry = Object.values(data).find(
+                                (v) => v && typeof v === 'object' && (typeof v.instructions === 'string' || typeof v.prompt === 'string')
+                            );
+                            if (entry) {
+                                instructions = (entry.instructions || entry.prompt || '').trim();
+                                if (!name && typeof entry.name === 'string') name = entry.name.trim();
+                            }
+                        }
+                        const rawKws = data.keywords ?? data.vocabulary ?? data.terms;
+                        if (rawKws !== undefined) keywords = parseKeywordText(rawKws, 400);
+                    }
+                } else {
+                    instructions = raw.trim();
+                }
+
+                if (!instructions && keywords.length === 0) {
+                    profileResultEl.className = 'result bad';
+                    profileResultEl.textContent = 'No instructions or vocabulary terms found in that file.';
+                    return;
+                }
+
+                if (!name) {
+                    name = (aiTopicInput.value || '').trim() || file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Custom Profile';
+                }
+
+                const entry = keywords.length > 0 ? { context: instructions, keywords } : instructions;
+                state.contextProfiles = { ...state.contextProfiles, [name]: entry };
+                state.activeProfileName = name;
+                syncActiveContextToLocalStorage(state.contextProfiles, name);
+
+                if (state.user) {
+                    const res = await saveContextProfiles(state.contextProfiles, name);
+                    if (!res.success) {
+                        syncWarning.textContent = `Profile saved locally, but cloud sync failed (${res.error || 'network error'}).`;
+                        syncWarning.classList.add('show');
+                    }
+                }
+
+                profileResultEl.className = 'result ok';
+                profileResultEl.textContent = keywords.length > 0
+                    ? `Imported & activated "${name}" (${instructions.length.toLocaleString()} chars, ${keywords.length} terms).`
+                    : `Imported & activated "${name}" (${instructions.length.toLocaleString()} chars).`;
+                updateIntroStates();
+                updateProgressUI();
+            } catch {
+                profileResultEl.className = 'result bad';
+                profileResultEl.textContent = 'Could not read that file. Make sure it is valid JSON or plain text.';
+            } finally {
+                setupImportProfileInput.value = '';
+            }
+        });
+
+        try {
+            if (document.referrer) {
+                const ref = new URL(document.referrer);
+                if (ref.origin === window.location.origin && (ref.pathname === '/settings' || ref.pathname === '/')) {
+                    backBtn.href = ref.pathname;
+                    backBtn.setAttribute('aria-label', ref.pathname === '/settings' ? 'Back to Settings' : 'Back to Home');
+                }
+            }
+        } catch {}
+
+        function readLocalKeys() {
+            try { return JSON.parse(localStorage.getItem('rt_api_keys') || '{}'); } catch { return {}; }
         }
 
-        function markUntested(service) {
-            status[service] = input(service).value.trim() ? 'untested' : '';
-            clearResult(service);
-            updateStepButtons(service);
+        function updateIntroStates() {
+            SERVICES.forEach((svc) => {
+                const el = document.getElementById(`state-${svc}`);
+                const hasVal = Boolean(document.getElementById(`key-${svc}`).value.trim());
+                el.textContent = hasVal ? 'Saved' : 'Not set';
+                el.className = `state ${hasVal ? 'saved' : 'missing'}`;
+            });
+            const profEl = document.getElementById('state-profile');
+            if (profEl) {
+                const active = getActiveContextConfig();
+                const hasProfile = Boolean(active.activeName && (active.context.trim() || active.keywords.length > 0));
+                profEl.textContent = hasProfile ? active.activeName : 'Not set';
+                profEl.title = hasProfile ? active.activeName : '';
+                profEl.className = `state ${hasProfile ? 'saved' : 'missing'}`;
+            }
+            const profCont = document.getElementById('profileContinueBtn');
+            if (profCont) {
+                const active = getActiveContextConfig();
+                const hasProfile = Boolean(active.activeName && (active.context.trim() || active.keywords.length > 0));
+                profCont.textContent = hasProfile ? 'Finish' : 'Skip for now';
+            }
+        }
+
+        function updateProgressUI() {
+            const items = document.querySelectorAll('#progress li');
+            const activeProfile = getActiveContextConfig();
+            const hasProfile = Boolean(activeProfile.activeName && (activeProfile.context.trim() || activeProfile.keywords.length > 0));
+
+            items.forEach((li) => {
+                const stepNum = Number(li.dataset.step);
+                li.classList.remove('current', 'done', 'clickable');
+                const btn = li.querySelector('.progress-step-btn');
+                let isDone = false;
+                if (stepNum === 1) isDone = Boolean(document.getElementById('key-deepgram').value.trim()) && (state.verified.deepgram || Boolean(state.savedKeys.deepgram));
+                if (stepNum === 2) isDone = Boolean(document.getElementById('key-openai').value.trim()) && (state.verified.openai || Boolean(state.savedKeys.openai));
+                if (stepNum === 3) isDone = Boolean(document.getElementById('key-elevenlabs').value.trim()) && (state.verified.elevenlabs || Boolean(state.savedKeys.elevenlabs));
+                if (stepNum === 4) isDone = hasProfile;
+                if (stepNum === 5) isDone = state.currentStep === 5;
+
+                if (stepNum === state.currentStep) {
+                    li.classList.add('current');
+                    btn.setAttribute('aria-current', 'step');
+                } else {
+                    btn.removeAttribute('aria-current');
+                    if (isDone) li.classList.add('done');
+                }
+
+                const canJump = stepNum === 4 || stepNum <= state.currentStep || isDone || (stepNum <= 5 && Boolean(state.savedKeys.deepgram && state.savedKeys.openai));
+                li.classList.toggle('clickable', canJump);
+                btn.disabled = !canJump;
+            });
+        }
+
+        function renderSummary() {
+            const summary = document.getElementById('summary');
+            summary.textContent = '';
+            const labels = [
+                { id: 'deepgram', name: 'Deepgram', icon: 'mic' },
+                { id: 'openai', name: 'OpenAI', icon: 'wave' },
+                { id: 'elevenlabs', name: 'ElevenLabs', icon: 'volume' }
+            ];
+            labels.forEach(({ id, name, icon }) => {
+                const li = document.createElement('li');
+                const ic = document.createElement('span');
+                ic.className = 'needs-icon';
+                ic.innerHTML = window.RTTheme.svg(icon, 18);
+                li.appendChild(ic);
+
+                const body = document.createElement('div');
+                const strong = document.createElement('strong');
+                strong.textContent = name;
+                body.appendChild(strong);
+                li.appendChild(body);
+
+                const st = document.createElement('span');
+                const hasKey = Boolean(state.savedKeys[id]);
+                st.className = `state ${hasKey ? 'saved' : 'missing'}`;
+                st.textContent = hasKey ? 'Configured' : (id === 'elevenlabs' ? 'Skipped (fallback active)' : 'Not set');
+                li.appendChild(st);
+
+                summary.appendChild(li);
+            });
+
+            // Profile summary row
+            const active = getActiveContextConfig();
+            const hasProfile = Boolean(active.activeName && (active.context.trim() || active.keywords.length > 0));
+            const pli = document.createElement('li');
+            const pic = document.createElement('span');
+            pic.className = 'needs-icon';
+            pic.innerHTML = window.RTTheme.svg('book', 18);
+            pli.appendChild(pic);
+            const pbody = document.createElement('div');
+            const pstrong = document.createElement('strong');
+            pstrong.textContent = 'Translation profile';
+            pbody.appendChild(pstrong);
+            pli.appendChild(pbody);
+            const pst = document.createElement('span');
+            pst.className = `state ${hasProfile ? 'saved' : 'missing'}`;
+            pst.textContent = hasProfile
+                ? (active.keywords.length > 0 ? `${active.activeName} (${active.keywords.length} terms)` : active.activeName)
+                : 'Default (none)';
+            pst.title = pst.textContent;
+            pli.appendChild(pst);
+            summary.appendChild(pli);
+
+            hostLoginHint.classList.toggle('show', Boolean(state.serverConfig.host_login_required && !state.user));
+        }
+
+        function go(stepNum) {
+            state.currentStep = stepNum;
+            document.querySelectorAll('.step').forEach((sec) => {
+                sec.classList.toggle('active', Number(sec.dataset.step) === stepNum);
+            });
+            if (stepNum === 0) updateIntroStates();
+            if (stepNum === 5) renderSummary();
+            updateProgressUI();
+
+            const heading = document.getElementById(`t${stepNum}`);
+            if (heading) heading.focus();
+        }
+
+        async function persistKeys(overrides = {}) {
+            const current = readLocalKeys();
+            const merged = {
+                ...current,
+                deepgram: document.getElementById('key-deepgram').value.trim(),
+                openai: document.getElementById('key-openai').value.trim(),
+                elevenlabs: document.getElementById('key-elevenlabs').value.trim(),
+                ...overrides
+            };
+            localStorage.setItem('rt_api_keys', JSON.stringify(merged));
+            state.savedKeys = merged;
+
+            if (state.user) {
+                const res = await saveApiKeys(merged);
+                if (!res.success) {
+                    syncWarning.textContent = `Saved in this browser, but cloud sync failed (${res.error || 'network error'}). Try again in Settings.`;
+                    syncWarning.classList.add('show');
+                    return false;
+                }
+                syncWarning.classList.remove('show');
+            }
+            return true;
         }
 
         async function testKey(service) {
-            const key = input(service).value.trim();
-            const btn = document.querySelector(`[data-test="${service}"]`);
-            if (!key) {
-                status[service] = '';
-                setResult(service, 'invalid', 'Paste your key in the box first.');
-                updateStepButtons(service);
-                input(service).focus();
+            if (state.inFlight[service]) return;
+            const input = document.getElementById(`key-${service}`);
+            const resultEl = document.getElementById(`result-${service}`);
+            const nextBtn = document.querySelector(`[data-next="${service}"]`);
+            const skipBtn = document.querySelector(`[data-skip="${service}"]`);
+            const testBtn = document.querySelector(`[data-test="${service}"]`);
+            const val = input.value.trim();
+
+            if (!val) {
+                resultEl.className = 'result bad';
+                resultEl.textContent = 'Please paste a key first.';
+                input.focus();
                 return;
             }
-            btn.disabled = true;
-            btn.textContent = 'Testing...';
-            setResult(service, 'checking', `Checking with ${NAMES[service]}...`);
+
+            state.inFlight[service] = true;
+            testBtn.disabled = true;
+            testBtn.textContent = 'Testing...';
+            resultEl.className = 'result checking';
+            resultEl.textContent = 'Checking key with provider...';
+
             try {
                 const res = await fetch(`/api/keys/test?service=${encodeURIComponent(service)}`, {
                     method: 'POST',
-                    headers: { 'X-API-Key': key }   // header, never the URL
+                    headers: { 'X-API-Key': val }
                 });
-                const data = await res.json();
-                if (res.status === 429) {
-                    status[service] = 'error';
-                    setResult(service, 'error', data.message || 'Too many tests in a short time. Wait a minute and try again.');
+                let data = {};
+                if ((res.headers.get('content-type') || '').includes('application/json')) {
+                    data = await res.json();
                 } else {
-                    status[service] = data.status || 'error';
-                    setResult(service, status[service], data.message || 'Unexpected answer from the server.');
+                    const text = await res.text();
+                    data = { ok: false, message: `Server returned HTTP ${res.status}${text ? ': ' + text.slice(0, 80) : ''}` };
                 }
-            } catch (e) {
-                status[service] = 'error';
-                setResult(service, 'error', 'Could not reach the app server to run the test. Check your connection and try again.');
+
+                if (res.ok && data.ok) {
+                    state.verified[service] = true;
+                    await persistKeys();
+                    resultEl.className = 'result ok';
+                    resultEl.textContent = data.message || 'Key verified and saved.';
+                    nextBtn.disabled = false;
+                    if (skipBtn) skipBtn.hidden = true;
+                } else {
+                    state.verified[service] = false;
+                    resultEl.className = 'result bad';
+                    resultEl.textContent = data.message || data.detail || 'That key did not work. Double-check and try again.';
+                    if (skipBtn) skipBtn.hidden = false;
+                }
+            } catch {
+                state.verified[service] = false;
+                resultEl.className = 'result warn';
+                resultEl.textContent = 'Could not reach the server to test this key. You can try again or continue without testing.';
+                if (skipBtn) skipBtn.hidden = false;
+            } finally {
+                state.inFlight[service] = false;
+                testBtn.disabled = false;
+                testBtn.textContent = 'Test key';
+                updateProgressUI();
             }
-            btn.disabled = false;
-            btn.textContent = 'Test key';
-            updateStepButtons(service);
-            if (status[service] === 'valid' || status[service] === 'warning') {
-                await saveKeys();
+        }
+
+        document.querySelectorAll('[data-go]').forEach((el) => {
+            el.addEventListener('click', () => go(Number(el.dataset.go)));
+            if (el.getAttribute('role') === 'button') {
+                el.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        go(Number(el.dataset.go));
+                    }
+                });
             }
-            refreshIntro();
-        }
-
-        function refreshIntro() {
-            SERVICES.forEach(s => {
-                const el = document.getElementById('state-' + s);
-                const has = !!input(s).value.trim();
-                const good = status[s] === 'valid' || status[s] === 'warning';
-                el.textContent = good ? 'Working' : (has ? 'Saved, not tested' : 'Not set');
-                el.className = 'state ' + (good ? 'ok' : 'missing');
-            });
-            const startBtn = document.querySelector('[data-step="0"] [data-go="1"]');
-            const anySaved = SERVICES.some(s => input(s).value.trim());
-            startBtn.textContent = anySaved ? 'Check my keys' : 'Start setup';
-        }
-
-        function buildSummary() {
-            const list = document.getElementById('summary');
-            list.textContent = '';
-            SERVICES.forEach(s => {
-                const has = !!input(s).value.trim();
-                const good = status[s] === 'valid' || status[s] === 'warning';
-                const li = document.createElement('li');
-                const icon = document.createElement('span');
-                icon.className = 'icon';
-                icon.setAttribute('aria-hidden', 'true');
-                icon.textContent = good ? '✅' : (has ? '⚠️' : '➖');
-                const body = document.createElement('div');
-                const title = document.createElement('strong');
-                title.textContent = NAMES[s];
-                const sub = document.createElement('span');
-                sub.className = 'sub';
-                sub.textContent = good ? 'Key tested and saved.'
-                    : has ? 'Key saved but not tested.'
-                        : REQUIRED[s] ? 'Missing. The translator will not start without it.'
-                            : 'Skipped. Another voice service will be used.';
-                body.appendChild(title);
-                body.appendChild(sub);
-                li.appendChild(icon);
-                li.appendChild(body);
-                list.appendChild(li);
-            });
-            const missing = SERVICES.filter(s => REQUIRED[s] && !input(s).value.trim());
-            document.getElementById('doneLead').textContent = missing.length
-                ? `Still missing: ${missing.map(s => NAMES[s]).join(' and ')}. Go back to add ${missing.length > 1 ? 'them' : 'it'}.`
-                : 'Your keys are saved. Choose how you want to start.';
-        }
-
-        function go(step) {
-            currentStep = step;
-            document.querySelectorAll('.step').forEach(sec => {
-                sec.classList.toggle('active', Number(sec.dataset.step) === step);
-            });
-            document.querySelectorAll('#progress li').forEach(li => {
-                const n = Number(li.dataset.step);
-                li.classList.toggle('current', n === step);
-                li.classList.toggle('done', step > n || (step === 4 && n === 4));
-                if (n === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
-            });
-            if (step === 0) refreshIntro();
-            if (step === 4) buildSummary();
-            const heading = document.getElementById('t' + step);
-            if (heading) heading.focus({ preventScroll: true });
-            window.scrollTo({ top: 0 });
-        }
-
-        // ----- wire up -----
-        const stored = readStored();
-        SERVICES.forEach(s => {
-            if (stored[s]) input(s).value = stored[s];
-            markUntested(s);
-            input(s).addEventListener('input', () => markUntested(s));
-            input(s).addEventListener('keydown', (e) => { if (e.key === 'Enter') testKey(s); });
         });
+        document.querySelectorAll('[data-jump]').forEach((btn) => btn.addEventListener('click', () => { if (!btn.disabled) go(Number(btn.dataset.jump)); }));
+        document.querySelectorAll('[data-test]').forEach((btn) => btn.addEventListener('click', () => testKey(btn.dataset.test)));
+        document.querySelectorAll('[data-next]').forEach((btn) => btn.addEventListener('click', async () => {
+            await persistKeys();
+            go(SERVICES.indexOf(btn.dataset.next) + 2);
+        }));
+        document.querySelectorAll('[data-skip]').forEach((btn) => btn.addEventListener('click', async () => {
+            await persistKeys();
+            go(SERVICES.indexOf(btn.dataset.skip) + 2);
+        }));
 
-        document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => go(Number(b.dataset.go))));
-        document.querySelectorAll('[data-test]').forEach(b => b.addEventListener('click', () => testKey(b.dataset.test)));
-        document.querySelectorAll('[data-next]').forEach(b => b.addEventListener('click', async () => {
-            await saveKeys();
-            go(currentStep + 1);
-        }));
-        document.querySelectorAll('[data-skip]').forEach(b => b.addEventListener('click', async () => {
-            await saveKeys();   // keep the untested key; the person chose to continue
-            go(currentStep + 1);
-        }));
         document.getElementById('skipEleven').addEventListener('click', async () => {
-            await saveKeys();
+            const elInput = document.getElementById('key-elevenlabs');
+            const preserveExisting = state.verified.elevenlabs ? elInput.value.trim() : '';
+            if (!state.verified.elevenlabs) elInput.value = '';
+            await persistKeys({ elevenlabs: preserveExisting });
             go(4);
         });
-        document.querySelectorAll('[data-toggle]').forEach(b => b.addEventListener('click', () => {
-            const el = document.getElementById(b.dataset.toggle);
-            el.type = el.type === 'password' ? 'text' : 'password';
-        }));
 
-        go(0);
+        SERVICES.forEach((svc) => {
+            const input = document.getElementById(`key-${svc}`);
+            const nextBtn = document.querySelector(`[data-next="${svc}"]`);
+            input.addEventListener('input', () => {
+                const val = input.value.trim();
+                const matchesSaved = Boolean(val) && val === (state.savedKeys[svc] || '');
+                state.verified[svc] = matchesSaved;
+                nextBtn.disabled = !matchesSaved;
+                document.getElementById(`result-${svc}`).textContent = '';
+                updateProgressUI();
+            });
+            input.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (!state.inFlight[svc]) testKey(svc);
+                }
+            });
+        });
+
+        document.querySelectorAll('.toggle-visibility').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const input = document.getElementById(btn.dataset.toggle);
+                if (!input) return;
+                const showing = input.type === 'text';
+                input.type = showing ? 'password' : 'text';
+                btn.setAttribute('aria-pressed', String(!showing));
+                const name = btn.dataset.toggle.replace('key-', '');
+                btn.setAttribute('aria-label', `${showing ? 'Show' : 'Hide'} ${name} key`);
+                btn.innerHTML = window.RTTheme.svg(showing ? 'eye' : 'eye-off', 16);
+            });
+        });
+
+        async function init() {
+            const [configRes, user] = await Promise.all([
+                fetch('/api/config').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+                waitForAuthReady().catch(() => null)
+            ]);
+
+            if (configRes) state.serverConfig = configRes;
+            state.user = user;
+
+            if (state.serverConfig.tier === 'budget') {
+                tierNote.textContent = `Server is running in Budget tier (${state.serverConfig.stt_provider || 'Soniox'} STT + ${state.serverConfig.tts_provider || 'Inworld'} TTS). Only an OpenAI key is strictly required from you; Deepgram and ElevenLabs are optional.`;
+                tierNote.classList.add('show');
+                const dgTag = document.getElementById('tag-deepgram');
+                const s1Tag = document.getElementById('step1-tag');
+                dgTag.textContent = 'Optional';
+                dgTag.className = 'badge-chip';
+                s1Tag.textContent = 'Optional';
+                s1Tag.className = 'badge-chip';
+                document.querySelector('[data-skip="deepgram"]').hidden = false;
+            }
+
+            let keys = readLocalKeys();
+            let profiles = {};
+            try { profiles = JSON.parse(localStorage.getItem('rt_context_profiles') || '{}'); } catch {}
+            let activeProfileName = localStorage.getItem('rt_active_profile') || '';
+
+            if (user) {
+                privacyNote.textContent = `Signed in as ${user.email}. Your keys and profiles are synced to your account and cached in this browser.`;
+                const [cloud, cloudCtx] = await Promise.all([
+                    getApiKeys().catch(() => null),
+                    getContextProfiles().catch(() => null)
+                ]);
+                if (cloud) {
+                    keys = { ...keys, ...cloud };
+                    localStorage.setItem('rt_api_keys', JSON.stringify(keys));
+                }
+                if (cloudCtx && cloudCtx.profiles) {
+                    profiles = cloudCtx.profiles;
+                    activeProfileName = cloudCtx.activeProfile || '';
+                    syncActiveContextToLocalStorage(profiles, activeProfileName);
+                }
+            }
+
+            state.savedKeys = keys;
+            state.contextProfiles = profiles;
+            state.activeProfileName = activeProfileName;
+            SERVICES.forEach((svc) => {
+                if (keys[svc]) {
+                    document.getElementById(`key-${svc}`).value = keys[svc];
+                    state.verified[svc] = true;
+                    document.querySelector(`[data-next="${svc}"]`).disabled = false;
+                }
+            });
+
+            updateIntroStates();
+            updateProgressUI();
+
+            if (window.location.hash === '#profile') {
+                go(4);
+            }
+        }
+
+        init();
     </script>
 </body>
 

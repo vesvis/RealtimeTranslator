@@ -3,1006 +3,1594 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Settings - Realtime Translator</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Settings — Realtime Translator</title>
+    <meta name="theme-color" content="#13161b">
+    <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
     <link rel="manifest" href="/static/manifest.json">
-    <meta name="theme-color" content="#6366f1">
-
+    <script src="/static/js/theme.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400&family=Fira+Code:wght@400;500&family=IBM+Plex+Mono:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/styles.css">
     <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        :root {
-            --bg-primary: #0a0a12;
-            --bg-secondary: #12121f;
-            --bg-card: rgba(25, 25, 45, 0.8);
-            --accent-purple: #6366f1;
-            --accent-violet: #8b5cf6;
-            --accent-green: #22c55e;
-            --text-primary: #f3f4f6;
-            --text-secondary: #9ca3af;
-            --text-muted: #6b7280;
-            --border-subtle: rgba(99, 102, 241, 0.2);
-            --input-bg: rgba(35, 35, 55, 0.9);
-        }
-
-        body {
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-            background: linear-gradient(135deg, var(--bg-primary) 0%, var(--bg-secondary) 100%);
-            color: var(--text-primary);
-            min-height: 100vh;
-            padding: 20px;
-        }
-
-        .container {
-            max-width: 600px;
+        .settings-main {
+            max-width: 1240px;
             margin: 0 auto;
+            padding: 20px calc(20px + var(--safe-right)) calc(44px + var(--safe-bottom)) calc(20px + var(--safe-left));
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
         }
 
-        /* Header */
-        .header {
+        .settings-head {
             display: flex;
             align-items: center;
-            gap: 16px;
-            margin-bottom: 40px;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
         }
 
-        .back-btn {
+        .settings-head h1 {
+            font-family: var(--font-display);
+            font-size: 1.55rem;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+        }
+
+        .account-bar {
             display: flex;
             align-items: center;
-            justify-content: center;
-            width: 44px;
-            height: 44px;
-            background: var(--bg-card);
-            border: 1px solid var(--border-subtle);
-            border-radius: 12px;
-            color: var(--text-primary);
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            padding: 14px 18px;
+        }
+
+        .account-meta {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .account-email {
+            font-weight: 600;
+            color: var(--ink-primary);
+            font-size: 0.95rem;
+        }
+
+        .account-actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        /* Editorial Chapter Index (hidden in Precision & Studio) */
+        .editorial-chapters {
+            display: none;
+        }
+
+        :root[data-direction="editorial"] .settings-layout {
+            display: grid;
+            grid-template-columns: 240px minmax(0, 780px);
+            gap: 28px;
+            align-items: start;
+        }
+
+        :root[data-direction="editorial"] .editorial-chapters {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            position: sticky;
+            top: 72px;
+            padding: 12px;
+            background: var(--surface-primary);
+            border: 1px solid var(--line-subtle);
+            border-radius: var(--radius-md);
+        }
+
+        .chapter-link {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            min-height: 44px;
+            padding: 8px 12px;
+            border-radius: var(--radius-sm);
+            border: 1px solid transparent;
+            color: var(--ink-secondary);
+            font-size: 0.92rem;
+            font-weight: 500;
             text-decoration: none;
-            font-size: 1.2rem;
-            transition: all 0.2s ease;
         }
 
-        .back-btn:hover {
-            background: rgba(99, 102, 241, 0.2);
-            border-color: var(--accent-purple);
+        .chapter-link:hover {
+            background: var(--surface-hover);
+            color: var(--ink-primary);
+            text-decoration: none;
         }
 
-        h1 {
-            font-size: 1.8rem;
+        .chapter-link.is-active {
+            background: var(--surface-active);
+            border-color: var(--line-focus);
+            color: var(--ink-primary);
+            font-weight: 600;
+        }
+
+        .settings-sections {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            min-width: 0;
+        }
+
+        /* Precision 2-Pane Split for Keys + Context */
+        :root[data-direction="precision"] .settings-workspace {
+            display: grid;
+            grid-template-columns: minmax(340px, 460px) minmax(0, 1fr);
+            gap: 20px;
+            align-items: start;
+        }
+
+        :root[data-direction="editorial"] .settings-workspace,
+        :root[data-direction="studio"] .settings-workspace {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        /* Studio 2x2 horizontal BYOK cartridge rack */
+        :root[data-direction="studio"] .keys-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 14px;
+        }
+
+        :root[data-direction="studio"] .key-card-item {
+            padding: 14px;
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+            border-radius: var(--radius-sm);
+            margin-bottom: 0 !important;
+        }
+
+        /* Studio asymmetric Context Profile workbench */
+        :root[data-direction="studio"] .profile-workbench {
+            display: grid;
+            grid-template-columns: 300px minmax(0, 1fr);
+            gap: 18px;
+            align-items: start;
+        }
+
+        /* Appearance Direction Cards */
+        .appearance-head-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-bottom: 14px;
+        }
+
+        .surface-seg {
+            display: inline-flex;
+            padding: 3px;
+            border-radius: var(--radius-md);
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-control);
+            gap: 3px;
+        }
+
+        .surface-seg-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            min-height: 36px;
+            padding: 6px 12px;
+            border-radius: var(--radius-sm);
+            border: 1px solid transparent;
+            background: transparent;
+            color: var(--ink-secondary);
+            font-family: var(--font-body);
+            font-size: 0.85rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .surface-seg-btn[aria-pressed="true"] {
+            background: var(--brand-fill);
+            color: var(--brand-fg);
+            border-color: var(--btn-cta-border);
+        }
+
+        :root[data-direction="studio"][data-surface="light"] .surface-seg-btn[aria-pressed="true"] {
+            border: 1.5px solid var(--border-structural);
+        }
+
+        .direction-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 12px;
+        }
+
+        .direction-card {
+            text-align: left;
+            padding: 14px;
+            border-radius: var(--radius-md);
+            border: 1px solid var(--line-control);
+            border-bottom-width: var(--btn-lip-width);
+            background: var(--surface-canvas);
+            color: var(--ink-primary);
+            font-family: var(--font-body);
+            cursor: pointer;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            transition: border-color 140ms ease, background-color 140ms ease;
+        }
+
+        .direction-card:hover {
+            background: var(--surface-hover);
+        }
+
+        .direction-card[aria-checked="true"] {
+            background: var(--surface-active);
+            border: 1.5px solid var(--line-focus);
+        }
+
+        .dir-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        .dir-name {
+            font-family: var(--font-display);
+            font-size: 0.98rem;
             font-weight: 700;
         }
 
-        /* Card */
-        .card {
-            background: var(--bg-card);
-            backdrop-filter: blur(20px);
-            border: 1px solid var(--border-subtle);
-            border-radius: 20px;
-            padding: 32px;
-            margin-bottom: 24px;
+        .dir-swatches {
+            display: inline-flex;
+            gap: 4px;
         }
 
-        .card-title {
-            font-size: 1.1rem;
-            font-weight: 600;
-            margin-bottom: 8px;
+        .dir-swatch {
+            width: 14px;
+            height: 14px;
+            border-radius: 3px;
+            border: 1px solid var(--line-control);
+        }
+
+        .dir-desc {
+            font-size: 0.84rem;
+            color: var(--ink-secondary);
+            line-height: 1.4;
+        }
+
+        .dir-fonts {
+            font-family: var(--font-mono);
+            font-size: 0.76rem;
+            color: var(--ink-muted);
+            margin-top: auto;
+        }
+
+        /* API Key Rows */
+        .key-card-item {
+            margin-bottom: 18px;
+        }
+
+        .field-label-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 6px;
+        }
+
+        .field-label-row .form-label {
+            margin-bottom: 0;
             display: flex;
             align-items: center;
             gap: 8px;
         }
 
-        .card-description {
-            font-size: 0.9rem;
-            color: var(--text-secondary);
-            margin-bottom: 24px;
+        .field-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            font-size: 0.84rem;
+            color: var(--brand-text);
+            font-weight: 500;
         }
 
-        /* Form */
-        .form-group {
-            margin-bottom: 20px;
+        .key-row {
+            display: flex;
+            gap: 8px;
+            align-items: stretch;
         }
 
-        .form-label {
+        .key-input-wrap {
+            position: relative;
+            flex: 1;
+            min-width: 0;
             display: flex;
             align-items: center;
-            justify-content: space-between;
-            margin-bottom: 8px;
         }
 
-        .label-text {
-            font-size: 0.9rem;
-            font-weight: 500;
-            color: var(--text-secondary);
-        }
-
-        .label-link {
-            font-size: 0.8rem;
-            color: var(--accent-purple);
-            text-decoration: none;
-        }
-
-        .label-link:hover {
-            text-decoration: underline;
-        }
-
-        .input-wrapper {
-            position: relative;
-        }
-
-        .form-input {
-            width: 100%;
-            padding: 14px 48px 14px 16px;
-            background: var(--input-bg);
-            border: 1px solid var(--border-subtle);
-            border-radius: 12px;
-            color: var(--text-primary);
-            font-size: 0.95rem;
-            font-family: 'Consolas', 'Monaco', monospace;
-            transition: all 0.2s ease;
-        }
-
-        .form-input::placeholder {
-            color: var(--text-muted);
-        }
-
-        .form-input:focus {
-            outline: none;
-            border-color: var(--accent-purple);
-            box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.2);
-        }
-
-        .form-textarea {
-            width: 100%;
-            padding: 14px 16px;
-            background: var(--input-bg);
-            border: 1px solid var(--border-subtle);
-            border-radius: 12px;
-            color: var(--text-primary);
-            font-size: 0.95rem;
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-            resize: vertical;
-            min-height: 120px;
-            transition: all 0.2s ease;
-            line-height: 1.5;
-        }
-
-        .form-textarea::placeholder {
-            color: var(--text-muted);
-        }
-
-        .form-textarea:focus {
-            outline: none;
-            border-color: var(--accent-purple);
-            box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.2);
+        .key-input-wrap .form-input {
+            padding-right: 46px;
+            font-family: var(--font-mono);
+            font-size: 0.94rem;
         }
 
         .toggle-visibility {
             position: absolute;
-            right: 8px;
-            top: 50%;
-            transform: translateY(-50%);
-            background: none;
+            right: 4px;
+            min-width: 38px;
+            min-height: 38px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            background: transparent;
             border: none;
-            padding: 8px;
+            border-radius: var(--radius-sm);
+            color: var(--ink-secondary);
             cursor: pointer;
-            color: var(--text-muted);
-            font-size: 1.1rem;
-            transition: color 0.2s ease;
         }
 
         .toggle-visibility:hover {
-            color: var(--text-primary);
+            background: var(--surface-hover);
+            color: var(--ink-primary);
         }
 
-        .input-status {
-            position: absolute;
-            left: -28px;
-            top: 50%;
-            transform: translateY(-50%);
-            font-size: 0.9rem;
+        .key-test-status {
+            margin-top: 6px;
+            min-height: 18px;
+            font-size: 0.82rem;
+            color: var(--ink-muted);
+            font-variant-numeric: tabular-nums;
         }
 
-        /* Checkbox */
-        .checkbox-wrapper {
+        .key-test-status.ok { color: var(--status-ok-fg); }
+        .key-test-status.err { color: var(--status-live-fg); }
+        .key-test-status.checking { color: var(--status-warn-fg); }
+
+        .card-actions {
             display: flex;
             align-items: center;
-            gap: 12px;
-            margin-top: 24px;
-            padding-top: 20px;
-            border-top: 1px solid var(--border-subtle);
-        }
-
-        .checkbox {
-            width: 22px;
-            height: 22px;
-            accent-color: var(--accent-purple);
-            cursor: pointer;
-        }
-
-        .checkbox-label {
-            font-size: 0.9rem;
-            color: var(--text-secondary);
-        }
-
-        /* Button */
-        .save-btn {
-            width: 100%;
-            padding: 16px;
-            background: linear-gradient(135deg, var(--accent-purple), var(--accent-violet));
-            border: none;
-            border-radius: 12px;
-            color: white;
-            font-size: 1rem;
-            font-weight: 600;
-            cursor: pointer;
-            transition: all 0.2s ease;
-        }
-
-        .save-btn:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 8px 20px rgba(99, 102, 241, 0.4);
-        }
-
-        .save-btn:active {
-            transform: translateY(0);
-        }
-
-        /* Success message */
-        .success-message {
-            display: none;
-            align-items: center;
-            justify-content: center;
-            gap: 8px;
-            padding: 14px;
-            background: rgba(34, 197, 94, 0.1);
-            border: 1px solid rgba(34, 197, 94, 0.3);
-            border-radius: 12px;
-            color: var(--accent-green);
-            font-weight: 500;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
             margin-top: 16px;
+            padding-top: 14px;
+            border-top: 1px solid var(--line-subtle);
         }
 
-        .success-message.show {
-            display: flex;
-        }
-
-        /* Help card */
-        .help-card {
-            background: rgba(99, 102, 241, 0.1);
-            border: 1px solid rgba(99, 102, 241, 0.2);
-        }
-
-        .help-list {
-            list-style: none;
-        }
-
-        .help-item {
+        .profile-select-row {
             display: flex;
             align-items: center;
-            gap: 12px;
-            padding: 12px 0;
-            border-bottom: 1px solid rgba(99, 102, 241, 0.1);
+            gap: 8px;
+            flex-wrap: wrap;
         }
 
-        .help-item:last-child {
-            border-bottom: none;
-            padding-bottom: 0;
-        }
-
-        .help-icon {
-            font-size: 1.2rem;
-        }
-
-        .help-text {
+        .profile-select-row .form-select {
             flex: 1;
+            min-width: 170px;
         }
 
-        .help-name {
-            font-weight: 600;
-            color: var(--text-primary);
-            font-size: 0.95rem;
+        .template-list {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
         }
 
-        .help-bonus {
-            font-size: 0.85rem;
-            color: var(--accent-green);
+        .template-item {
+            text-align: left;
+            padding: 12px 14px;
+            border-radius: var(--radius-md);
+            background: var(--surface-raised);
+            border: 1px solid var(--line-control);
+            color: var(--ink-primary);
+            cursor: pointer;
         }
 
-        .help-link {
-            color: var(--accent-purple);
-            text-decoration: none;
-            font-size: 0.85rem;
-            font-weight: 500;
+        .template-item:hover {
+            background: var(--surface-active);
+            border-color: var(--line-focus);
         }
 
-        .help-link:hover {
-            text-decoration: underline;
+        .template-item strong {
+            display: block;
+            margin-bottom: 4px;
+            font-size: 0.94rem;
         }
 
-        /* Mobile */
-        @media (max-width: 640px) {
-            .header {
-                margin-bottom: 24px;
+        .template-item span {
+            display: block;
+            font-size: 0.84rem;
+            color: var(--ink-secondary);
+            white-space: pre-line;
+        }
+
+        @media (max-width: 1080px) {
+            :root[data-direction="precision"] .settings-workspace,
+            :root[data-direction="studio"] .keys-grid,
+            :root[data-direction="studio"] .profile-workbench {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 900px) {
+            .direction-grid {
+                grid-template-columns: 1fr;
             }
 
-            h1 {
-                font-size: 1.5rem;
+            :root[data-direction="editorial"] .settings-layout {
+                grid-template-columns: 1fr;
+                gap: 14px;
             }
 
-            .card {
-                padding: 24px;
-                border-radius: 16px;
+            :root[data-direction="editorial"] .editorial-chapters {
+                position: sticky;
+                top: 98px;
+                z-index: 20;
+                flex-direction: row;
+                overflow-x: auto;
+                padding: 6px;
+            }
+
+            :root[data-direction="editorial"] .chapter-link {
+                white-space: nowrap;
+                flex: 1;
+                justify-content: center;
+            }
+        }
+
+        @media (max-width: 600px) {
+            .settings-main {
+                padding: 14px calc(12px + var(--safe-right)) calc(32px + var(--safe-bottom)) calc(12px + var(--safe-left));
+            }
+
+            .key-row {
+                flex-wrap: wrap;
+            }
+
+            .key-row .btn {
+                width: 100%;
             }
         }
     </style>
 </head>
 
 <body>
-    <div class="container">
-        <!-- Header -->
-        <header class="header">
-            <a href="/" class="back-btn">←</a>
-            <h1>⚙️ Settings</h1>
-        </header>
-
-        <!-- API Keys Card -->
-        <div class="card">
-            <h2 class="card-title">🔑 API Keys</h2>
-            <p class="card-description">
-                Your keys are saved in this browser, and in your account if you are signed in. They are sent to
-                this app's server only to test them and while you translate.
-            </p>
-
-            <a href="/setup" class="guide-banner">
-                <span class="guide-icon" aria-hidden="true">🧭</span>
-                <span class="guide-text">
-                    <strong>Don't have your keys yet?</strong>
-                    <span>The guided setup shows where to get each one, step by step.</span>
-                </span>
-                <span class="guide-arrow" aria-hidden="true">→</span>
+    <div class="app-shell">
+        <nav class="app-nav" aria-label="Primary">
+            <a href="/" class="nav-brand">
+                <span class="nav-brand-mark" data-rt-icon="wave" data-rt-size="16"></span>
+                <span>Realtime Translator</span>
             </a>
+            <div class="nav-links">
+                <a href="/" class="nav-link"><span data-rt-icon="home" data-rt-size="15"></span><span>Home</span></a>
+                <a href="/host" class="nav-link"><span data-rt-icon="mic" data-rt-size="15"></span><span>Host</span></a>
+                <a href="/listen" class="nav-link"><span data-rt-icon="radio" data-rt-size="15"></span><span>Listener</span></a>
+                <a href="/personal" class="nav-link"><span data-rt-icon="headphones" data-rt-size="15"></span><span>Personal</span></a>
+                <a href="/settings" class="nav-link" aria-current="page"><span data-rt-icon="settings" data-rt-size="15"></span><span>Settings</span></a>
+            </div>
+            <div class="nav-utils">
+                <button type="button" id="surfaceToggleBtn" class="nav-surface-btn"></button>
+            </div>
+        </nav>
 
-            <form id="settingsForm">
-                <!-- Deepgram -->
-                <div class="form-group">
-                    <div class="form-label">
-                        <span class="label-text">Deepgram (Speech-to-Text) · Required</span>
-                        <a href="https://console.deepgram.com" target="_blank" rel="noopener" class="label-link">Get key →</a>
+        <main class="app-main">
+            <div class="settings-main">
+                <div class="settings-head">
+                    <h1>Settings</h1>
+                    <a href="/setup" class="btn btn-secondary btn-sm">
+                        <span data-rt-icon="sparkles" data-rt-size="15"></span>
+                        <span>Guided setup</span>
+                    </a>
+                </div>
+
+                <!-- Account & Server Tier Bar -->
+                <section class="panel account-bar" aria-label="Account and sync status">
+                    <div class="account-meta">
+                        <span id="accountEmail" class="account-email">Checking account...</span>
+                        <span id="syncStatusBadge" class="badge-chip">Local storage only</span>
+                        <span id="tierBadge" class="badge-chip hidden"></span>
                     </div>
-                    <div class="key-row">
-                        <div class="input-wrapper">
-                            <input type="password" id="deepgramKey" class="form-input"
-                                placeholder="Enter your Deepgram API key..." autocomplete="off" spellcheck="false"
-                                aria-label="Deepgram (Speech-to-Text) · Required key" aria-describedby="result-deepgram">
-                            <button type="button" class="toggle-visibility" aria-label="Show or hide the key"
-                                onclick="toggleVisibility('deepgramKey')">👁️</button>
+                    <div class="account-actions">
+                        <a href="/login" id="signInLink" class="btn btn-secondary btn-sm hidden">Sign in to sync</a>
+                        <button type="button" id="signOutBtn" class="btn btn-secondary btn-sm hidden">
+                            <span data-rt-icon="log-out" data-rt-size="15"></span>
+                            <span>Sign out</span>
+                        </button>
+                    </div>
+                </section>
+
+                <div class="settings-layout">
+                    <!-- Editorial Chapter Navigation -->
+                    <aside class="editorial-chapters" aria-label="Settings sections">
+                        <a href="#section-appearance" class="chapter-link is-active">Appearance</a>
+                        <a href="#section-keys" class="chapter-link">API keys</a>
+                        <a href="#section-profiles" class="chapter-link">Context profiles</a>
+                    </aside>
+
+                    <div class="settings-sections">
+                        <!-- Appearance & Design Direction Switcher -->
+                        <section class="panel" id="section-appearance" aria-labelledby="appearanceHeading">
+                            <div class="appearance-head-row">
+                                <div>
+                                    <h2 class="panel-title" id="appearanceHeading">
+                                        <span data-rt-icon="sliders" data-rt-size="16"></span>
+                                        <span>Appearance and design system</span>
+                                    </h2>
+                                    <p style="font-size: 0.86rem; color: var(--ink-secondary); margin-top: 4px;">
+                                        Switch design direction and light or dark surface across the whole app.
+                                    </p>
+                                </div>
+
+                                <div class="surface-seg" role="group" aria-label="Surface brightness">
+                                    <button type="button" class="surface-seg-btn" id="surfaceDarkBtn" data-pick-surface="dark" aria-pressed="true">
+                                        <span data-rt-icon="moon" data-rt-size="14"></span>
+                                        <span>Dark</span>
+                                    </button>
+                                    <button type="button" class="surface-seg-btn" id="surfaceLightBtn" data-pick-surface="light" aria-pressed="false">
+                                        <span data-rt-icon="sun" data-rt-size="14"></span>
+                                        <span>Light</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="direction-grid" id="directionGrid" role="radiogroup" aria-label="Visual design direction"></div>
+                            <div id="themeFeedback" class="banner" style="margin-top: 12px;" role="status" aria-live="polite"></div>
+                        </section>
+
+                        <div class="settings-workspace">
+                            <!-- BYOK API Keys Card -->
+                            <section class="panel" id="section-keys" aria-labelledby="keysHeading">
+                                <div class="panel-head">
+                                    <h2 class="panel-title" id="keysHeading">
+                                        <span data-rt-icon="key" data-rt-size="16"></span>
+                                        <span>API keys</span>
+                                    </h2>
+                                    <a href="/setup" class="field-link">Step-by-step setup</a>
+                                </div>
+
+                                <div id="tierBanner" class="banner banner-info" style="margin-bottom: 14px;" role="status"></div>
+
+                                <div class="keys-grid">
+                                    <div class="key-card-item">
+                                        <div class="field-label-row">
+                                            <label class="form-label" for="deepgramKey">
+                                                <span>Deepgram</span>
+                                                <span id="dgReqBadge" class="badge-chip accent">Required</span>
+                                            </label>
+                                            <a href="https://console.deepgram.com" target="_blank" rel="noopener noreferrer" class="field-link">
+                                                <span>Get key</span>
+                                                <span data-rt-icon="external" data-rt-size="13"></span>
+                                            </a>
+                                        </div>
+                                        <div class="key-row">
+                                            <div class="key-input-wrap">
+                                                <input type="password" id="deepgramKey" class="form-input" placeholder="Paste Deepgram key"
+                                                    autocomplete="off" spellcheck="false">
+                                                <button type="button" class="toggle-visibility" data-toggle="deepgramKey"
+                                                    aria-label="Show Deepgram API key" aria-pressed="false">
+                                                    <span data-rt-icon="eye" data-rt-size="16"></span>
+                                                </button>
+                                            </div>
+                                            <button type="button" class="btn btn-secondary btn-sm" data-test-key="deepgram">Test key</button>
+                                        </div>
+                                        <div class="key-test-status" id="status-deepgram" role="status" aria-live="polite">Speech-to-text transcription</div>
+                                    </div>
+
+                                    <div class="key-card-item">
+                                        <div class="field-label-row">
+                                            <label class="form-label" for="openaiKey">
+                                                <span>OpenAI</span>
+                                                <span class="badge-chip accent">Required</span>
+                                            </label>
+                                            <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer" class="field-link">
+                                                <span>Get key</span>
+                                                <span data-rt-icon="external" data-rt-size="13"></span>
+                                            </a>
+                                        </div>
+                                        <div class="key-row">
+                                            <div class="key-input-wrap">
+                                                <input type="password" id="openaiKey" class="form-input" placeholder="sk-..." autocomplete="off"
+                                                    spellcheck="false">
+                                                <button type="button" class="toggle-visibility" data-toggle="openaiKey"
+                                                    aria-label="Show OpenAI API key" aria-pressed="false">
+                                                    <span data-rt-icon="eye" data-rt-size="16"></span>
+                                                </button>
+                                            </div>
+                                            <button type="button" class="btn btn-secondary btn-sm" data-test-key="openai">Test key</button>
+                                        </div>
+                                        <div class="key-test-status" id="status-openai" role="status" aria-live="polite">Context-aware translation</div>
+                                    </div>
+
+                                    <div class="key-card-item">
+                                        <div class="field-label-row">
+                                            <label class="form-label" for="elevenlabsKey">
+                                                <span>ElevenLabs</span>
+                                                <span class="badge-chip">Optional</span>
+                                            </label>
+                                            <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener noreferrer" class="field-link">
+                                                <span>Get key</span>
+                                                <span data-rt-icon="external" data-rt-size="13"></span>
+                                            </a>
+                                        </div>
+                                        <div class="key-row">
+                                            <div class="key-input-wrap">
+                                                <input type="password" id="elevenlabsKey" class="form-input" placeholder="Optional ElevenLabs key"
+                                                    autocomplete="off" spellcheck="false">
+                                                <button type="button" class="toggle-visibility" data-toggle="elevenlabsKey"
+                                                    aria-label="Show ElevenLabs API key" aria-pressed="false">
+                                                    <span data-rt-icon="eye" data-rt-size="16"></span>
+                                                </button>
+                                            </div>
+                                            <button type="button" class="btn btn-secondary btn-sm" data-test-key="elevenlabs">Test key</button>
+                                        </div>
+                                        <div class="key-test-status" id="status-elevenlabs" role="status" aria-live="polite">Natural voice synthesis</div>
+                                    </div>
+
+                                    <div class="key-card-item">
+                                        <div class="field-label-row">
+                                            <label class="form-label" for="geminiKey">
+                                                <span>Google Gemini</span>
+                                                <span class="badge-chip">Optional</span>
+                                            </label>
+                                            <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="field-link">
+                                                <span>Get key</span>
+                                                <span data-rt-icon="external" data-rt-size="13"></span>
+                                            </a>
+                                        </div>
+                                        <div class="key-row">
+                                            <div class="key-input-wrap">
+                                                <input type="password" id="geminiKey" class="form-input" placeholder="AIza..."
+                                                    autocomplete="off" spellcheck="false">
+                                                <button type="button" class="toggle-visibility" data-toggle="geminiKey"
+                                                    aria-label="Show Gemini API key" aria-pressed="false">
+                                                    <span data-rt-icon="eye" data-rt-size="16"></span>
+                                                </button>
+                                            </div>
+                                            <button type="button" class="btn btn-secondary btn-sm" data-test-key="gemini">Test key</button>
+                                        </div>
+                                        <div class="key-test-status" id="status-gemini" role="status" aria-live="polite">End-to-end Gemini 3.5 Live Translate (Compare Lab)</div>
+                                    </div>
+                                </div>
+
+                                <div id="keysFeedback" class="banner" style="margin-top: 12px;" role="status" aria-live="polite"></div>
+
+                                <div class="card-actions">
+                                    <button type="button" id="clearLocalKeysBtn" class="btn btn-danger btn-sm">Clear local keys</button>
+                                    <button type="button" id="saveKeysBtn" class="btn btn-primary">Save API keys</button>
+                                </div>
+                            </section>
+
+                            <!-- Translation Context Profiles Card -->
+                            <section class="panel" id="section-profiles" aria-labelledby="contextHeading">
+                                <div class="panel-head">
+                                    <h2 class="panel-title" id="contextHeading">
+                                        <span data-rt-icon="book" data-rt-size="16"></span>
+                                        <span>Translation context profiles</span>
+                                    </h2>
+                                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                        <input type="file" id="importProfileInput" accept=".json,.txt" multiple class="hidden" aria-label="Import prompt or keyword JSON/TXT files">
+                                        <a href="/setup#profile" class="btn btn-ghost btn-sm" title="Get a ready-made AI prompt to generate a profile file for your topic">
+                                            <span data-rt-icon="sparkles" data-rt-size="14"></span>
+                                            <span>Create with AI</span>
+                                        </a>
+                                        <button type="button" id="importProfileBtn" class="btn btn-secondary btn-sm" title="Import a prompt or STT keywords .json / .txt file (supports selecting multiple files)">
+                                            <span data-rt-icon="upload" data-rt-size="14"></span>
+                                            <span>Import file</span>
+                                        </button>
+                                        <button type="button" id="openTemplatesBtn" class="btn btn-secondary btn-sm">
+                                            <span data-rt-icon="copy" data-rt-size="14"></span>
+                                            <span>Templates</span>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="profile-workbench">
+                                    <div>
+                                        <p style="font-size: 0.88rem; color: var(--ink-secondary); margin-bottom: 14px;">
+                                            Customize domain style, glossary terms, and speech recognition vocabulary for your topic. Import a <code>.json</code> or <code>.txt</code> profile file or pick a template.
+                                        </p>
+
+                                        <div style="margin-bottom: 14px;">
+                                            <label class="form-label" for="contextProfile">Active profile</label>
+                                            <div class="profile-select-row">
+                                                <select id="contextProfile" class="form-select">
+                                                    <option value="">No active context</option>
+                                                </select>
+                                                <button type="button" id="newProfileBtn" class="btn btn-secondary btn-sm">
+                                                    <span data-rt-icon="plus" data-rt-size="14"></span>
+                                                    <span>New</span>
+                                                </button>
+                                                <button type="button" id="deleteProfileBtn" class="btn btn-danger btn-sm" disabled>
+                                                    <span data-rt-icon="trash" data-rt-size="14"></span>
+                                                    <span>Delete</span>
+                                                </button>
+                                            </div>
+                                        </div>
+
+                                        <div style="margin-bottom: 14px;">
+                                            <label class="form-label" for="profileName">Profile name</label>
+                                            <input type="text" id="profileName" class="form-input" placeholder="e.g. Medical seminar, Evening lecture"
+                                                autocomplete="off">
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <div style="margin-bottom: 12px;">
+                                            <div class="field-label-row">
+                                                <label class="form-label" for="translationContext">Domain &amp; style instructions</label>
+                                                <span id="contextCharBadge" class="badge-chip">0 / 8,000</span>
+                                            </div>
+                                            <textarea id="translationContext" class="form-textarea" rows="6"
+                                                placeholder="Topic, preferred tone, domain glossary, and commonly misheard words to correct..."></textarea>
+                                        </div>
+
+                                        <div style="margin-bottom: 8px;">
+                                            <div class="field-label-row">
+                                                <label class="form-label" for="sttKeywords">Key vocabulary</label>
+                                                <span id="keywordCountBadge" class="badge-chip">0 terms</span>
+                                            </div>
+                                            <textarea id="sttKeywords" class="form-textarea" rows="4"
+                                                placeholder="List your most important terms first — one per line or comma-separated (e.g. Kubernetes, Cardiology, Proper Name)..."></textarea>
+                                        </div>
+
+                                        <div id="profileFeedback" class="banner" style="margin-top: 10px;" role="status" aria-live="polite"></div>
+
+                                        <div class="card-actions">
+                                            <span id="dirtyHint" class="badge-chip warn hidden">Unsaved edits</span>
+                                            <button type="button" id="saveProfileBtn" class="btn btn-primary" style="margin-left: auto;">Save profile</button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </section>
                         </div>
-                        <button type="button" class="test-btn" data-test="deepgram" data-input="deepgramKey">Test</button>
                     </div>
-                    <div class="key-result" id="result-deepgram" role="status" aria-live="polite"></div>
-                </div>
-
-                <!-- OpenAI -->
-                <div class="form-group">
-                    <div class="form-label">
-                        <span class="label-text">OpenAI (Translation) · Required</span>
-                        <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener" class="label-link">Get key →</a>
-                    </div>
-                    <div class="key-row">
-                        <div class="input-wrapper">
-                            <input type="password" id="openaiKey" class="form-input"
-                                placeholder="Enter your OpenAI API key..." autocomplete="off" spellcheck="false"
-                                aria-label="OpenAI (Translation) · Required key" aria-describedby="result-openai">
-                            <button type="button" class="toggle-visibility" aria-label="Show or hide the key"
-                                onclick="toggleVisibility('openaiKey')">👁️</button>
-                        </div>
-                        <button type="button" class="test-btn" data-test="openai" data-input="openaiKey">Test</button>
-                    </div>
-                    <div class="key-result" id="result-openai" role="status" aria-live="polite"></div>
-                </div>
-
-                <!-- ElevenLabs -->
-                <div class="form-group">
-                    <div class="form-label">
-                        <span class="label-text">ElevenLabs (Voice) · Optional</span>
-                        <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener" class="label-link">Get key →</a>
-                    </div>
-                    <div class="key-row">
-                        <div class="input-wrapper">
-                            <input type="password" id="elevenlabsKey" class="form-input"
-                                placeholder="Enter your ElevenLabs API key..." autocomplete="off" spellcheck="false"
-                                aria-label="ElevenLabs (Voice) · Optional key" aria-describedby="result-elevenlabs">
-                            <button type="button" class="toggle-visibility" aria-label="Show or hide the key"
-                                onclick="toggleVisibility('elevenlabsKey')">👁️</button>
-                        </div>
-                        <button type="button" class="test-btn" data-test="elevenlabs" data-input="elevenlabsKey">Test</button>
-                    </div>
-                    <div class="key-result" id="result-elevenlabs" role="status" aria-live="polite"></div>
-                </div>
-
-                <!-- Fish Audio is no longer used by the app; any saved value is kept untouched -->
-                <input type="hidden" id="fishAudioKey">
-
-                <button type="submit" class="save-btn">Save Keys</button>
-
-                <div class="success-message" id="successMessage">
-                    ✓ Keys saved
-                </div>
-            </form>
-        </div>
-
-        <!-- Translation Context Card -->
-        <div class="card">
-            <h2 class="card-title">📝 Translation Context Profiles</h2>
-            <p class="card-description">
-                Create and manage context profiles for different lecture types or topics.
-                The selected profile will be used for translations.
-            </p>
-
-            <!-- Profile Selector -->
-            <div class="form-group">
-                <div class="form-label">
-                    <span class="label-text">Select Profile</span>
-                </div>
-                <div class="profile-selector">
-                    <select id="contextProfile" class="form-select" onchange="loadSelectedProfile()">
-                        <option value="">-- No Context --</option>
-                    </select>
-                    <button type="button" class="icon-btn delete-btn" onclick="deleteProfile()"
-                        title="Delete Profile">🗑️</button>
                 </div>
             </div>
+        </main>
+    </div>
 
-            <!-- Profile Name (for new/rename) -->
-            <div class="form-group">
-                <div class="form-label">
-                    <span class="label-text">Profile Name</span>
-                </div>
-                <input type="text" id="profileName" class="form-input"
-                    placeholder="e.g., Risale-i Nur, Academic, Business..." style="padding-right: 16px;">
+    <!-- Accessible Confirmation Modal -->
+    <div id="confirmModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h2 class="modal-title" id="confirmTitle">Confirm action</h2>
+                <button type="button" id="confirmCloseBtn" class="icon-btn" aria-label="Cancel">
+                    <span data-rt-icon="x" data-rt-size="16"></span>
+                </button>
             </div>
-
-            <!-- Context Content -->
-            <div class="form-group">
-                <div class="form-label">
-                    <span class="label-text">Context / Instructions</span>
-                    <button type="button" class="label-link" onclick="showContextExamples()"
-                        style="background: none; border: none; cursor: pointer;">
-                        📋 Examples
-                    </button>
-                </div>
-                <textarea id="translationContext" class="form-textarea" rows="6" placeholder="Add terminology, style notes, phonetic corrections...
-
-Example:
-This is a lecture about Islamic spirituality.
-Key terms:
-- Üstad = Teacher/Master
-- Iman = Faith"></textarea>
+            <div class="modal-body">
+                <p id="confirmMessage"></p>
             </div>
-
-            <!-- Action Buttons -->
-            <div class="button-row">
-                <button type="button" class="save-btn" onclick="saveProfile()">💾 Save Profile</button>
-            </div>
-
-            <div class="success-message" id="contextSuccessMessage">
-                ✓ Profile saved successfully
+            <div class="modal-actions">
+                <button type="button" id="confirmCancelBtn" class="btn btn-secondary">Cancel</button>
+                <button type="button" id="confirmOkBtn" class="btn btn-danger-solid">Confirm</button>
             </div>
         </div>
     </div>
 
-    <style>
-        .profile-selector {
-            display: flex;
-            gap: 8px;
-        }
+    <!-- Accessible Context Templates Modal -->
+    <div id="templatesModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="templatesTitle">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h2 class="modal-title" id="templatesTitle">Context templates</h2>
+                <button type="button" id="templatesCloseBtn" class="icon-btn" aria-label="Close templates">
+                    <span data-rt-icon="x" data-rt-size="16"></span>
+                </button>
+            </div>
+            <div class="modal-body">
+                <p style="margin-bottom: 12px;">Select a template to load into the context editor:</p>
+                <div class="template-list" id="templateList"></div>
+            </div>
+        </div>
+    </div>
 
-        /* Key row: input + Test button */
-        .key-row {
-            display: flex;
-            gap: 8px;
-        }
-
-        .key-row .input-wrapper {
-            flex: 1;
-            min-width: 0;
-        }
-
-        .test-btn {
-            min-width: 72px;
-            min-height: 44px;
-            padding: 0 16px;
-            background: rgba(255, 255, 255, 0.06);
-            border: 1px solid var(--border-subtle);
-            border-radius: 12px;
-            color: var(--text-primary);
-            font-family: inherit;
-            font-size: 0.9rem;
-            font-weight: 600;
-            cursor: pointer;
-        }
-
-        .test-btn:hover:not(:disabled) {
-            border-color: var(--accent-purple);
-        }
-
-        .test-btn:disabled {
-            opacity: 0.5;
-            cursor: not-allowed;
-        }
-
-        .test-btn:focus-visible,
-        .guide-banner:focus-visible {
-            outline: 2px solid var(--accent-violet);
-            outline-offset: 2px;
-        }
-
-        .key-result {
-            display: none;
-            margin-top: 8px;
-            padding: 10px 12px;
-            border-radius: 10px;
-            font-size: 0.85rem;
-            border: 1px solid transparent;
-        }
-
-        .key-result.show {
-            display: block;
-        }
-
-        .key-result.valid {
-            background: rgba(34, 197, 94, 0.1);
-            border-color: rgba(34, 197, 94, 0.35);
-            color: #86efac;
-        }
-
-        .key-result.warning {
-            background: rgba(245, 158, 11, 0.1);
-            border-color: rgba(245, 158, 11, 0.35);
-            color: #fcd34d;
-        }
-
-        .key-result.invalid,
-        .key-result.error {
-            background: rgba(239, 68, 68, 0.1);
-            border-color: rgba(239, 68, 68, 0.35);
-            color: #fca5a5;
-        }
-
-        .key-result.checking {
-            background: rgba(99, 102, 241, 0.1);
-            border-color: var(--border-subtle);
-            color: var(--text-secondary);
-        }
-
-        /* Link to the guided setup */
-        .guide-banner {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            padding: 14px 16px;
-            margin-bottom: 24px;
-            border-radius: 12px;
-            border: 1px solid var(--accent-purple);
-            background: rgba(99, 102, 241, 0.1);
-            color: var(--text-primary);
-            text-decoration: none;
-        }
-
-        .guide-banner:hover {
-            background: rgba(99, 102, 241, 0.2);
-        }
-
-        .guide-icon {
-            font-size: 1.4rem;
-        }
-
-        .guide-text {
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            font-size: 0.85rem;
-            color: var(--text-secondary);
-        }
-
-        .guide-text strong {
-            color: var(--text-primary);
-            font-size: 0.95rem;
-        }
-
-        .guide-arrow {
-            font-size: 1.2rem;
-            color: var(--accent-violet);
-        }
-
-        .form-select {
-            flex: 1;
-            padding: 14px 16px;
-            background: var(--input-bg);
-            border: 1px solid var(--border-subtle);
-            border-radius: 12px;
-            color: var(--text-primary);
-            font-size: 0.95rem;
-            font-family: inherit;
-        }
-
-        .form-select:focus {
-            outline: none;
-            border-color: var(--accent-purple);
-        }
-
-        .icon-btn {
-            padding: 14px;
-            background: var(--input-bg);
-            border: 1px solid var(--border-subtle);
-            border-radius: 12px;
-            cursor: pointer;
-            font-size: 1rem;
-            transition: all 0.2s ease;
-        }
-
-        .icon-btn:hover {
-            background: rgba(99, 102, 241, 0.2);
-            border-color: var(--accent-purple);
-        }
-
-        .delete-btn:hover {
-            background: rgba(239, 68, 68, 0.2);
-            border-color: #ef4444;
-        }
-
-        .button-row {
-            display: flex;
-            gap: 12px;
-        }
-
-        .button-row .save-btn {
-            flex: 1;
-        }
-    </style>
-
-    <!-- Auth Module -->
     <script type="module">
         import {
-            onAuthStateChanged,
-            getApiKeys,
             saveApiKeys,
-            getContextProfiles,
+            getApiKeys,
             saveContextProfiles,
+            getContextProfiles,
+            saveUiTheme,
+            getUiTheme,
             signOut,
-            getCurrentUser
+            clearLocalUserData,
+            waitForAuthReady,
+            parseKeywordText,
+            normalizeContextProfile,
+            syncActiveContextToLocalStorage
         } from '/static/js/auth.js';
 
-        // Make functions available globally
-        window.firebaseAuth = { getApiKeys, saveApiKeys, getContextProfiles, saveContextProfiles, signOut, getCurrentUser };
-        window.isLoggedIn = false;
+        const MAX_CONTEXT_CHARS = 8000;
+        const MAX_VOCAB_TERMS = 400;
 
-        // Load data from Firestore when user is logged in
-        async function loadFromFirestore() {
-            // Load API keys
-            const apiKeys = await getApiKeys();
-            if (apiKeys) {
-                document.getElementById('deepgramKey').value = apiKeys.deepgram || '';
-                document.getElementById('openaiKey').value = apiKeys.openai || '';
-                document.getElementById('elevenlabsKey').value = apiKeys.elevenlabs || '';
-                document.getElementById('fishAudioKey').value = apiKeys.fishAudio || '';
+        const BUILTIN_TEMPLATES = [
+            {
+                name: 'Spiritual / Theological Talk',
+                text: 'Topic: Spiritual lecture & reflections.\nKeep a dignified, respectful tone. Preserve key religious terms when appropriate and translate surrounding meaning naturally.',
+                keywords: []
+            },
+            {
+                name: 'Medical / Clinical Seminar',
+                text: 'Topic: Medical & clinical presentation.\nUse accurate standard English medical terminology. Keep drug names and anatomical terms precise.',
+                keywords: []
+            },
+            {
+                name: 'Software & Engineering Talk',
+                text: 'Topic: Software engineering presentation.\nKeep technical terms (API, Kubernetes, WebSocket, latency, TypeScript) untranslated and concise.',
+                keywords: []
+            },
+            {
+                name: 'Business / Board Meeting',
+                text: 'Topic: Executive business meeting.\nUse clear, professional phrasing. Preserve company names, product acronyms, and KPIs (ARR, EBITDA, OKR).',
+                keywords: []
             }
+        ];
 
-            // Load context profiles
-            const contextData = await getContextProfiles();
-            if (contextData && contextData.profiles) {
-                // Update the global contextProfiles variable used by the regular script
-                window.contextProfiles = contextData.profiles;
-                window.activeProfileName = contextData.activeProfile || '';
+        const el = {
+            directionGrid: document.getElementById('directionGrid'),
+            surfaceDarkBtn: document.getElementById('surfaceDarkBtn'),
+            surfaceLightBtn: document.getElementById('surfaceLightBtn'),
+            themeFeedback: document.getElementById('themeFeedback'),
+            accountEmail: document.getElementById('accountEmail'),
+            syncStatusBadge: document.getElementById('syncStatusBadge'),
+            tierBadge: document.getElementById('tierBadge'),
+            signInLink: document.getElementById('signInLink'),
+            signOutBtn: document.getElementById('signOutBtn'),
+            tierBanner: document.getElementById('tierBanner'),
+            dgReqBadge: document.getElementById('dgReqBadge'),
+            deepgramKey: document.getElementById('deepgramKey'),
+            openaiKey: document.getElementById('openaiKey'),
+            elevenlabsKey: document.getElementById('elevenlabsKey'),
+            geminiKey: document.getElementById('geminiKey'),
+            keysFeedback: document.getElementById('keysFeedback'),
+            clearLocalKeysBtn: document.getElementById('clearLocalKeysBtn'),
+            saveKeysBtn: document.getElementById('saveKeysBtn'),
+            contextProfile: document.getElementById('contextProfile'),
+            newProfileBtn: document.getElementById('newProfileBtn'),
+            deleteProfileBtn: document.getElementById('deleteProfileBtn'),
+            profileName: document.getElementById('profileName'),
+            translationContext: document.getElementById('translationContext'),
+            contextCharBadge: document.getElementById('contextCharBadge'),
+            sttKeywords: document.getElementById('sttKeywords'),
+            keywordCountBadge: document.getElementById('keywordCountBadge'),
+            importProfileBtn: document.getElementById('importProfileBtn'),
+            importProfileInput: document.getElementById('importProfileInput'),
+            profileFeedback: document.getElementById('profileFeedback'),
+            dirtyHint: document.getElementById('dirtyHint'),
+            saveProfileBtn: document.getElementById('saveProfileBtn'),
+            confirmModal: document.getElementById('confirmModal'),
+            confirmTitle: document.getElementById('confirmTitle'),
+            confirmMessage: document.getElementById('confirmMessage'),
+            confirmCloseBtn: document.getElementById('confirmCloseBtn'),
+            confirmCancelBtn: document.getElementById('confirmCancelBtn'),
+            confirmOkBtn: document.getElementById('confirmOkBtn'),
+            openTemplatesBtn: document.getElementById('openTemplatesBtn'),
+            templatesModal: document.getElementById('templatesModal'),
+            templatesCloseBtn: document.getElementById('templatesCloseBtn'),
+            templateList: document.getElementById('templateList')
+        };
 
-                // Wait for updateProfileDropdown to be defined, then call it
-                const waitForFunction = setInterval(() => {
-                    if (typeof window.updateProfileDropdown === 'function') {
-                        clearInterval(waitForFunction);
-                        window.updateProfileDropdown();
+        const state = {
+            user: null,
+            contextProfiles: {},
+            activeProfileName: '',
+            editingOriginalName: '',
+            profileDirty: false,
+            keysDirty: false,
+            keysTimer: null,
+            profileTimer: null,
+            themeTimer: null,
+            confirmCallback: null,
+            lastFocused: null
+        };
 
-                        // Also set the form values
-                        if (window.activeProfileName && window.contextProfiles[window.activeProfileName]) {
-                            document.getElementById('profileName').value = window.activeProfileName;
-                            document.getElementById('translationContext').value = window.contextProfiles[window.activeProfileName];
-                        }
-                    }
-                }, 100);
-            }
-        }
-
-        // Check if user is logged in (optional)
-        onAuthStateChanged(async (user) => {
-            if (user) {
-                window.isLoggedIn = true;
-                // Wait for DOM to be ready
-                if (document.readyState === 'complete') {
-                    await loadFromFirestore();
-                } else {
-                    window.addEventListener('load', loadFromFirestore);
-                }
-            }
-        });
-    </script>
-
-    <script>
-        // Context profiles storage
-        let contextProfiles = {};
-        let activeProfileName = '';
-
-        // Sync window vars (set by module script above)
-        if (window.contextProfiles) contextProfiles = window.contextProfiles;
-        if (window.activeProfileName) activeProfileName = window.activeProfileName;
-
-        // Load saved data on page load (fallback for localStorage if not logged in)
-        document.addEventListener('DOMContentLoaded', () => {
-            // Local storage fallback only if Firebase hasn't loaded yet
-            setTimeout(() => {
-                if (!document.getElementById('deepgramKey').value) {
-                    const saved = localStorage.getItem('rt_api_keys');
-                    if (saved) {
-                        try {
-                            const keys = JSON.parse(saved);
-                            document.getElementById('deepgramKey').value = keys.deepgram || '';
-                            document.getElementById('openaiKey').value = keys.openai || '';
-                            document.getElementById('elevenlabsKey').value = keys.elevenlabs || '';
-                            document.getElementById('fishAudioKey').value = keys.fish_audio || '';
-                        } catch (e) {
-                            console.error('Error loading saved keys:', e);
-                        }
-                    }
-                }
-                // Load context profiles from localStorage if not already loaded
-                if (Object.keys(contextProfiles).length === 0) {
-                    loadProfiles();
-                }
-            }, 500);
-        });
-
-        function loadProfiles() {
-            const saved = localStorage.getItem('rt_context_profiles');
-            if (saved) {
-                try {
-                    contextProfiles = JSON.parse(saved);
-                } catch (e) {
-                    contextProfiles = {};
-                }
-            }
-
-            // Get active profile name
-            activeProfileName = localStorage.getItem('rt_active_profile') || '';
-
-            // Populate dropdown
-            updateProfileDropdown();
-
-            // Load active profile content
-            if (activeProfileName && contextProfiles[activeProfileName]) {
-                document.getElementById('profileName').value = activeProfileName;
-                document.getElementById('translationContext').value = contextProfiles[activeProfileName];
+        function showBanner(bannerEl, kind, message, timerKey, autoHideMs = 4500) {
+            clearTimeout(state[timerKey]);
+            bannerEl.className = `banner banner-${kind} show`;
+            bannerEl.textContent = message;
+            if (autoHideMs > 0) {
+                state[timerKey] = setTimeout(() => bannerEl.classList.remove('show'), autoHideMs);
             }
         }
 
-        function updateProfileDropdown() {
-            // Sync with window variables if they exist (from Firestore)
-            if (window.contextProfiles && Object.keys(window.contextProfiles).length > 0) {
-                contextProfiles = window.contextProfiles;
-            }
-            if (window.activeProfileName) {
-                activeProfileName = window.activeProfileName;
-            }
+        function setProfileDirty(dirty) {
+            state.profileDirty = dirty;
+            el.dirtyHint.classList.toggle('hidden', !dirty);
+        }
 
-            const select = document.getElementById('contextProfile');
-            select.innerHTML = '<option value="">-- No Context --</option>';
+        // ---------- Appearance & Direction Switcher ----------
+        function renderAppearanceControls() {
+            const current = window.RTTheme.get();
+            el.surfaceDarkBtn.setAttribute('aria-pressed', String(current.surface === 'dark'));
+            el.surfaceLightBtn.setAttribute('aria-pressed', String(current.surface === 'light'));
 
-            Object.keys(contextProfiles).forEach(name => {
-                const option = document.createElement('option');
-                option.value = name;
-                option.textContent = name;
-                if (name === activeProfileName) {
-                    option.selected = true;
-                }
-                select.appendChild(option);
+            el.directionGrid.textContent = '';
+            window.RTTheme.DIRECTIONS.forEach((dir) => {
+                const card = document.createElement('button');
+                card.type = 'button';
+                card.className = 'direction-card';
+                card.setAttribute('role', 'radio');
+                card.setAttribute('aria-checked', String(current.direction === dir.id));
+                card.dataset.pickDirection = dir.id;
+
+                const top = document.createElement('div');
+                top.className = 'dir-top';
+
+                const name = document.createElement('span');
+                name.className = 'dir-name';
+                name.textContent = dir.name;
+                top.appendChild(name);
+
+                const swatches = document.createElement('span');
+                swatches.className = 'dir-swatches';
+                swatches.setAttribute('aria-hidden', 'true');
+                const activeSwatches = dir.swatches[current.surface] || dir.swatches[dir.defaultSurface];
+                activeSwatches.forEach((col) => {
+                    const chip = document.createElement('span');
+                    chip.className = 'dir-swatch';
+                    chip.style.background = col;
+                    swatches.appendChild(chip);
+                });
+                top.appendChild(swatches);
+                card.appendChild(top);
+
+                const desc = document.createElement('p');
+                desc.className = 'dir-desc';
+                desc.textContent = dir.tagline;
+                card.appendChild(desc);
+
+                const fonts = document.createElement('span');
+                fonts.className = 'dir-fonts';
+                fonts.textContent = dir.fonts;
+                card.appendChild(fonts);
+
+                card.addEventListener('click', () => applyThemeChange({ direction: dir.id }));
+                el.directionGrid.appendChild(card);
             });
         }
 
-        // Make function globally accessible for the auth module
-        window.updateProfileDropdown = updateProfileDropdown;
+        async function applyThemeChange(patch) {
+            const next = window.RTTheme.set(patch);
+            renderAppearanceControls();
+            if (state.user) {
+                const res = await saveUiTheme(next);
+                if (!res.success) {
+                    showBanner(el.themeFeedback, 'warning', `Applied locally, but cloud sync failed (${res.error || 'error'}).`, 'themeTimer');
+                    return;
+                }
+            }
+            const label = window.RTTheme.DIRECTIONS.find((d) => d.id === next.direction)?.name || next.direction;
+            showBanner(el.themeFeedback, 'success', `Active appearance: ${label} (${next.surface}).`, 'themeTimer', 2600);
+        }
 
-        function loadSelectedProfile() {
-            const select = document.getElementById('contextProfile');
-            const name = select.value;
+        el.surfaceDarkBtn.addEventListener('click', () => applyThemeChange({ surface: 'dark' }));
+        el.surfaceLightBtn.addEventListener('click', () => applyThemeChange({ surface: 'light' }));
+        window.addEventListener('rt-theme-change', () => renderAppearanceControls());
 
-            activeProfileName = name;
-            localStorage.setItem('rt_active_profile', name);
+        // Editorial chapter anchor active highlight
+        document.querySelectorAll('.chapter-link').forEach((link) => {
+            link.addEventListener('click', () => {
+                document.querySelectorAll('.chapter-link').forEach((l) => l.classList.remove('is-active'));
+                link.classList.add('is-active');
+            });
+        });
 
-            // Also update rt_context for backward compatibility
-            localStorage.setItem('rt_context', contextProfiles[name] || '');
+        // ---------- Inline API Key Testing ----------
+        async function testSingleKey(service, btn) {
+            const inputId = `${service}Key`;
+            const input = document.getElementById(inputId);
+            const statusEl = document.getElementById(`status-${service}`);
+            const val = input ? input.value.trim() : '';
 
-            if (name && contextProfiles[name]) {
-                document.getElementById('profileName').value = name;
-                document.getElementById('translationContext').value = contextProfiles[name];
+            if (!val) {
+                statusEl.className = 'key-test-status err';
+                statusEl.textContent = 'Paste a key before testing.';
+                input?.focus();
+                return;
+            }
+
+            btn.disabled = true;
+            btn.textContent = 'Testing...';
+            statusEl.className = 'key-test-status checking';
+            statusEl.textContent = 'Verifying key with provider...';
+
+            const t0 = performance.now();
+            try {
+                const res = await fetch(`/api/keys/test?service=${encodeURIComponent(service)}`, {
+                    method: 'POST',
+                    headers: { 'X-API-Key': val }
+                });
+                const ms = Math.round(performance.now() - t0);
+                let data = {};
+                if ((res.headers.get('content-type') || '').includes('application/json')) {
+                    data = await res.json();
+                } else {
+                    data = { ok: false, message: `Server returned HTTP ${res.status}` };
+                }
+
+                if (res.ok && data.ok) {
+                    statusEl.className = 'key-test-status ok';
+                    statusEl.textContent = `${data.message || 'Verified'} (${ms} ms)`;
+                } else {
+                    statusEl.className = 'key-test-status err';
+                    statusEl.textContent = data.message || data.detail || 'Verification failed.';
+                }
+            } catch {
+                statusEl.className = 'key-test-status err';
+                statusEl.textContent = 'Could not reach server to test key.';
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'Test key';
+            }
+        }
+
+        document.querySelectorAll('[data-test-key]').forEach((btn) => {
+            btn.addEventListener('click', () => testSingleKey(btn.dataset.testKey, btn));
+        });
+
+        // ---------- Accessible Confirm & Templates Modals ----------
+        function askConfirm({ title, message, confirmLabel = 'Confirm', onConfirm }) {
+            state.lastFocused = document.activeElement;
+            state.confirmCallback = onConfirm;
+            el.confirmTitle.textContent = title;
+            el.confirmMessage.textContent = message;
+            el.confirmOkBtn.textContent = confirmLabel;
+            el.confirmModal.classList.remove('hidden');
+            el.confirmCancelBtn.focus();
+        }
+
+        function closeConfirm() {
+            el.confirmModal.classList.add('hidden');
+            state.confirmCallback = null;
+            if (state.lastFocused && typeof state.lastFocused.focus === 'function') {
+                state.lastFocused.focus();
+            }
+        }
+
+        function openTemplatesModal() {
+            state.lastFocused = document.activeElement;
+            el.templatesModal.classList.remove('hidden');
+            el.templatesCloseBtn.focus();
+        }
+
+        function closeTemplatesModal() {
+            el.templatesModal.classList.add('hidden');
+            if (state.lastFocused && typeof state.lastFocused.focus === 'function') {
+                state.lastFocused.focus();
+            }
+        }
+
+        function updateProfileCounters() {
+            const ctxLen = el.translationContext.value.length;
+            el.contextCharBadge.textContent = `${ctxLen.toLocaleString()} / ${MAX_CONTEXT_CHARS.toLocaleString()}`;
+            el.contextCharBadge.className = ctxLen > MAX_CONTEXT_CHARS ? 'badge-chip warn' : 'badge-chip';
+
+            const kws = parseKeywordText(el.sttKeywords.value, MAX_VOCAB_TERMS);
+            el.keywordCountBadge.textContent = `${kws.length} ${kws.length === 1 ? 'term' : 'terms'}`;
+            el.keywordCountBadge.className = kws.length > 0 ? 'badge-chip ok' : 'badge-chip';
+        }
+
+        function renderTemplatesList() {
+            el.templateList.textContent = '';
+            BUILTIN_TEMPLATES.forEach((tpl) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'template-item';
+                const strong = document.createElement('strong');
+                strong.textContent = tpl.name;
+                const span = document.createElement('span');
+                span.textContent = tpl.text;
+                btn.appendChild(strong);
+                btn.appendChild(span);
+                btn.addEventListener('click', () => {
+                    if (!el.profileName.value.trim()) {
+                        el.profileName.value = tpl.name;
+                    }
+                    el.translationContext.value = tpl.text;
+                    el.sttKeywords.value = (tpl.keywords || []).join('\n');
+                    updateProfileCounters();
+                    setProfileDirty(true);
+                    closeTemplatesModal();
+                    el.translationContext.focus();
+                });
+                el.templateList.appendChild(btn);
+            });
+        }
+
+        renderTemplatesList();
+
+        /**
+         * Parse one or more imported .json / .txt files into generic instructions and key vocabulary.
+         */
+        async function importProfileFiles(fileList) {
+            const files = Array.from(fileList || []);
+            if (!files.length) return;
+
+            let importedInstructions = null;
+            let importedKeywords = null;
+            let suggestedName = '';
+            const errors = [];
+
+            for (const file of files) {
+                let rawText = '';
+                try {
+                    rawText = await file.text();
+                } catch {
+                    errors.push(`Could not read ${file.name}`);
+                    continue;
+                }
+
+                const lowerName = (file.name || '').toLowerCase();
+                if (lowerName.endsWith('.json')) {
+                    let data;
+                    try {
+                        data = JSON.parse(rawText);
+                    } catch {
+                        errors.push(`${file.name} is not valid JSON`);
+                        continue;
+                    }
+
+                    if (Array.isArray(data)) {
+                        const kws = parseKeywordText(data, MAX_VOCAB_TERMS);
+                        if (kws.length) importedKeywords = kws;
+                    } else if (data && typeof data === 'object') {
+                        if (typeof data.name === 'string' && data.name.trim()) {
+                            suggestedName = data.name.trim();
+                        }
+
+                        // Vocabulary list
+                        const rawKws = data.keywords ?? data.vocabulary ?? data.terms;
+                        if (rawKws !== undefined) {
+                            const kws = parseKeywordText(rawKws, MAX_VOCAB_TERMS);
+                            if (kws.length) importedKeywords = kws;
+                        }
+
+                        // Instructions / prompt text
+                        if (typeof data.instructions === 'string' && data.instructions.trim()) {
+                            importedInstructions = data.instructions.trim();
+                        } else if (typeof data.context === 'string' && data.context.trim()) {
+                            importedInstructions = data.context.trim();
+                        } else if (typeof data.prompt === 'string' && data.prompt.trim()) {
+                            importedInstructions = data.prompt.trim();
+                        } else {
+                            // Named map schema ({ "<key>": { name, instructions|prompt } })
+                            const entry = Object.values(data).find(
+                                (v) => v && typeof v === 'object' && (
+                                    (typeof v.instructions === 'string' && v.instructions.trim()) ||
+                                    (typeof v.prompt === 'string' && v.prompt.trim())
+                                )
+                            );
+                            if (entry) {
+                                importedInstructions = (entry.instructions || entry.prompt).trim();
+                                if (!suggestedName && typeof entry.name === 'string' && entry.name.trim()) {
+                                    suggestedName = entry.name.trim();
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Plain text file: detect vocabulary list vs instructions prose
+                    const trimmed = rawText.trim();
+                    if (!trimmed) continue;
+                    const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+                    const avgLineLen = lines.reduce((sum, l) => sum + l.length, 0) / Math.max(1, lines.length);
+                    const looksLikeKeywords =
+                        /keyword|keyterm|vocab|term/i.test(lowerName) ||
+                        (lines.length >= 3 && avgLineLen <= 40 && !/[.!?]\s/.test(trimmed));
+
+                    if (looksLikeKeywords) {
+                        const kws = parseKeywordText(trimmed, MAX_VOCAB_TERMS);
+                        if (kws.length) importedKeywords = kws;
+                    } else {
+                        importedInstructions = trimmed;
+                    }
+                    if (!suggestedName) {
+                        suggestedName = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+                    }
+                }
+            }
+
+            const parts = [];
+            if (importedInstructions !== null) {
+                el.translationContext.value = importedInstructions;
+                parts.push(`instructions (${importedInstructions.length.toLocaleString()} chars)`);
+            }
+            if (importedKeywords !== null) {
+                el.sttKeywords.value = importedKeywords.join('\n');
+                parts.push(`${importedKeywords.length} vocabulary terms`);
+            }
+            if (suggestedName && !el.profileName.value.trim()) {
+                el.profileName.value = suggestedName;
+            }
+
+            updateProfileCounters();
+
+            if (parts.length > 0) {
+                setProfileDirty(true);
+                const msg = `Imported ${parts.join(' and ')}. Click Save profile to apply.`;
+                showBanner(el.profileFeedback, errors.length ? 'warning' : 'success', errors.length ? `${msg} (${errors.join('; ')})` : msg, 'profileTimer', 6500);
             } else {
-                document.getElementById('profileName').value = '';
-                document.getElementById('translationContext').value = '';
+                showBanner(
+                    el.profileFeedback,
+                    'error',
+                    errors.length ? errors.join('; ') : 'No instructions or vocabulary terms were found in the selected file(s).',
+                    'profileTimer',
+                    6000
+                );
+            }
+        }
+
+        // ---------- Profile Dropdown & Persistence ----------
+        function renderProfileDropdown() {
+            el.contextProfile.textContent = '';
+            const noneOpt = document.createElement('option');
+            noneOpt.value = '';
+            noneOpt.textContent = 'No active context';
+            el.contextProfile.appendChild(noneOpt);
+
+            Object.keys(state.contextProfiles).sort().forEach((name) => {
+                const opt = document.createElement('option');
+                opt.value = name;
+                const norm = normalizeContextProfile(state.contextProfiles[name]);
+                opt.textContent = norm.keywords.length > 0
+                    ? `${name} (${norm.keywords.length} terms)`
+                    : name;
+                if (name === state.activeProfileName) opt.selected = true;
+                el.contextProfile.appendChild(opt);
+            });
+
+            el.deleteProfileBtn.disabled = !state.activeProfileName;
+        }
+
+        function syncProfileToLocalStorage() {
+            syncActiveContextToLocalStorage(state.contextProfiles, state.activeProfileName);
+        }
+
+        function populateProfileEditor(name) {
+            state.activeProfileName = name;
+            state.editingOriginalName = name;
+            if (name && Object.prototype.hasOwnProperty.call(state.contextProfiles, name)) {
+                const norm = normalizeContextProfile(state.contextProfiles[name]);
+                el.profileName.value = name;
+                el.translationContext.value = norm.context;
+                el.sttKeywords.value = norm.keywords.join('\n');
+            } else {
+                el.profileName.value = '';
+                el.translationContext.value = '';
+                el.sttKeywords.value = '';
+            }
+            updateProfileCounters();
+            el.deleteProfileBtn.disabled = !name;
+            setProfileDirty(false);
+        }
+
+        async function applySelectedProfile(name) {
+            populateProfileEditor(name);
+            syncProfileToLocalStorage();
+            if (state.user) {
+                const res = await saveContextProfiles(state.contextProfiles, state.activeProfileName);
+                if (!res.success) {
+                    showBanner(el.profileFeedback, 'warning', `Switched locally, but cloud sync failed: ${res.error || 'error'}`, 'profileTimer');
+                }
+            }
+        }
+
+        async function saveKeys() {
+            let existing = {};
+            try { existing = JSON.parse(localStorage.getItem('rt_api_keys') || '{}'); } catch {}
+
+            const keys = {
+                ...existing,
+                deepgram: el.deepgramKey.value.trim(),
+                openai: el.openaiKey.value.trim(),
+                elevenlabs: el.elevenlabsKey.value.trim(),
+                gemini: el.geminiKey.value.trim()
+            };
+
+            localStorage.setItem('rt_api_keys', JSON.stringify(keys));
+            state.keysDirty = false;
+
+            if (state.user) {
+                el.saveKeysBtn.disabled = true;
+                const res = await saveApiKeys(keys);
+                el.saveKeysBtn.disabled = false;
+                if (res.success) {
+                    showBanner(el.keysFeedback, 'success', 'API keys saved and synced to your account.', 'keysTimer');
+                } else {
+                    showBanner(el.keysFeedback, 'warning', `Saved locally in this browser, but cloud sync failed (${res.error || 'network error'}).`, 'keysTimer', 0);
+                }
+            } else {
+                showBanner(el.keysFeedback, 'success', 'API keys saved in this browser.', 'keysTimer');
             }
         }
 
         async function saveProfile() {
-            const name = document.getElementById('profileName').value.trim();
-            const context = document.getElementById('translationContext').value.trim();
+            const newName = el.profileName.value.trim();
+            const context = el.translationContext.value.trim();
+            const keywords = parseKeywordText(el.sttKeywords.value, MAX_VOCAB_TERMS);
 
-            if (!name) {
-                alert('Please enter a profile name');
+            if (!newName) {
+                showBanner(el.profileFeedback, 'error', 'Enter a profile name before saving.', 'profileTimer');
+                el.profileName.focus();
                 return;
             }
 
-            // Save profile
-            contextProfiles[name] = context;
-            localStorage.setItem('rt_context_profiles', JSON.stringify(contextProfiles));
-
-            // Set as active
-            activeProfileName = name;
-            localStorage.setItem('rt_active_profile', name);
-            localStorage.setItem('rt_context', context);  // Backward compatibility
-
-            // Save to Firestore if authenticated
-            if (window.firebaseAuth) {
-                await window.firebaseAuth.saveContextProfiles(contextProfiles, activeProfileName);
+            if (state.editingOriginalName && state.editingOriginalName !== newName) {
+                delete state.contextProfiles[state.editingOriginalName];
             }
 
-            // Update dropdown
-            updateProfileDropdown();
-
-            // Show success
-            const msg = document.getElementById('contextSuccessMessage');
-            msg.classList.add('show');
-            setTimeout(() => msg.classList.remove('show'), 3000);
-        }
-
-        function deleteProfile() {
-            const name = document.getElementById('contextProfile').value;
-            if (!name) {
-                alert('Select a profile to delete');
-                return;
+            if (keywords.length > 0) {
+                state.contextProfiles[newName] = { context, keywords };
+            } else {
+                state.contextProfiles[newName] = context;
             }
 
-            if (!confirm(`Delete profile "${name}"?`)) {
-                return;
-            }
+            state.activeProfileName = newName;
+            state.editingOriginalName = newName;
+            syncProfileToLocalStorage();
+            renderProfileDropdown();
+            updateProfileCounters();
+            setProfileDirty(false);
 
-            delete contextProfiles[name];
-            localStorage.setItem('rt_context_profiles', JSON.stringify(contextProfiles));
-
-            // Clear active if deleted
-            if (activeProfileName === name) {
-                activeProfileName = '';
-                localStorage.setItem('rt_active_profile', '');
-                localStorage.setItem('rt_context', '');
-            }
-
-            // Clear form and update dropdown
-            document.getElementById('profileName').value = '';
-            document.getElementById('translationContext').value = '';
-            updateProfileDropdown();
-
-            // Update Firestore
-            if (window.firebaseAuth) {
-                window.firebaseAuth.saveContextProfiles(contextProfiles, activeProfileName);
-            }
-        }
-
-        // Test a key with the provider (same check the guided setup uses)
-        const KEY_NAMES = { deepgram: 'Deepgram', openai: 'OpenAI', elevenlabs: 'ElevenLabs' };
-
-        function setKeyResult(service, kind, message) {
-            const el = document.getElementById('result-' + service);
-            const icon = { valid: '✅ ', warning: '⚠️ ', invalid: '❌ ', error: '⚠️ ', checking: '⏳ ' }[kind] || '';
-            el.className = 'key-result' + (kind ? ' show ' + kind : '');
-            el.textContent = kind ? icon + message : '';
-        }
-
-        document.querySelectorAll('.test-btn').forEach(btn => {
-            const service = btn.dataset.test;
-            const field = document.getElementById(btn.dataset.input);
-            field.addEventListener('input', () => setKeyResult(service, '', ''));   // old result no longer applies
-            btn.addEventListener('click', async () => {
-                const key = field.value.trim();
-                if (!key) {
-                    setKeyResult(service, 'invalid', 'Paste your key in the box first.');
-                    field.focus();
-                    return;
+            if (state.user) {
+                el.saveProfileBtn.disabled = true;
+                const res = await saveContextProfiles(state.contextProfiles, state.activeProfileName);
+                el.saveProfileBtn.disabled = false;
+                if (res.success) {
+                    showBanner(el.profileFeedback, 'success', `Profile "${newName}" saved and synced.`, 'profileTimer');
+                } else {
+                    showBanner(el.profileFeedback, 'warning', `Saved locally, but cloud sync failed (${res.error || 'network error'}).`, 'profileTimer', 0);
                 }
-                btn.disabled = true;
-                setKeyResult(service, 'checking', `Checking with ${KEY_NAMES[service]}...`);
-                try {
-                    const res = await fetch(`/api/keys/test?service=${encodeURIComponent(service)}`, {
-                        method: 'POST',
-                        headers: { 'X-API-Key': key }   // header, never the URL
-                    });
-                    const data = await res.json();
-                    const kind = res.status === 429 ? 'error' : (data.status || 'error');
-                    const hint = data.ok ? ' Press Save Keys to keep it.' : '';
-                    setKeyResult(service, kind, (data.message || 'Unexpected answer from the server.') + hint);
-                } catch (e) {
-                    setKeyResult(service, 'error', 'Could not reach the app server to run the test. Check your connection and try again.');
+            } else {
+                showBanner(el.profileFeedback, 'success', `Profile "${newName}" saved in this browser.`, 'profileTimer');
+            }
+        }
+
+        function requestDeleteProfile() {
+            const name = state.activeProfileName;
+            if (!name) return;
+            askConfirm({
+                title: 'Delete profile?',
+                message: `Delete "${name}"? This cannot be undone.`,
+                confirmLabel: 'Delete profile',
+                onConfirm: async () => {
+                    delete state.contextProfiles[name];
+                    state.activeProfileName = '';
+                    state.editingOriginalName = '';
+                    syncProfileToLocalStorage();
+                    populateProfileEditor('');
+                    renderProfileDropdown();
+
+                    if (state.user) {
+                        const res = await saveContextProfiles(state.contextProfiles, '');
+                        if (!res.success) {
+                            showBanner(el.profileFeedback, 'warning', `Deleted locally, but cloud sync failed (${res.error || 'error'}).`, 'profileTimer', 0);
+                            return;
+                        }
+                    }
+                    showBanner(el.profileFeedback, 'success', `Profile "${name}" deleted.`, 'profileTimer');
                 }
-                btn.disabled = false;
+            });
+        }
+
+        // ---------- Events ----------
+        document.querySelectorAll('.toggle-visibility').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const input = document.getElementById(btn.dataset.toggle);
+                if (!input) return;
+                const showing = input.type === 'text';
+                input.type = showing ? 'password' : 'text';
+                btn.setAttribute('aria-pressed', String(!showing));
+                btn.setAttribute('aria-label', `${showing ? 'Show' : 'Hide'} API key`);
+                btn.innerHTML = window.RTTheme.svg(showing ? 'eye' : 'eye-off', 16);
             });
         });
 
-        // Toggle password visibility
-        function toggleVisibility(inputId) {
-            const input = document.getElementById(inputId);
-            input.type = input.type === 'password' ? 'text' : 'password';
-        }
-
-        // Save API keys
-        document.getElementById('settingsForm').addEventListener('submit', async (e) => {
-            e.preventDefault();
-
-            const keys = {
-                deepgram: document.getElementById('deepgramKey').value.trim(),
-                openai: document.getElementById('openaiKey').value.trim(),
-                elevenlabs: document.getElementById('elevenlabsKey').value.trim(),
-                fishAudio: document.getElementById('fishAudioKey').value.trim()
-            };
-
-            // Save to localStorage (for backward compatibility)
-            localStorage.setItem('rt_api_keys', JSON.stringify({
-                deepgram: keys.deepgram,
-                openai: keys.openai,
-                elevenlabs: keys.elevenlabs,
-                fish_audio: keys.fishAudio
-            }));
-
-            // Save to Firestore if authenticated
-            if (window.firebaseAuth && window.isLoggedIn) {
-                console.log('Saving API keys to Firestore...');
-                const result = await window.firebaseAuth.saveApiKeys(keys);
-                console.log('Firestore save result:', result);
-            } else {
-                console.log('Not logged in, only saved to localStorage');
-            }
-
-            // Show success message
-            const msg = document.getElementById('successMessage');
-            msg.classList.add('show');
-            setTimeout(() => msg.classList.remove('show'), 3000);
+        [el.deepgramKey, el.openaiKey, el.elevenlabsKey, el.geminiKey].forEach((inp) => {
+            inp.addEventListener('input', () => { state.keysDirty = true; });
         });
 
-        // Show context examples
-        function showContextExamples() {
-            const examples = `📚 ACADEMIC LECTURE:
-This is an academic lecture on quantum physics.
-Use formal language and preserve technical terminology.
+        el.saveKeysBtn.addEventListener('click', saveKeys);
 
-🕌 RISALE-I NUR:
-This is a lecture about Islamic spirituality from the Risale-i Nur tradition.
+        el.clearLocalKeysBtn.addEventListener('click', () => {
+            askConfirm({
+                title: 'Clear local keys?',
+                message: 'This clears cached API keys and context profiles from this browser. Cloud-synced keys in your account remain safe.',
+                confirmLabel: 'Clear local data',
+                onConfirm: () => {
+                    clearLocalUserData();
+                    el.deepgramKey.value = '';
+                    el.openaiKey.value = '';
+                    el.elevenlabsKey.value = '';
+                    el.geminiKey.value = '';
+                    state.keysDirty = false;
+                    if (!state.user) {
+                        state.contextProfiles = {};
+                        populateProfileEditor('');
+                        renderProfileDropdown();
+                    }
+                    showBanner(el.keysFeedback, 'info', 'Local browser keys cleared.', 'keysTimer');
+                }
+            });
+        });
 
-ASR PHONETIC CORRECTIONS:
-- "Liman" → "Lem'a" (The Flash - book title)
-- "live cil" → "li-vechillah" (for the sake of God)
+        el.signOutBtn.addEventListener('click', async () => {
+            el.signOutBtn.disabled = true;
+            await signOut();
+            window.location.href = '/';
+        });
 
-KEY TERMINOLOGY:
-- Üstad → Ustad / Master Nursi
-- Cenab-ı Hak → Almighty God
-- Tevhid → Divine Unity
-- Esma-i Hüsna → The Divine Names
+        el.contextProfile.addEventListener('change', () => {
+            const nextName = el.contextProfile.value;
+            if (state.profileDirty) {
+                const prevName = state.activeProfileName;
+                askConfirm({
+                    title: 'Discard unsaved edits?',
+                    message: 'You have unsaved changes in the current profile. Switch anyway?',
+                    confirmLabel: 'Discard and switch',
+                    onConfirm: () => applySelectedProfile(nextName)
+                });
+                el.contextProfile.value = prevName;
+            } else {
+                applySelectedProfile(nextName);
+            }
+        });
 
-💼 BUSINESS MEETING:
-This is a corporate meeting.
-Use professional business English.
-Preserve company names and product names.`;
+        el.newProfileBtn.addEventListener('click', () => {
+            const startNew = () => {
+                state.editingOriginalName = '';
+                el.contextProfile.value = '';
+                el.profileName.value = '';
+                el.translationContext.value = '';
+                el.sttKeywords.value = '';
+                updateProfileCounters();
+                setProfileDirty(false);
+                el.profileName.focus();
+            };
+            if (state.profileDirty) {
+                askConfirm({
+                    title: 'Discard unsaved edits?',
+                    message: 'Start a new profile and discard your unsaved changes?',
+                    confirmLabel: 'Discard',
+                    onConfirm: startNew
+                });
+            } else {
+                startNew();
+            }
+        });
 
-            alert(examples);
+        el.deleteProfileBtn.addEventListener('click', requestDeleteProfile);
+        el.saveProfileBtn.addEventListener('click', saveProfile);
+
+        el.importProfileBtn.addEventListener('click', () => {
+            el.importProfileInput.value = '';
+            el.importProfileInput.click();
+        });
+        el.importProfileInput.addEventListener('change', async () => {
+            if (el.importProfileInput.files && el.importProfileInput.files.length > 0) {
+                await importProfileFiles(el.importProfileInput.files);
+                el.importProfileInput.value = '';
+            }
+        });
+
+        [el.profileName, el.translationContext, el.sttKeywords].forEach((inp) => {
+            inp.addEventListener('input', () => {
+                updateProfileCounters();
+                setProfileDirty(true);
+            });
+        });
+
+        el.confirmCloseBtn.addEventListener('click', closeConfirm);
+        el.confirmCancelBtn.addEventListener('click', closeConfirm);
+        el.confirmOkBtn.addEventListener('click', async () => {
+            const cb = state.confirmCallback;
+            closeConfirm();
+            if (cb) await cb();
+        });
+
+        el.openTemplatesBtn.addEventListener('click', openTemplatesModal);
+        el.templatesCloseBtn.addEventListener('click', closeTemplatesModal);
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                if (!el.confirmModal.classList.contains('hidden')) closeConfirm();
+                if (!el.templatesModal.classList.contains('hidden')) closeTemplatesModal();
+            }
+        });
+
+        window.addEventListener('beforeunload', (e) => {
+            if (state.keysDirty || state.profileDirty) {
+                e.preventDefault();
+                e.returnValue = '';
+            }
+        });
+
+        // ---------- Initial Hydration ----------
+        async function init() {
+            renderAppearanceControls();
+
+            const [cfg, user] = await Promise.all([
+                fetch('/api/config').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+                waitForAuthReady().catch(() => null)
+            ]);
+
+            if (cfg) {
+                const modeLabel = cfg.tier === 'budget' ? 'BYOK · Budget stack' : 'BYOK · Own API keys';
+                el.tierBadge.textContent = `${modeLabel} (${cfg.stt_provider || 'STT'} / ${cfg.tts_provider || 'TTS'})`;
+                el.tierBadge.classList.remove('hidden');
+                if (cfg.tier === 'budget') {
+                    el.dgReqBadge.textContent = 'Optional';
+                    el.dgReqBadge.className = 'badge-chip';
+                    el.tierBanner.textContent = `Server is running the Budget provider stack (${cfg.stt_provider} STT and ${cfg.tts_provider} TTS). Only your OpenAI key is strictly required.`;
+                    el.tierBanner.classList.add('show');
+                }
+            }
+
+            state.user = user;
+            if (user) {
+                el.accountEmail.textContent = user.email || user.displayName || 'Signed in';
+                el.syncStatusBadge.textContent = 'Cloud sync active';
+                el.syncStatusBadge.className = 'badge-chip ok';
+                el.signOutBtn.classList.remove('hidden');
+                el.signInLink.classList.add('hidden');
+            } else {
+                el.accountEmail.textContent = 'Not signed in';
+                el.syncStatusBadge.textContent = 'Local storage only';
+                el.syncStatusBadge.className = 'badge-chip warn';
+                el.signInLink.classList.remove('hidden');
+                el.signOutBtn.classList.add('hidden');
+            }
+
+            let keys = {};
+            try { keys = JSON.parse(localStorage.getItem('rt_api_keys') || '{}'); } catch {}
+            let profiles = {};
+            try { profiles = JSON.parse(localStorage.getItem('rt_context_profiles') || '{}'); } catch {}
+            let activeName = localStorage.getItem('rt_active_profile') || '';
+
+            if (user) {
+                const [cloudKeys, cloudCtx, cloudTheme] = await Promise.all([
+                    getApiKeys().catch(() => null),
+                    getContextProfiles().catch(() => null),
+                    getUiTheme().catch(() => null)
+                ]);
+                if (cloudKeys) {
+                    keys = { ...keys, ...cloudKeys };
+                    localStorage.setItem('rt_api_keys', JSON.stringify(keys));
+                }
+                if (cloudCtx && cloudCtx.profiles) {
+                    profiles = cloudCtx.profiles;
+                    activeName = cloudCtx.activeProfile || '';
+                }
+                if (cloudTheme) {
+                    window.RTTheme.set(cloudTheme);
+                    renderAppearanceControls();
+                }
+            }
+
+            el.deepgramKey.value = keys.deepgram || '';
+            el.openaiKey.value = keys.openai || '';
+            el.elevenlabsKey.value = keys.elevenlabs || '';
+            el.geminiKey.value = keys.gemini || '';
+
+            state.contextProfiles = profiles;
+            state.activeProfileName = activeName;
+            syncProfileToLocalStorage();
+            renderProfileDropdown();
+            populateProfileEditor(activeName);
         }
+
+        init();
     </script>
 </body>
 

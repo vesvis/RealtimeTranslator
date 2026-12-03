@@ -3,943 +3,1988 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Host Mode - Realtime Translator</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Host Broadcast — Realtime Translator</title>
+    <meta name="theme-color" content="#13161b">
+    <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
     <link rel="manifest" href="/static/manifest.json">
-    <meta name="theme-color" content="#6366f1">
-
+    <script src="/static/js/theme.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400&family=Fira+Code:wght@400;500&family=IBM+Plex+Mono:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/styles.css">
     <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        :root {
-            --bg-primary: #0a0a12;
-            --bg-secondary: #12121f;
-            --bg-card: rgba(25, 25, 45, 0.8);
-            --accent-purple: #6366f1;
-            --accent-violet: #8b5cf6;
-            --accent-green: #22c55e;
-            --accent-red: #ef4444;
-            --text-primary: #f3f4f6;
-            --text-secondary: #9ca3af;
-            --text-muted: #6b7280;
-            --border-subtle: rgba(99, 102, 241, 0.2);
-        }
-
-        body {
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-            background: linear-gradient(135deg, var(--bg-primary) 0%, var(--bg-secondary) 100%);
-            color: var(--text-primary);
-            min-height: 100vh;
-        }
-
-        /* Header */
-        .header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 16px 20px;
-            background: var(--bg-card);
-            backdrop-filter: blur(20px);
-            border-bottom: 1px solid var(--border-subtle);
-        }
-
-        .header-left {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-
-        .back-btn {
-            width: 40px;
-            height: 40px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            background: rgba(99, 102, 241, 0.1);
-            border: 1px solid var(--border-subtle);
-            border-radius: 10px;
-            color: var(--text-primary);
-            text-decoration: none;
-        }
-
-        .header-title {
-            font-size: 1.2rem;
-            font-weight: 700;
-        }
-
-        .settings-btn {
-            color: var(--text-muted);
-            text-decoration: none;
-            font-size: 1.3rem;
-        }
-
-        /* Main */
-        .main {
-            padding: 20px;
-            max-width: 800px;
+        .host-shell-body {
+            max-width: 1400px;
             margin: 0 auto;
-        }
-
-        /* Status card */
-        .status-card {
-            background: var(--bg-card);
-            backdrop-filter: blur(20px);
-            border: 1px solid var(--border-subtle);
-            border-radius: 20px;
-            padding: 24px;
-            margin-bottom: 20px;
-            text-align: center;
-        }
-
-        .status-indicator {
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            padding: 8px 16px;
-            background: rgba(239, 68, 68, 0.1);
-            border: 1px solid rgba(239, 68, 68, 0.3);
-            border-radius: 20px;
-            color: var(--accent-red);
-            font-weight: 600;
-            font-size: 0.9rem;
-            margin-bottom: 16px;
-        }
-
-        .status-indicator.live {
-            background: rgba(34, 197, 94, 0.1);
-            border-color: rgba(34, 197, 94, 0.3);
-            color: var(--accent-green);
-            animation: pulse-green 2s infinite;
-        }
-
-        @keyframes pulse-green {
-
-            0%,
-            100% {
-                box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.4);
-            }
-
-            50% {
-                box-shadow: 0 0 0 8px rgba(34, 197, 94, 0);
-            }
-        }
-
-        .listener-count {
-            font-size: 3rem;
-            font-weight: 800;
-            color: var(--accent-purple);
-        }
-
-        .listener-label {
-            color: var(--text-muted);
-            font-size: 0.9rem;
-        }
-
-        /* Share URL */
-        .share-section {
-            margin-top: 20px;
-            padding-top: 20px;
-            border-top: 1px solid var(--border-subtle);
-        }
-
-        .share-label {
-            font-size: 0.85rem;
-            color: var(--text-muted);
-            margin-bottom: 8px;
-        }
-
-        .share-url-box {
+            padding: 16px calc(20px + var(--safe-right)) calc(36px + var(--safe-bottom)) calc(20px + var(--safe-left));
             display: flex;
-            gap: 8px;
-        }
-
-        .share-url {
-            flex: 1;
-            padding: 12px;
-            background: rgba(35, 35, 55, 0.9);
-            border: 1px solid var(--border-subtle);
-            border-radius: 10px;
-            color: var(--accent-purple);
-            font-size: 0.9rem;
-            font-family: 'Consolas', monospace;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-
-        .copy-btn {
-            padding: 12px 16px;
-            background: rgba(99, 102, 241, 0.2);
-            border: 1px solid var(--border-subtle);
-            border-radius: 10px;
-            color: var(--text-primary);
-            cursor: pointer;
-            font-size: 1rem;
-        }
-
-        .copy-btn:hover {
-            background: rgba(99, 102, 241, 0.3);
-        }
-
-        /* Config card */
-        .config-card {
-            background: var(--bg-card);
-            backdrop-filter: blur(20px);
-            border: 1px solid var(--border-subtle);
-            border-radius: 20px;
-            padding: 24px;
-            margin-bottom: 20px;
-        }
-
-        .config-title {
-            font-size: 1rem;
-            font-weight: 600;
-            margin-bottom: 20px;
-        }
-
-        .config-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            flex-direction: column;
             gap: 16px;
         }
 
-        .config-group {
+        /* Podium Tally Bar (Dominant top operational strip) */
+        .tally-bar {
             display: flex;
-            flex-direction: column;
-            gap: 6px;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 14px 18px;
         }
 
-        .config-label {
-            font-size: 0.8rem;
-            color: var(--text-muted);
+        .tally-left {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
         }
 
-        .config-select {
-            padding: 12px;
-            background: rgba(35, 35, 55, 0.9);
-            border: 1px solid var(--border-subtle);
-            border-radius: 10px;
-            color: var(--text-primary);
-            font-size: 0.95rem;
-            font-family: inherit;
-        }
-
-        .config-input {
-            padding: 12px;
-            background: rgba(35, 35, 55, 0.9);
-            border: 1px solid var(--border-subtle);
-            border-radius: 10px;
-            color: var(--text-primary);
-            font-size: 0.95rem;
-        }
-
-        /* Audio level */
-        .audio-section {
-            margin-top: 20px;
-            padding-top: 20px;
-            border-top: 1px solid var(--border-subtle);
-        }
-
-        .audio-label {
-            font-size: 0.85rem;
-            color: var(--text-muted);
-            margin-bottom: 8px;
-        }
-
-        .audio-level {
-            height: 8px;
-            background: rgba(99, 102, 241, 0.2);
-            border-radius: 4px;
-            overflow: hidden;
-        }
-
-        .audio-level-bar {
-            height: 100%;
-            width: 0%;
-            background: linear-gradient(90deg, var(--accent-purple), var(--accent-green));
-            transition: width 0.1s ease;
-        }
-
-        /* Start button */
-        .start-btn {
-            width: 100%;
-            padding: 18px;
-            background: linear-gradient(135deg, var(--accent-purple), var(--accent-violet));
-            border: none;
-            border-radius: 14px;
-            color: white;
-            font-size: 1.1rem;
-            font-weight: 700;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            margin-bottom: 20px;
-        }
-
-        .start-btn:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 8px 20px rgba(99, 102, 241, 0.4);
-        }
-
-        .start-btn.active {
-            background: linear-gradient(135deg, var(--accent-red), #dc2626);
-        }
-
-        /* Transcript */
-        .transcript-card {
-            background: var(--bg-card);
-            backdrop-filter: blur(20px);
-            border: 1px solid var(--border-subtle);
-            border-radius: 20px;
-            padding: 24px;
-        }
-
-        .transcript-title {
-            font-size: 1rem;
+        .tally-timer {
+            font-family: var(--font-mono);
+            font-size: 1.05rem;
             font-weight: 600;
-            margin-bottom: 16px;
+            font-variant-numeric: tabular-nums;
+            color: var(--ink-primary);
+            padding: 4px 10px;
+            border-radius: var(--radius-sm);
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+        }
+
+        .listener-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            padding: 5px 12px;
+            border-radius: var(--radius-md);
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+            font-size: 0.9rem;
+            color: var(--ink-secondary);
+        }
+
+        .listener-chip strong {
+            font-family: var(--font-mono);
+            font-variant-numeric: tabular-nums;
+            color: var(--ink-primary);
+        }
+
+        .tally-share {
             display: flex;
             align-items: center;
             gap: 8px;
+            flex: 1;
+            min-width: min(260px, 100%);
+            max-width: 480px;
         }
 
-        .transcript-content {
-            max-height: 300px;
-            overflow-y: auto;
-            font-size: 0.95rem;
-            line-height: 1.6;
-            color: var(--text-secondary);
+        .tally-code-chip {
+            display: inline-flex;
+            align-items: center;
+            padding: 6px 12px;
+            border-radius: var(--radius-md);
+            background: var(--surface-active);
+            border: 1px solid var(--line-focus);
+            font-family: var(--font-mono);
+            font-size: 0.96rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            font-variant-numeric: tabular-nums;
+            color: var(--brand-text);
+            white-space: nowrap;
+            flex-shrink: 0;
         }
 
-        .transcript-line {
-            padding: 8px 0;
-            border-bottom: 1px solid var(--border-subtle);
+        .tally-share .form-input {
+            font-family: var(--font-mono);
+            font-size: 0.85rem;
+            color: var(--ink-secondary);
+            min-width: 0;
         }
 
-        .transcript-line:last-child {
-            border-bottom: none;
+        .tally-actions {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
         }
 
-        .transcript-speaker {
-            font-weight: 600;
-            color: var(--accent-purple);
+        /* Direction-Aware Workspace Grid */
+        .host-workspace {
+            position: relative;
+            display: grid;
+            grid-template-columns: 360px minmax(0, 1fr);
+            gap: 16px;
+            align-items: start;
         }
 
-        /* Error */
-        .error-message {
+        /* Editorial & Studio stack Config bar cleanly over full-width stream */
+        :root[data-direction="editorial"] .host-workspace,
+        :root[data-direction="studio"] .host-workspace {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        .config-panel {
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+
+        .config-summary-strip {
             display: none;
-            padding: 16px;
-            background: rgba(239, 68, 68, 0.1);
-            border: 1px solid rgba(239, 68, 68, 0.3);
-            border-radius: 12px;
-            color: #fca5a5;
-            margin-bottom: 20px;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
+            padding: 10px 14px;
+            background: var(--surface-raised);
+            border: 1px solid var(--line-subtle);
+            border-radius: var(--radius-md);
+            font-size: 0.9rem;
         }
 
-        .error-message.show {
-            display: block;
+        /* Condense Patchbay when live in Precision, or toggleable in Editorial/Studio */
+        .config-panel.is-condensed .config-body {
+            display: none;
+        }
+
+        .config-panel.is-condensed .config-summary-strip {
+            display: flex;
+        }
+
+        /* Editorial zero-shift anchored setup drawer on Desktop */
+        @media (min-width: 960px) {
+            :root[data-direction="editorial"] .config-panel {
+                position: relative;
+            }
+
+            :root[data-direction="editorial"] .config-panel:not(.is-condensed) .config-body {
+                display: grid;
+                grid-template-columns: repeat(4, minmax(0, 1fr));
+                gap: 14px;
+                align-items: end;
+            }
+
+            :root[data-direction="editorial"] .config-panel:not(.is-condensed) .speakers-block,
+            :root[data-direction="editorial"] .config-panel:not(.is-condensed) .audio-block {
+                grid-column: 1 / -1;
+            }
+
+            :root[data-direction="studio"] .config-panel:not(.is-condensed) .config-body {
+                display: grid;
+                grid-template-columns: repeat(4, minmax(0, 1fr));
+                gap: 14px;
+                align-items: end;
+            }
+
+            :root[data-direction="studio"] .config-panel:not(.is-condensed) .speakers-block,
+            :root[data-direction="studio"] .config-panel:not(.is-condensed) .audio-block {
+                grid-column: 1 / -1;
+            }
+        }
+
+        .config-fields {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 14px;
+        }
+
+        .session-id-row {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+        }
+
+        .session-id-row .form-input {
+            font-family: var(--font-mono);
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            letter-spacing: 0.1em;
+            color: var(--brand-text);
+            cursor: default;
+        }
+
+        .qr-session-name {
+            font-family: var(--font-display);
+            font-size: 1.05rem;
+            font-weight: 600;
+            color: var(--ink-primary);
+        }
+
+        .speakers-block {
+            padding-top: 14px;
+            border-top: 1px solid var(--line-subtle);
+        }
+
+        .speakers-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+
+        .speakers-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .speaker-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+            padding: 8px 10px;
+            border-radius: var(--radius-md);
+        }
+
+        .speaker-badge {
+            min-width: 28px;
+            height: 28px;
+            border-radius: var(--radius-sm);
+            background: var(--surface-active);
+            border: 1px solid var(--line-focus);
+            color: var(--brand-text);
+            font-family: var(--font-mono);
+            font-size: 0.82rem;
+            font-weight: 700;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+
+        .speaker-select-wrap {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .speaker-select-wrap .form-label {
+            margin-bottom: 4px;
+            font-size: 0.78rem;
+        }
+
+        .audio-block {
+            padding-top: 14px;
+            border-top: 1px solid var(--line-subtle);
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .mic-row {
+            display: flex;
+            align-items: flex-end;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .mic-picker-wrap {
+            flex: 1;
+            min-width: 180px;
+        }
+
+        .audio-source-hint {
+            font-size: 0.82rem;
+            line-height: 1.45;
+            color: var(--ink-secondary);
+            padding: 8px 10px;
+            border-radius: var(--radius-sm);
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+        }
+
+        .meter-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            font-size: 0.85rem;
+            color: var(--ink-secondary);
+        }
+
+        .meter-status {
+            font-family: var(--font-mono);
+            font-size: 0.8rem;
+            font-variant-numeric: tabular-nums;
+            color: var(--ink-muted);
+        }
+
+        .meter-status.clipping {
+            color: var(--status-live-fg);
+            font-weight: 600;
+        }
+
+        /* Live Transcript Monitor */
+        .host-transcript-feed {
+            height: clamp(320px, 54dvh, 620px);
+        }
+
+        /* Editorial Side-by-Side Bilingual Folio Columns */
+        :root[data-direction="editorial"] .host-entry-grid {
+            display: grid;
+            grid-template-columns: 118px minmax(0, 1fr) minmax(0, 1fr);
+            gap: 0;
+            align-items: start;
+        }
+
+        :root[data-direction="editorial"] .host-entry-margin {
+            padding-right: 14px;
+            font-size: 0.8rem;
+            color: var(--ink-muted);
+        }
+
+        :root[data-direction="editorial"] .host-entry-source {
+            padding: 0 16px;
+            border-left: 1px solid var(--line-subtle);
+            border-right: 1px solid var(--line-subtle);
+            color: var(--ink-secondary);
+            font-size: 0.94rem;
+            line-height: 1.55;
+        }
+
+        :root[data-direction="editorial"] .host-entry-target {
+            padding-left: 16px;
+            font-family: var(--font-speech);
+            color: var(--ink-primary);
+            font-size: 1.08rem;
+            line-height: 1.6;
+        }
+
+        .qr-box {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 14px;
+            text-align: center;
+        }
+
+        .qr-frame {
+            background: #ffffff;
+            padding: 12px;
+            border-radius: var(--radius-md);
+            border: 1px solid var(--line-control);
+            display: inline-flex;
+        }
+
+        .qr-code-big {
+            font-family: var(--font-mono);
+            font-size: 1.65rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            color: var(--ink-primary);
+        }
+
+        .qr-url {
+            font-family: var(--font-mono);
+            font-size: 0.85rem;
+            color: var(--brand-text);
+            word-break: break-all;
+        }
+
+        @media (max-width: 1024px) {
+            .host-workspace {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 768px) {
+            .host-shell-body {
+                padding: 12px calc(12px + var(--safe-right)) calc(28px + var(--safe-bottom)) calc(12px + var(--safe-left));
+            }
+
+            .tally-share {
+                max-width: 100%;
+                width: 100%;
+            }
+
+            .tally-actions {
+                width: 100%;
+            }
+
+            .tally-actions .btn {
+                flex: 1;
+            }
+
+            :root[data-direction="editorial"] .host-entry-grid {
+                grid-template-columns: 1fr;
+                gap: 6px;
+            }
+
+            :root[data-direction="editorial"] .host-entry-margin,
+            :root[data-direction="editorial"] .host-entry-source,
+            :root[data-direction="editorial"] .host-entry-target {
+                padding: 0;
+                border: none;
+            }
+        }
+
+        body.auth-checking .host-shell-body {
+            visibility: hidden;
         }
     </style>
 </head>
 
-<body>
-    <!-- Header -->
-    <header class="header">
-        <div class="header-left">
-            <a href="/" class="back-btn">←</a>
-            <h1 class="header-title">🎙️ Host Mode</h1>
+<body class="auth-checking">
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <div class="app-shell">
+        <nav class="app-nav" aria-label="Primary">
+            <a href="/" class="nav-brand">
+                <span class="nav-brand-mark" data-rt-icon="wave" data-rt-size="16"></span>
+                <span>Realtime Translator</span>
+            </a>
+            <div class="nav-links">
+                <a href="/" class="nav-link"><span data-rt-icon="home" data-rt-size="15"></span><span>Home</span></a>
+                <a href="/host" class="nav-link" aria-current="page"><span data-rt-icon="mic" data-rt-size="15"></span><span>Host</span></a>
+                <a href="/listen" class="nav-link"><span data-rt-icon="radio" data-rt-size="15"></span><span>Listener</span></a>
+                <a href="/personal" class="nav-link"><span data-rt-icon="headphones" data-rt-size="15"></span><span>Personal</span></a>
+                <a href="/settings" class="nav-link"><span data-rt-icon="settings" data-rt-size="15"></span><span>Settings</span></a>
+            </div>
+            <div class="nav-utils">
+                <button type="button" id="surfaceToggleBtn" class="nav-surface-btn"></button>
+            </div>
+        </nav>
+
+        <main class="app-main">
+            <div class="host-shell-body">
+                <!-- Error / Disconnect Banner -->
+                <div id="errorBanner" class="banner banner-error" role="alert">
+                    <span id="errorText"></span>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" id="reconnectBtn" class="btn btn-primary btn-sm hidden">Reconnect</button>
+                        <a href="/setup" id="errorSetupLink" class="btn btn-secondary btn-sm hidden">Guided setup</a>
+                        <a href="/settings" id="errorSettingsLink" class="btn btn-secondary btn-sm hidden">Settings</a>
+                    </div>
+                </div>
+
+                <!-- Podium Tally & Broadcast Bar -->
+                <section class="panel tally-bar" aria-label="Broadcast status and share link">
+                    <div class="tally-left">
+                        <div id="statusIndicator" class="status-pill" role="status" aria-live="polite">
+                            <span class="status-dot" aria-hidden="true"></span>
+                            <span id="statusText">Standby</span>
+                        </div>
+                        <span id="elapsedTimer" class="tally-timer" aria-label="Broadcast duration">00:00</span>
+                        <div class="listener-chip" role="status" aria-live="polite">
+                            <span data-rt-icon="user" data-rt-size="14"></span>
+                            <span><strong id="listenerCount">0</strong> listeners</span>
+                        </div>
+                        <span id="contextBadge" class="badge-chip ok hidden" title="Active translation context profile"></span>
+                    </div>
+
+                    <div class="tally-share">
+                        <span id="tallyCodeBadge" class="tally-code-chip" aria-label="Room join code" title="6-digit room join code">--- ---</span>
+                        <label for="shareUrl" class="sr-only">Listener share link</label>
+                        <input type="text" id="shareUrl" class="form-input" readonly placeholder="Generating room link...">
+                        <button type="button" id="copyBtn" class="icon-btn" aria-label="Copy listener link" title="Copy link" disabled>
+                            <span id="copyIcon" data-rt-icon="copy" data-rt-size="16"></span>
+                        </button>
+                        <button type="button" id="qrBtn" class="icon-btn" aria-label="Show audience QR code" title="Show QR code" disabled>
+                            <span data-rt-icon="qr" data-rt-size="16"></span>
+                        </button>
+                    </div>
+
+                    <div class="tally-actions">
+                        <button type="button" id="muteMicBtn" class="btn btn-secondary hidden" aria-pressed="false">
+                            <span id="muteMicIcon" data-rt-icon="mic-off" data-rt-size="16"></span>
+                            <span id="muteMicLabel">Mute mic</span>
+                        </button>
+                        <button type="button" id="startBtn" class="btn btn-primary">
+                            <span id="startIcon" data-rt-icon="mic" data-rt-size="16"></span>
+                            <span id="startLabel">Start broadcast</span>
+                        </button>
+                    </div>
+                </section>
+
+                <div class="host-workspace">
+                    <!-- Session Patchbay & Audio Console -->
+                    <section class="panel config-panel" id="configPanel" aria-labelledby="configHeading">
+                        <div class="panel-head" style="margin-bottom: 0; padding-bottom: 10px;">
+                            <h2 class="panel-title" id="configHeading">
+                                <span data-rt-icon="sliders" data-rt-size="16"></span>
+                                <span>Session setup</span>
+                            </h2>
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <span id="configLockHint" class="badge-chip warn hidden">Locked (Live)</span>
+                                <button type="button" id="toggleSetupBtn" class="btn btn-secondary btn-sm">Hide</button>
+                            </div>
+                        </div>
+
+                        <div class="config-summary-strip" id="configSummaryStrip">
+                            <span id="configSummaryText">Turkish to English</span>
+                            <span class="badge-chip" id="configServiceSummary">ElevenLabs</span>
+                        </div>
+
+                        <div class="config-body">
+                            <div class="config-fields">
+                                <div>
+                                    <label class="form-label" for="sessionId">Room code (auto-generated)</label>
+                                    <div class="session-id-row">
+                                        <input type="text" id="sessionId" class="form-input" value="" placeholder="Generating..."
+                                            readonly aria-readonly="true" autocomplete="off" spellcheck="false">
+                                        <button type="button" id="randomSessionBtn" class="icon-btn" aria-label="Generate new room code"
+                                            title="Generate new 6-digit room code">
+                                            <span data-rt-icon="shuffle" data-rt-size="16"></span>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label class="form-label" for="sessionName">Session name (optional)</label>
+                                    <input type="text" id="sessionName" class="form-input" value="" placeholder="e.g. Friday Lecture"
+                                        maxlength="80" autocomplete="off">
+                                </div>
+
+                                <div>
+                                    <label class="form-label" for="sourceLang">Source language</label>
+                                    <select id="sourceLang" class="form-select"></select>
+                                </div>
+
+                                <div>
+                                    <label class="form-label" for="targetLang">Target language</label>
+                                    <select id="targetLang" class="form-select"></select>
+                                </div>
+
+                                <div>
+                                    <label class="form-label" for="ttsService">Voice engine</label>
+                                    <select id="ttsService" class="form-select">
+                                        <option value="elevenlabs">ElevenLabs (Best)</option>
+                                        <option value="openai">OpenAI (Standard)</option>
+                                        <option value="deepgram">Deepgram</option>
+                                        <option value="inworld">Inworld (Budget)</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <!-- Speaker Management -->
+                            <div class="speakers-block">
+                                <div class="speakers-header">
+                                    <span class="form-label" style="margin-bottom: 0;">Speakers and voices</span>
+                                    <button type="button" id="addSpeakerBtn" class="btn btn-secondary btn-sm">
+                                        <span data-rt-icon="plus" data-rt-size="14"></span>
+                                        <span>Add speaker</span>
+                                    </button>
+                                </div>
+                                <div id="speakersList" class="speakers-list"></div>
+                            </div>
+
+                            <!-- Audio Source, Microphone Picker & Calibrated 20-Cell VU Meter -->
+                            <div class="audio-block">
+                                <div>
+                                    <label class="form-label" for="audioSource">Audio source</label>
+                                    <select id="audioSource" class="form-select">
+                                        <option value="mic">Microphone</option>
+                                        <option value="system">Tab / System audio (YouTube, Zoom, etc.)</option>
+                                    </select>
+                                </div>
+
+                                <div class="mic-row">
+                                    <div class="mic-picker-wrap" id="micPickerWrap">
+                                        <label class="form-label" for="micSelect">Microphone input</label>
+                                        <select id="micSelect" class="form-select">
+                                            <option value="">Default microphone</option>
+                                        </select>
+                                    </div>
+                                    <button type="button" id="testMicBtn" class="btn btn-secondary btn-sm" aria-pressed="false">
+                                        <span data-rt-icon="mic" data-rt-size="14"></span>
+                                        <span id="testMicLabel">Test mic</span>
+                                    </button>
+                                </div>
+
+                                <p id="systemAudioHint" class="audio-source-hint hidden">
+                                    Pick a browser tab (e.g. YouTube) or Entire Screen when prompted and check <strong>Share audio</strong>. Works best in Chrome or Edge on desktop.
+                                </p>
+
+                                <div class="meter-header">
+                                    <span>Input level</span>
+                                    <span id="meterStatus" class="meter-status">Idle</span>
+                                </div>
+                                <div id="vuMeter" class="vu-meter" role="meter" aria-label="Microphone input level"
+                                    aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
+                                <div class="vu-scale" aria-hidden="true">
+                                    <span>-36</span><span>-24</span><span>-12</span><span>-6</span><span>0 dB</span>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Live Transcript Monitor -->
+                    <section class="panel" aria-labelledby="transcriptHeading">
+                        <div class="panel-head">
+                            <h2 class="panel-title" id="transcriptHeading">
+                                <span data-rt-icon="captions" data-rt-size="16"></span>
+                                <span>Live transcript</span>
+                            </h2>
+                            <button type="button" id="clearTranscriptBtn" class="btn btn-secondary btn-sm">Clear</button>
+                        </div>
+                        <div class="transcript-wrap">
+                            <div id="transcriptFeed" class="transcript-feed host-transcript-feed" role="log" aria-live="polite"
+                                aria-relevant="additions">
+                                <p class="transcript-empty" id="transcriptEmpty">Transcript will appear here when broadcasting starts.</p>
+                            </div>
+                            <button type="button" id="scrollLatestBtn" class="jump-latest-btn hidden">
+                                <span data-rt-icon="arrow-down" data-rt-size="14"></span>
+                                <span>Latest</span>
+                            </button>
+                        </div>
+                    </section>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <!-- QR Code Modal -->
+    <div id="qrModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qrModalTitle">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h2 class="modal-title" id="qrModalTitle">Audience room code</h2>
+                <button type="button" id="closeQrBtn" class="icon-btn" aria-label="Close QR code modal">
+                    <span data-rt-icon="x" data-rt-size="16"></span>
+                </button>
+            </div>
+            <div class="modal-body qr-box">
+                <p>Listeners scan this QR code or enter the 6-digit code below to hear live translation.</p>
+                <div id="qrSessionName" class="qr-session-name hidden"></div>
+                <div id="qrSvgMount" class="qr-frame"></div>
+                <div id="qrCodeText" class="qr-code-big"></div>
+                <div id="qrUrlText" class="qr-url"></div>
+            </div>
+            <div class="modal-actions">
+                <button type="button" id="qrCopyBtn" class="btn btn-secondary">Copy link</button>
+                <button type="button" id="qrDoneBtn" class="btn btn-primary">Done</button>
+            </div>
         </div>
-        <a href="/settings" class="settings-btn">⚙️</a>
-    </header>
+    </div>
 
-    <main class="main">
-        <!-- Error message -->
-        <div class="error-message" id="errorMessage"></div>
-
-        <!-- Status card -->
-        <div class="status-card">
-            <div class="status-indicator" id="statusIndicator">
-                <span>●</span> Offline
+    <!-- Stop Broadcast Confirmation Modal -->
+    <div id="stopModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="stopModalTitle">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h2 class="modal-title" id="stopModalTitle">End live broadcast?</h2>
+                <button type="button" id="closeStopModalBtn" class="icon-btn" aria-label="Cancel">
+                    <span data-rt-icon="x" data-rt-size="16"></span>
+                </button>
             </div>
-            <div class="listener-count" id="listenerCount">0</div>
-            <div class="listener-label">Listeners Connected</div>
-
-            <div class="share-section">
-                <div class="share-label">Share this link with your audience:</div>
-                <div class="share-url-box">
-                    <input type="text" class="share-url" id="shareUrl" readonly>
-                    <button class="copy-btn" onclick="copyUrl()">📋</button>
-                </div>
+            <div class="modal-body">
+                <p id="stopModalBody">Listeners are currently connected. Ending the broadcast will stop live audio for everyone in this room.</p>
+            </div>
+            <div class="modal-actions">
+                <button type="button" id="cancelStopBtn" class="btn btn-secondary">Keep broadcasting</button>
+                <button type="button" id="confirmStopBtn" class="btn btn-danger-solid">Stop broadcast</button>
             </div>
         </div>
+    </div>
 
-        <!-- Start button -->
-        <button id="startBtn" class="start-btn">▶️ Start Broadcasting</button>
-
-        <!-- Config -->
-        <div class="config-card">
-            <h2 class="config-title">⚙️ Configuration</h2>
-            <div class="config-grid">
-                <div class="config-group">
-                    <label class="config-label">Session ID</label>
-                    <input type="text" id="sessionId" class="config-input" value="" placeholder="At least 6 letters or numbers" maxlength="32" autocomplete="off" spellcheck="false">
-                </div>
-                <div class="config-group">
-                    <label class="config-label">Source Language</label>
-                    <select id="sourceLang" class="config-select">
-                        <option value="tr" selected>Turkish</option>
-                        <option value="en">English</option>
-                        <option value="es">Spanish</option>
-                        <option value="fr">French</option>
-                        <option value="de">German</option>
-                        <option value="ar">Arabic</option>
-                    </select>
-                </div>
-                <div class="config-group">
-                    <label class="config-label">Target Language</label>
-                    <select id="targetLang" class="config-select">
-                        <option value="en" selected>English</option>
-                        <option value="tr">Turkish</option>
-                        <option value="es">Spanish</option>
-                        <option value="fr">French</option>
-                        <option value="de">German</option>
-                    </select>
-                </div>
-                <div class="config-group">
-                    <label class="config-label">TTS Service</label>
-                    <select id="ttsService" class="config-select">
-                        <option value="elevenlabs">ElevenLabs (Best)</option>
-                        <option value="openai">OpenAI (Cheaper)</option>
-                        <option value="deepgram">Deepgram</option>
-                        <option value="inworld">Inworld (Budget)</option>
-                    </select>
-                </div>
-
-                <!-- Speaker Management -->
-                <div
-                    style="grid-column: 1 / -1; margin-top: 10px; border-top: 1px solid var(--border-subtle); padding-top: 15px;">
-                    <div
-                        style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-                        <label class="config-label" style="font-size: 0.9rem;">Speakers</label>
-                        <button id="addSpeakerBtn" type="button"
-                            style="background: rgba(34, 197, 94, 0.2); border: 1px solid rgba(34, 197, 94, 0.4); color: var(--accent-green); padding: 4px 10px; border-radius: 6px; cursor: pointer; font-size: 0.8rem;">+
-                            Add Speaker</button>
-                    </div>
-                    <div id="speakersList" style="display: flex; flex-direction: column; gap: 10px;">
-                        <!-- Speakers will be added here -->
-                    </div>
-                </div>
-
-                <div class="audio-section">
-                    <div class="audio-label">🎤 Microphone Level</div>
-                    <div class="audio-level">
-                        <div id="audioLevel" class="audio-level-bar"></div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Transcript -->
-            <div class="transcript-card">
-                <h2 class="transcript-title">📜 Live Transcript</h2>
-                <div id="transcript" class="transcript-content">
-                    <p style="color: var(--text-muted);">Transcript will appear here when broadcasting...</p>
-                </div>
-            </div>
-    </main>
-
-    <!-- Optional auth - sync from cloud if logged in -->
-    <script type="module">
-        import { onAuthStateChanged, getApiKeys, requireAuth, auth } from '/static/js/auth.js';
-
-        // Hosting requires sign-in. The server verifies this token; the page check is only for convenience.
-        window.rtGetIdToken = async () => {
-            await auth.authStateReady();
-            return auth.currentUser ? auth.currentUser.getIdToken() : null;
-        };
-
-        // Send visitors who are not signed in to the login page (they return here afterwards)
-        fetch('/api/config')
-            .then(r => r.json())
-            .catch(() => ({ host_login_required: true }))
-            .then(cfg => { if (cfg.host_login_required !== false) requireAuth(); });
-
-        // Load API keys from the cloud when logged in
-        onAuthStateChanged(async (user) => {
-            if (user) {
-                // User is logged in - load API keys from Firestore
-                const cloudKeys = await getApiKeys();
-                if (cloudKeys) {
-                    // Sync to localStorage for compatibility with existing code
-                    localStorage.setItem('rt_api_keys', JSON.stringify({
-                        deepgram: cloudKeys.deepgram || '',
-                        openai: cloudKeys.openai || '',
-                        elevenlabs: cloudKeys.elevenlabs || '',
-                        fish_audio: cloudKeys.fishAudio || ''
-                    }));
+    <script src="/static/js/audio-utils.js"></script>
+    <script src="/static/js/qr-lite.js"></script>
+    <script>
+        window.__rtHostLoaded = false;
+        window.addEventListener('load', () => {
+            setTimeout(() => {
+                if (!window.__rtHostLoaded) {
+                    document.body.classList.remove('auth-checking');
+                    const textEl = document.getElementById('errorText');
+                    const bannerEl = document.getElementById('errorBanner');
+                    if (textEl && bannerEl) {
+                        textEl.textContent = 'Sign-in service could not load. Check your internet connection or try Personal mode.';
+                        bannerEl.classList.add('show');
+                    }
                 }
-            }
-            // If not logged in, just use localStorage (existing behavior)
+            }, 3500);
         });
     </script>
+    <script type="module">
+        window.__rtHostLoaded = true;
+        import {
+            getApiKeys,
+            getContextProfiles,
+            getUiTheme,
+            requireAuth,
+            waitForAuthReady,
+            auth,
+            syncActiveContextToLocalStorage,
+            getActiveContextConfig
+        } from '/static/js/auth.js';
 
-    <script>
-        // State
-        let isBroadcasting = false;
+        const VU_SEGMENTS = 20;
+
+        const el = {
+            errorBanner: document.getElementById('errorBanner'),
+            errorText: document.getElementById('errorText'),
+            reconnectBtn: document.getElementById('reconnectBtn'),
+            errorSetupLink: document.getElementById('errorSetupLink'),
+            errorSettingsLink: document.getElementById('errorSettingsLink'),
+            toast: document.getElementById('toast'),
+            contextBadge: document.getElementById('contextBadge'),
+            statusIndicator: document.getElementById('statusIndicator'),
+            statusText: document.getElementById('statusText'),
+            elapsedTimer: document.getElementById('elapsedTimer'),
+            listenerCount: document.getElementById('listenerCount'),
+            tallyCodeBadge: document.getElementById('tallyCodeBadge'),
+            shareUrl: document.getElementById('shareUrl'),
+            copyBtn: document.getElementById('copyBtn'),
+            copyIcon: document.getElementById('copyIcon'),
+            qrBtn: document.getElementById('qrBtn'),
+            startBtn: document.getElementById('startBtn'),
+            startIcon: document.getElementById('startIcon'),
+            startLabel: document.getElementById('startLabel'),
+            muteMicBtn: document.getElementById('muteMicBtn'),
+            muteMicIcon: document.getElementById('muteMicIcon'),
+            muteMicLabel: document.getElementById('muteMicLabel'),
+            configPanel: document.getElementById('configPanel'),
+            toggleSetupBtn: document.getElementById('toggleSetupBtn'),
+            configSummaryText: document.getElementById('configSummaryText'),
+            configServiceSummary: document.getElementById('configServiceSummary'),
+            configLockHint: document.getElementById('configLockHint'),
+            sessionId: document.getElementById('sessionId'),
+            sessionName: document.getElementById('sessionName'),
+            randomSessionBtn: document.getElementById('randomSessionBtn'),
+            sourceLang: document.getElementById('sourceLang'),
+            targetLang: document.getElementById('targetLang'),
+            ttsService: document.getElementById('ttsService'),
+            addSpeakerBtn: document.getElementById('addSpeakerBtn'),
+            speakersList: document.getElementById('speakersList'),
+            audioSource: document.getElementById('audioSource'),
+            micPickerWrap: document.getElementById('micPickerWrap'),
+            micSelect: document.getElementById('micSelect'),
+            systemAudioHint: document.getElementById('systemAudioHint'),
+            testMicBtn: document.getElementById('testMicBtn'),
+            testMicLabel: document.getElementById('testMicLabel'),
+            vuMeter: document.getElementById('vuMeter'),
+            meterStatus: document.getElementById('meterStatus'),
+            transcriptFeed: document.getElementById('transcriptFeed'),
+            transcriptEmpty: document.getElementById('transcriptEmpty'),
+            scrollLatestBtn: document.getElementById('scrollLatestBtn'),
+            clearTranscriptBtn: document.getElementById('clearTranscriptBtn'),
+            qrModal: document.getElementById('qrModal'),
+            qrSessionName: document.getElementById('qrSessionName'),
+            qrSvgMount: document.getElementById('qrSvgMount'),
+            qrCodeText: document.getElementById('qrCodeText'),
+            qrUrlText: document.getElementById('qrUrlText'),
+            closeQrBtn: document.getElementById('closeQrBtn'),
+            qrCopyBtn: document.getElementById('qrCopyBtn'),
+            qrDoneBtn: document.getElementById('qrDoneBtn'),
+            stopModal: document.getElementById('stopModal'),
+            stopModalBody: document.getElementById('stopModalBody'),
+            closeStopModalBtn: document.getElementById('closeStopModalBtn'),
+            cancelStopBtn: document.getElementById('cancelStopBtn'),
+            confirmStopBtn: document.getElementById('confirmStopBtn')
+        };
+
+        // Build 20-cell VU meter
+        const vuCells = [];
+        for (let i = 0; i < VU_SEGMENTS; i++) {
+            const cell = document.createElement('div');
+            cell.className = `vu-cell ${i >= 17 ? 'zone-clip' : (i >= 13 ? 'zone-warn' : 'zone-ok')}`;
+            el.vuMeter.appendChild(cell);
+            vuCells.push(cell);
+        }
+
+        function setVuLevel(levelPct) {
+            const activeCount = Math.round((Math.max(0, Math.min(100, levelPct)) / 100) * VU_SEGMENTS);
+            vuCells.forEach((cell, idx) => cell.classList.toggle('is-on', idx < activeCount));
+            el.vuMeter.setAttribute('aria-valuenow', String(levelPct));
+        }
+
+        // Application State
+        const HOST_ROOM_STORAGE_KEY = 'rt_host_room';
+        let serverConfig = { host_login_required: true, tier: 'premium', tts_provider: 'elevenlabs' };
+        let broadcastState = 'idle'; // idle | connecting | live
+        let userRequestedStop = false;
+        let isMicMuted = false;
+        let isTestingMic = false;
+        let setupCollapsedManually = false;
+        let currentListeners = 0;
+        let liveStartedAt = 0;
+        let elapsedInterval = null;
+        let currentRoomCode = '';
+        let currentHostSecret = '';
+        let roomAllocating = false;
+        let standbyPollTimer = null;
+        let metadataSyncTimer = null;
+
         let ws = null;
         let mediaRecorder = null;
         let audioContext = null;
         let analyser = null;
-        let statusInterval = null;
+        let audioCapture = null;
         let micStream = null;
+        let heartbeatTimer = null;
+        let meterRaf = null;
+        let silenceFrames = 0;
+        let toastTimer = null;
+        let lastFocusedBeforeModal = null;
 
-        // DOM
-        const startBtn = document.getElementById('startBtn');
-        const statusIndicator = document.getElementById('statusIndicator');
-        const listenerCount = document.getElementById('listenerCount');
-        const shareUrl = document.getElementById('shareUrl');
-        const sessionId = document.getElementById('sessionId');
-        const audioLevel = document.getElementById('audioLevel');
-        const transcript = document.getElementById('transcript');
-        const errorMessage = document.getElementById('errorMessage');
-        const ttsService = document.getElementById('ttsService');
-        const speakersList = document.getElementById('speakersList');
-        const addSpeakerBtn = document.getElementById('addSpeakerBtn');
-
-        // State for voices
         let availableVoices = [];
+        let speakerCount = 0;
+        let draftEntryEl = null;
+        let autoScroll = true;
 
-        // Load voices on startup, starting from the voice service of the server's tier
-        // (TRANSLATOR_TIER=premium|budget). You can still pick another service here.
-        fetch('/api/config')
-            .then(r => r.json())
-            .then(cfg => {
-                if (cfg.tts_provider && ttsService.querySelector(`option[value="${cfg.tts_provider}"]`)) {
-                    ttsService.value = cfg.tts_provider;
-                }
-                console.log('Server tier:', cfg.tier, '| STT:', cfg.stt_provider, '| translation:', cfg.translation_model, '| voice:', cfg.tts_provider);
-            })
-            .catch(() => { })
-            .finally(() => loadVoices(ttsService.value));
-
-        // Update voices when service changes
-        ttsService.addEventListener('change', () => {
-            loadVoices(ttsService.value);
-        });
-
-        // Add Speaker Button
-        addSpeakerBtn.addEventListener('click', () => {
-            addSpeakerRow();
-        });
-
-        async function loadVoices(service) {
-            try {
-                const url = `/api/voices?service=${encodeURIComponent(service)}`;
-
-                // Send the key in a header (never in the URL, so it stays out of logs/history)
-                const keys = checkApiKeys();
-                const headers = {};
-                if (keys && keys[service]) {
-                    headers['X-API-Key'] = keys[service];
-                }
-                // Without its own key, Inworld uses the server's key - only for signed-in users
-                if (!headers['X-API-Key'] && service === 'inworld' && window.rtGetIdToken) {
-                    try {
-                        const idToken = await window.rtGetIdToken();
-                        if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
-                    } catch (e) { }
-                }
-
-                const res = await fetch(url, { headers });
-                const data = await res.json();
-
-                if (data.voices && data.voices.length > 0) {
-                    availableVoices = data.voices;
-                } else {
-                    availableVoices = [];
-                }
-            } catch (e) {
-                console.error("Error loading voices:", e);
-                alert(`Error loading voices: ${e.message}. Check console for details.`);
-                availableVoices = [];
-            } finally {
-                updateAllSpeakerDropdowns();
-            }
+        function getStoredKeys() {
+            try { return JSON.parse(localStorage.getItem('rt_api_keys') || '{}'); } catch { return {}; }
         }
 
-        // Voice names and descriptions come from the voice service / custom files - escape them
-        function escapeHtml(value) {
-            return String(value ?? '').replace(/[&<>"']/g, c => ({
-                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-            })[c]);
+        function hasRequiredKeys(keys) {
+            if (serverConfig.tier === 'budget') return Boolean(keys.openai);
+            return Boolean(keys.deepgram && keys.openai);
         }
 
-        function createVoiceOptions(selectedValue) {
-            if (!availableVoices.length) return '<option value="" disabled>Loading/No Voices</option>';
-
-            return availableVoices.map(v => {
-                const desc = v.description ? ` (${v.description})` : '';
-                const isSelected = v.id === selectedValue ? 'selected' : '';
-                return `<option value="${escapeHtml(v.id)}" ${isSelected}>${escapeHtml(v.name)}${escapeHtml(desc)}</option>`;
-            }).join('');
+        function showToast(msg) {
+            clearTimeout(toastTimer);
+            el.toast.textContent = msg;
+            el.toast.classList.add('show');
+            toastTimer = setTimeout(() => el.toast.classList.remove('show'), 4200);
         }
 
-        function updateAllSpeakerDropdowns() {
-            // Re-render dropdowns for existing rows preserving selection if possible
-            const rows = speakersList.querySelectorAll('.speaker-row');
-            if (rows.length === 0) {
-                // Initialize with Main Speaker if empty
-                addSpeakerRow(0, "Speaker", true);
-                return;
-            }
-
-            rows.forEach(row => {
-                const select = row.querySelector('select');
-                const currentVal = select.value;
-                select.innerHTML = createVoiceOptions(currentVal);
-                // If current val not in new list, select first
-                if (currentVal && !availableVoices.some(v => v.id === currentVal)) {
-                    select.selectedIndex = 0;
-                } else if (!currentVal && availableVoices.length > 0) {
-                    select.selectedIndex = 0;
-                }
-            });
-        }
-
-        function addSpeakerRow(id = null, name = null, isMain = false) {
-            const currentCount = speakersList.children.length;
-            const speakerId = id !== null ? id : currentCount;
-            const speakerName = name || (speakerId === 0 ? "Main Speaker" : `Contributor ${speakerId}`);
-
-            const row = document.createElement('div');
-            row.className = 'speaker-row';
-            row.dataset.id = speakerId;
-            row.style.cssText = "display: flex; gap: 10px; align-items: center; background: rgba(255,255,255,0.05); padding: 8px; border-radius: 8px;";
-
-            row.innerHTML = `
-                <div style="width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; background: rgba(99, 102, 241, 0.2); border-radius: 50%; border: 1px solid var(--border-subtle); color: var(--accent-purple); font-weight: bold; flex-shrink: 0;">
-                    ${escapeHtml(speakerId)}
-                </div>
-                <div style="flex: 1;">
-                     <div style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 2px;">${escapeHtml(speakerName)}</div>
-                     <select class="speaker-voice-select" style="width: 100%; padding: 6px; background: rgba(0,0,0,0.3); border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-primary); font-size: 0.9rem;">
-                         ${createVoiceOptions()}
-                     </select>
-                </div>
-                ${!isMain ? `<button class="remove-speaker-btn" style="background: none; border: none; color: var(--accent-red); cursor: pointer; font-size: 1.2rem; opacity: 0.7; padding: 0 4px;">&times;</button>` : ''}
-            `;
-
-            if (!isMain) {
-                row.querySelector('.remove-speaker-btn').addEventListener('click', () => {
-                    row.remove();
-                    renumberSpeakers();
-                });
-            }
-
-            speakersList.appendChild(row);
-        }
-
-        function renumberSpeakers() {
-            const rows = speakersList.querySelectorAll('.speaker-row');
-            rows.forEach((row, index) => {
-                row.dataset.id = index;
-                const badge = row.querySelector('div:first-child');
-                badge.textContent = index;
-                const nameLabel = row.querySelector('div:nth-child(2) > div');
-                if (index > 0 && nameLabel.textContent.startsWith("Contributor")) {
-                    nameLabel.textContent = `Contributor ${index}`;
-                }
-            });
-        }
-
-        // Session IDs: a random, hard-to-guess code by default (kept for this browser so the
-        // listener link stays the same next time). Hosts can still type their own code.
-        function randomSessionCode(length = 8) {
-            const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';  // no look-alikes (0/O, 1/I/L)
-            const bytes = new Uint8Array(length);
-            crypto.getRandomValues(bytes);
-            return Array.from(bytes, b => alphabet[b % alphabet.length]).join('');
-        }
-        function cleanSessionId(value) {
-            return (value || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-        }
-        function currentSessionId() {
-            const id = cleanSessionId(sessionId.value);
-            if (id) return id;
-            sessionId.value = randomSessionCode();
-            return sessionId.value;
-        }
-        let savedSessionId = '';
-        try { savedSessionId = cleanSessionId(localStorage.getItem('rt_host_session_id')); } catch (e) { }
-        sessionId.value = savedSessionId.length >= 6 ? savedSessionId : randomSessionCode();
-        // Remember it now, so reloading the page keeps the same listener link
-        try { localStorage.setItem('rt_host_session_id', sessionId.value); } catch (e) { }
-
-        // Update share URL on session ID change
-        sessionId.addEventListener('input', () => {
-            updateShareUrl();
-            try { localStorage.setItem('rt_host_session_id', cleanSessionId(sessionId.value)); } catch (e) { }
-        });
-        updateShareUrl();
-
-        function updateShareUrl() {
-            const id = cleanSessionId(sessionId.value) || '…';
-            const baseUrl = window.location.origin;
-            shareUrl.value = `${baseUrl}/listen/${id}`;
-        }
-
-
-        function copyUrl() {
-            shareUrl.select();
-            document.execCommand('copy');
-            // Brief visual feedback
-            const btn = document.querySelector('.copy-btn');
-            btn.textContent = '✓';
-            setTimeout(() => btn.textContent = '📋', 1500);
-        }
-
-        function checkApiKeys() {
-            const keys = localStorage.getItem('rt_api_keys');
-            if (!keys) {
-                showSetupError('Your API keys are not set up yet.');
-                return null;
-            }
-            try {
-                const parsed = JSON.parse(keys);
-                if (!parsed.deepgram || !parsed.openai) {
-                    showSetupError('A required API key is missing.');
-                    return null;
-                }
-                return parsed;
-            } catch (e) {
-                showError('Invalid API keys.');
-                return null;
-            }
-        }
-
-        function showError(msg) {
-            errorMessage.textContent = msg;
-            errorMessage.classList.add('show');
-        }
-
-        // Missing keys: point to the guided setup instead of leaving people to find Settings
-        function showSetupError(msg) {
-            errorMessage.textContent = msg + ' ';
-            const link = document.createElement('a');
-            link.href = '/setup';
-            link.textContent = 'Open the guided setup →';
-            link.style.cssText = 'color: inherit; font-weight: 600; text-decoration: underline;';
-            errorMessage.appendChild(link);
-            errorMessage.classList.add('show');
+        function showError(msg, { showReconnect = false, showKeyLinks = false } = {}) {
+            el.errorText.textContent = msg;
+            el.reconnectBtn.classList.toggle('hidden', !showReconnect);
+            el.errorSetupLink.classList.toggle('hidden', !showKeyLinks);
+            el.errorSettingsLink.classList.toggle('hidden', !showKeyLinks);
+            el.errorBanner.classList.add('show');
         }
 
         function hideError() {
-            errorMessage.classList.remove('show');
+            el.errorBanner.classList.remove('show');
         }
 
-        // Start/stop broadcasting
-        startBtn.addEventListener('click', async () => {
-            if (isBroadcasting) {
-                stopBroadcasting();
+        function formatElapsed(ms) {
+            const sec = Math.max(0, Math.floor(ms / 1000));
+            const m = String(Math.floor(sec / 60)).padStart(2, '0');
+            const s = String(sec % 60).padStart(2, '0');
+            return `${m}:${s}`;
+        }
+
+        function updateContextBadge() {
+            const { activeName, context, keywords } = getActiveContextConfig();
+            if (activeName && (context.trim() || keywords.length > 0)) {
+                el.contextBadge.textContent = keywords.length > 0
+                    ? `Context: ${activeName} · ${keywords.length} terms`
+                    : `Context: ${activeName}`;
+                el.contextBadge.classList.remove('hidden');
             } else {
-                await startBroadcasting();
+                el.contextBadge.classList.add('hidden');
             }
-        });
+        }
 
-        async function startBroadcasting() {
-            hideError();
+        function updateConfigSummary() {
+            const srcName = el.sourceLang.options[el.sourceLang.selectedIndex]?.textContent || 'Turkish';
+            const tgtName = el.targetLang.options[el.targetLang.selectedIndex]?.textContent || 'English';
+            const formattedCode = currentRoomCode ? AudioUtils.formatSessionCode(currentRoomCode) : '--- ---';
+            const title = (el.sessionName.value || '').trim();
+            const label = title ? `${title} (${formattedCode})` : formattedCode;
+            el.configSummaryText.textContent = `${label}: ${srcName} to ${tgtName}`;
+            el.configServiceSummary.textContent = el.ttsService.options[el.ttsService.selectedIndex]?.textContent || el.ttsService.value;
+        }
 
-            const keys = checkApiKeys();
-            if (!keys) return;
+        function updateShareUrl() {
+            const hasCode = AudioUtils.isValidSessionCode(currentRoomCode);
+            const formatted = hasCode ? AudioUtils.formatSessionCode(currentRoomCode) : '';
+            el.sessionId.value = formatted;
+            el.tallyCodeBadge.textContent = hasCode ? formatted : '--- ---';
+            el.shareUrl.value = hasCode ? `${window.location.origin}/listen/${currentRoomCode}` : '';
+            el.copyBtn.disabled = !hasCode;
+            el.qrBtn.disabled = !hasCode;
+            updateConfigSummary();
+        }
 
-            // Sign-in token for the server (null if not signed in - the server then decides)
-            let idToken = null;
+        function readSavedRoom() {
             try {
-                idToken = window.rtGetIdToken ? await window.rtGetIdToken() : null;
-            } catch (e) {
-                console.error('Could not get sign-in token:', e);
+                const raw = JSON.parse(sessionStorage.getItem(HOST_ROOM_STORAGE_KEY) || 'null');
+                if (raw && AudioUtils.isValidSessionCode(raw.code)) return raw;
+            } catch {}
+            return null;
+        }
+
+        function saveCurrentRoom() {
+            if (!AudioUtils.isValidSessionCode(currentRoomCode)) {
+                try { sessionStorage.removeItem(HOST_ROOM_STORAGE_KEY); } catch {}
+                return;
             }
-
             try {
-                // Get microphone
-                const stream = await navigator.mediaDevices.getUserMedia({
-                    audio: { echoCancellation: true, noiseSuppression: true, sampleRate: 16000 }
-                });
-                micStream = stream;
+                sessionStorage.setItem(HOST_ROOM_STORAGE_KEY, JSON.stringify({
+                    code: currentRoomCode,
+                    hostSecret: currentHostSecret || '',
+                    uid: auth.currentUser ? auth.currentUser.uid : ''
+                }));
+            } catch {}
+        }
 
-                // Audio level meter
-                audioContext = new AudioContext();
-                const source = audioContext.createMediaStreamSource(stream);
-                analyser = audioContext.createAnalyser();
-                analyser.fftSize = 256;
-                source.connect(analyser);
+        async function getHostAuthHeaders() {
+            const headers = {};
+            if (serverConfig.host_login_required) {
+                const user = auth.currentUser;
+                if (!user) return null;
+                const idToken = await user.getIdToken();
+                headers['Authorization'] = `Bearer ${idToken}`;
+            }
+            if (currentHostSecret) {
+                headers['X-Host-Secret'] = currentHostSecret;
+            }
+            return headers;
+        }
 
-                // Connect WebSocket
-                const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-                const sid = currentSessionId();
-                if (sid.length < 6) {
-                    showError('Session ID must be at least 6 letters or numbers so it can\'t be guessed.');
-                    stopBroadcasting();
-                    return;
+        function stopStandbyPoll() {
+            if (standbyPollTimer) {
+                clearInterval(standbyPollTimer);
+                standbyPollTimer = null;
+            }
+        }
+
+        function startStandbyPoll() {
+            stopStandbyPoll();
+            if (broadcastState !== 'idle' || !AudioUtils.isValidSessionCode(currentRoomCode)) return;
+            standbyPollTimer = setInterval(async () => {
+                if (broadcastState !== 'idle' || !currentRoomCode || document.visibilityState !== 'visible') return;
+                try {
+                    const headers = await getHostAuthHeaders();
+                    if (!headers) return;
+                    const res = await fetch(`/api/sessions/${encodeURIComponent(currentRoomCode)}`, { headers });
+                    if (res.ok) {
+                        const data = await res.json();
+                        if (typeof data.listener_count === 'number') {
+                            currentListeners = data.listener_count;
+                            el.listenerCount.textContent = String(currentListeners);
+                        }
+                    } else if (res.status === 404) {
+                        currentRoomCode = '';
+                        currentHostSecret = '';
+                        saveCurrentRoom();
+                        const ok = await ensureHostRoom({ forceNew: true });
+                        if (ok) showToast('Room code refreshed — share the new 6-digit code with listeners.');
+                    }
+                } catch {}
+            }, 5000);
+        }
+
+        function scheduleMetadataSync() {
+            if (broadcastState !== 'idle' || !AudioUtils.isValidSessionCode(currentRoomCode)) return;
+            clearTimeout(metadataSyncTimer);
+            metadataSyncTimer = setTimeout(async () => {
+                if (broadcastState !== 'idle' || !AudioUtils.isValidSessionCode(currentRoomCode)) return;
+                try {
+                    const headers = await getHostAuthHeaders();
+                    if (!headers) return;
+                    headers['Content-Type'] = 'application/json';
+                    await fetch(`/api/sessions/${encodeURIComponent(currentRoomCode)}`, {
+                        method: 'PATCH',
+                        headers,
+                        body: JSON.stringify({
+                            name: (el.sessionName.value || '').trim(),
+                            source_lang: el.sourceLang.value || 'tr',
+                            target_lang: el.targetLang.value || 'en'
+                        })
+                    });
+                } catch {}
+            }, 350);
+        }
+
+        async function ensureHostRoom({ forceNew = false, silent = false } = {}) {
+            if (roomAllocating) return false;
+            roomAllocating = true;
+            el.randomSessionBtn.disabled = true;
+            try {
+                const headers = await getHostAuthHeaders();
+                if (!headers) return false;
+                headers['Content-Type'] = 'application/json';
+
+                const body = {
+                    name: (el.sessionName.value || '').trim(),
+                    source_lang: el.sourceLang.value || 'tr',
+                    target_lang: el.targetLang.value || 'en'
+                };
+
+                if (forceNew) {
+                    if (AudioUtils.isValidSessionCode(currentRoomCode)) {
+                        body.replace_code = currentRoomCode;
+                        if (currentHostSecret) body.host_secret = currentHostSecret;
+                    }
+                } else {
+                    const saved = readSavedRoom();
+                    const currentUid = auth.currentUser ? auth.currentUser.uid : '';
+                    if (saved && (!serverConfig.host_login_required || !saved.uid || saved.uid === currentUid)) {
+                        body.resume_code = saved.code;
+                        if (saved.hostSecret) {
+                            body.host_secret = saved.hostSecret;
+                            headers['X-Host-Secret'] = saved.hostSecret;
+                        }
+                    }
                 }
+
+                const res = await fetch('/api/sessions', {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify(body)
+                });
+                if (!res.ok) {
+                    const errData = await res.json().catch(() => ({}));
+                    if (!silent) {
+                        showError(errData.detail || 'Could not generate a room code. Please try again.');
+                    }
+                    return false;
+                }
+
+                const data = await res.json();
+                currentRoomCode = AudioUtils.sanitizeSessionCode(data.session_id || data.id || '');
+                currentHostSecret = data.host_secret || '';
+                currentListeners = typeof data.listener_count === 'number' ? data.listener_count : 0;
+                el.listenerCount.textContent = String(currentListeners);
+                if (typeof data.name === 'string' && data.name && !el.sessionName.value.trim()) {
+                    el.sessionName.value = data.name;
+                }
+                saveCurrentRoom();
                 updateShareUrl();
-                try { localStorage.setItem('rt_host_session_id', sid); } catch (e) { }
-                ws = new WebSocket(`${protocol}//${window.location.host}/ws/host/${sid}`);
+                startStandbyPoll();
+                return true;
+            } catch {
+                if (!silent) {
+                    showError('Could not connect to server to generate a room code.');
+                }
+                return false;
+            } finally {
+                roomAllocating = false;
+                if (broadcastState === 'idle') el.randomSessionBtn.disabled = false;
+            }
+        }
+
+        async function generateNewRoomCode() {
+            if (broadcastState !== 'idle') return;
+            if (currentListeners > 0) {
+                const ok = window.confirm(
+                    `${currentListeners} listener${currentListeners === 1 ? '' : 's'} already waiting in room ${AudioUtils.formatSessionCode(currentRoomCode)}. Generate a new 6-digit code anyway?`
+                );
+                if (!ok) return;
+            }
+            const created = await ensureHostRoom({ forceNew: true });
+            if (created) {
+                showToast(`New room code ready: ${AudioUtils.formatSessionCode(currentRoomCode)}`);
+            }
+        }
+
+        async function copyShareLink() {
+            const url = el.shareUrl.value;
+            if (!url) return;
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(url);
+                } else {
+                    el.shareUrl.select();
+                    document.execCommand('copy');
+                }
+                el.copyIcon.innerHTML = window.RTTheme.svg('check', 16);
+                showToast('Listener link copied to clipboard.');
+                setTimeout(() => { el.copyIcon.innerHTML = window.RTTheme.svg('copy', 16); }, 2000);
+            } catch {
+                showToast('Could not copy automatically — copy the URL manually.');
+            }
+        }
+
+        // ---------- Modals ----------
+        function openModal(modalEl, focusTarget) {
+            lastFocusedBeforeModal = document.activeElement;
+            modalEl.classList.remove('hidden');
+            if (focusTarget) focusTarget.focus();
+        }
+
+        function closeModal(modalEl) {
+            modalEl.classList.add('hidden');
+            if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === 'function') {
+                lastFocusedBeforeModal.focus();
+            }
+        }
+
+        function openQrModal() {
+            if (!AudioUtils.isValidSessionCode(currentRoomCode)) return;
+            updateShareUrl();
+            const url = el.shareUrl.value;
+            const formattedCode = AudioUtils.formatSessionCode(currentRoomCode);
+            const title = (el.sessionName.value || '').trim();
+            el.qrSessionName.textContent = title;
+            el.qrSessionName.classList.toggle('hidden', !title);
+            el.qrSvgMount.textContent = '';
+            try {
+                el.qrSvgMount.appendChild(QRLite.renderSvg(url, 220));
+            } catch {
+                el.qrSvgMount.textContent = 'Could not generate QR code for this URL.';
+            }
+            el.qrCodeText.textContent = formattedCode;
+            el.qrUrlText.textContent = url;
+            openModal(el.qrModal, el.closeQrBtn);
+        }
+
+        // ---------- Languages, Voices & Speakers ----------
+        async function populateLanguages() {
+            const languages = await AudioUtils.fetchLanguages();
+            const savedSrc = localStorage.getItem('rt_host_source_lang') || 'tr';
+            const savedTgt = localStorage.getItem('rt_host_target_lang') || 'en';
+
+            [el.sourceLang, el.targetLang].forEach((sel, idx) => {
+                sel.textContent = '';
+                const desired = idx === 0 ? savedSrc : savedTgt;
+                languages.forEach((lang) => {
+                    const opt = document.createElement('option');
+                    opt.value = lang.code;
+                    opt.textContent = lang.name;
+                    if (lang.code === desired) opt.selected = true;
+                    sel.appendChild(opt);
+                });
+            });
+            updateConfigSummary();
+        }
+
+        function populateVoiceSelect(selectEl, preferredValue) {
+            selectEl.textContent = '';
+            if (!availableVoices.length) {
+                const opt = document.createElement('option');
+                opt.value = '';
+                opt.textContent = 'Default voice';
+                selectEl.appendChild(opt);
+                return;
+            }
+            availableVoices.forEach((v) => {
+                const opt = document.createElement('option');
+                opt.value = v.id;
+                opt.textContent = v.description ? `${v.name} (${v.description})` : v.name;
+                if (preferredValue && v.id === preferredValue) opt.selected = true;
+                selectEl.appendChild(opt);
+            });
+        }
+
+        function addSpeakerRow(speakerIdx, isRemovable = true) {
+            const row = document.createElement('div');
+            row.className = 'speaker-row';
+            row.dataset.speakerId = String(speakerIdx);
+
+            const badge = document.createElement('span');
+            badge.className = 'speaker-badge';
+            badge.textContent = String(speakerIdx + 1);
+            row.appendChild(badge);
+
+            const selectWrap = document.createElement('div');
+            selectWrap.className = 'speaker-select-wrap';
+
+            const label = document.createElement('label');
+            const selectId = `speaker-voice-${speakerIdx}`;
+            label.className = 'form-label';
+            label.htmlFor = selectId;
+            label.textContent = speakerIdx === 0 ? 'Main speaker voice' : `Speaker ${speakerIdx + 1} voice`;
+            selectWrap.appendChild(label);
+
+            const select = document.createElement('select');
+            select.id = selectId;
+            select.className = 'form-select speaker-voice-select';
+            select.dataset.speakerId = String(speakerIdx);
+            populateVoiceSelect(select);
+            selectWrap.appendChild(select);
+
+            row.appendChild(selectWrap);
+
+            if (isRemovable) {
+                const removeBtn = document.createElement('button');
+                removeBtn.type = 'button';
+                removeBtn.className = 'icon-btn remove-speaker-btn';
+                removeBtn.setAttribute('aria-label', `Remove speaker ${speakerIdx + 1}`);
+                removeBtn.innerHTML = window.RTTheme.svg('x', 16);
+                removeBtn.addEventListener('click', () => row.remove());
+                row.appendChild(removeBtn);
+            }
+
+            el.speakersList.appendChild(row);
+            if (broadcastState !== 'idle') setConfigDisabled(true);
+        }
+
+        async function loadVoices(service) {
+            const keys = getStoredKeys();
+            const headers = {};
+            if (service === 'elevenlabs' && keys.elevenlabs) headers['X-API-Key'] = keys.elevenlabs;
+            else if (service === 'deepgram' && keys.deepgram) headers['X-API-Key'] = keys.deepgram;
+            else if (service === 'openai' && keys.openai) headers['X-API-Key'] = keys.openai;
+
+            try {
+                const res = await fetch(`/api/voices?service=${encodeURIComponent(service)}`, { headers });
+                const data = res.ok ? await res.json() : { voices: [], error: `HTTP ${res.status}` };
+                availableVoices = Array.isArray(data.voices) ? data.voices : [];
+
+                if (data.error && service === 'elevenlabs' && !keys.elevenlabs) {
+                    showToast('No ElevenLabs key saved — Host mode will fall back to Deepgram voices if needed.');
+                }
+
+                const existing = el.speakersList.querySelectorAll('.speaker-voice-select');
+                if (existing.length === 0) {
+                    speakerCount = 0;
+                    addSpeakerRow(speakerCount++, false);
+                } else {
+                    existing.forEach((sel) => populateVoiceSelect(sel, sel.value));
+                }
+            } catch {
+                availableVoices = [];
+                if (el.speakersList.children.length === 0) {
+                    speakerCount = 0;
+                    addSpeakerRow(speakerCount++, false);
+                }
+            }
+        }
+
+        // ---------- Microphone Picker & Calibrated Meter ----------
+        async function refreshMicList() {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+            try {
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                const inputs = devices.filter((d) => d.kind === 'audioinput');
+                const currentVal = el.micSelect.value;
+                el.micSelect.textContent = '';
+
+                const defOpt = document.createElement('option');
+                defOpt.value = '';
+                defOpt.textContent = 'Default microphone';
+                el.micSelect.appendChild(defOpt);
+
+                inputs.forEach((dev, i) => {
+                    if (!dev.deviceId || dev.deviceId === 'default') return;
+                    const opt = document.createElement('option');
+                    opt.value = dev.deviceId;
+                    opt.textContent = dev.label || `Microphone ${i + 1}`;
+                    if (dev.deviceId === currentVal) opt.selected = true;
+                    el.micSelect.appendChild(opt);
+                });
+            } catch {}
+        }
+
+        function startAudioMeter(stream) {
+            stopAudioMeterOnly();
+            try {
+                audioContext = AudioUtils.createAudioContext();
+                analyser = audioContext.createAnalyser();
+                analyser.fftSize = 512;
+                const src = audioContext.createMediaStreamSource(stream);
+                src.connect(analyser);
+                const buf = new Float32Array(analyser.fftSize);
+                silenceFrames = 0;
+
+                const tick = () => {
+                    if (!analyser) return;
+                    if (isMicMuted) {
+                        setVuLevel(0);
+                        el.meterStatus.textContent = 'Muted';
+                        el.meterStatus.className = 'meter-status';
+                        meterRaf = requestAnimationFrame(tick);
+                        return;
+                    }
+                    const { level, isClipping } = AudioUtils.computeRmsLevel(analyser, buf);
+                    setVuLevel(level);
+                    const approxDb = level === 0 ? '-inf' : Math.round(-36 + (level / 100) * 36);
+
+                    if (isClipping) {
+                        silenceFrames = 0;
+                        el.meterStatus.textContent = 'Clipping (-1 dB)';
+                        el.meterStatus.className = 'meter-status clipping';
+                    } else if (level < 2) {
+                        silenceFrames++;
+                        el.meterStatus.textContent = silenceFrames > 180 ? 'No mic input' : 'Quiet';
+                        el.meterStatus.className = 'meter-status';
+                    } else {
+                        silenceFrames = 0;
+                        el.meterStatus.textContent = `Good (${approxDb} dB)`;
+                        el.meterStatus.className = 'meter-status';
+                    }
+                    meterRaf = requestAnimationFrame(tick);
+                };
+                tick();
+            } catch {}
+        }
+
+        function stopAudioMeterOnly() {
+            if (meterRaf) { cancelAnimationFrame(meterRaf); meterRaf = null; }
+            if (audioContext) { audioContext.close().catch(() => {}); audioContext = null; }
+            analyser = null;
+            setVuLevel(0);
+            el.meterStatus.textContent = 'Idle';
+            el.meterStatus.className = 'meter-status';
+        }
+
+        function updateAudioSourceUI() {
+            const isSystem = el.audioSource.value === 'system';
+            el.micPickerWrap.classList.toggle('hidden', isSystem);
+            el.systemAudioHint.classList.toggle('hidden', !isSystem);
+            if (!isTestingMic) {
+                el.testMicLabel.textContent = isSystem ? 'Test audio' : 'Test mic';
+            }
+            if (broadcastState === 'live') {
+                el.muteMicLabel.textContent = isMicMuted
+                    ? (isSystem ? 'Unmute audio' : 'Unmute mic')
+                    : (isSystem ? 'Mute audio' : 'Mute mic');
+            }
+        }
+
+        function releaseAudioCapture() {
+            if (audioCapture) {
+                const cap = audioCapture;
+                audioCapture = null;
+                cap.stop();
+            }
+            if (micStream) {
+                micStream.getTracks().forEach((t) => t.stop());
+                micStream = null;
+            }
+        }
+
+        function stopMicTest() {
+            if (!isTestingMic) return;
+            isTestingMic = false;
+            el.testMicBtn.setAttribute('aria-pressed', 'false');
+            el.testMicLabel.textContent = el.audioSource.value === 'system' ? 'Test audio' : 'Test mic';
+            stopAudioMeterOnly();
+            if (broadcastState === 'idle') {
+                releaseAudioCapture();
+            }
+        }
+
+        async function toggleMicTest() {
+            if (broadcastState !== 'idle') return;
+            if (isTestingMic) {
+                stopMicTest();
+                return;
+            }
+            hideError();
+            const source = el.audioSource.value === 'system' ? 'system' : 'mic';
+            try {
+                audioCapture = await AudioUtils.captureAudioStream({
+                    source,
+                    deviceId: source === 'mic' ? el.micSelect.value : '',
+                    onEnded: () => {
+                        if (isTestingMic) {
+                            stopMicTest();
+                            showToast('Shared audio stream stopped.');
+                        }
+                    }
+                });
+                micStream = audioCapture.audioStream;
+                if (source === 'mic') await refreshMicList();
+                isTestingMic = true;
+                el.testMicBtn.setAttribute('aria-pressed', 'true');
+                el.testMicLabel.textContent = 'Stop test';
+                startAudioMeter(micStream);
+            } catch (err) {
+                releaseAudioCapture();
+                if (err.code === 'NO_SYSTEM_AUDIO' || err.code === 'UNSUPPORTED_SYSTEM_AUDIO') {
+                    showError(err.message);
+                } else if (err.name === 'NotAllowedError' || err.name === 'AbortError') {
+                    showError(source === 'system'
+                        ? 'Tab/system audio share was cancelled or blocked. Try again and select a tab with "Share audio" checked.'
+                        : 'Microphone permission denied. Allow microphone access in your browser.');
+                } else {
+                    showError(`Could not open ${source === 'system' ? 'tab/system audio' : 'microphone'}: ${err.message}`);
+                }
+            }
+        }
+
+        // ---------- Broadcast Lifecycle ----------
+        function setConfigDisabled(disabled) {
+            el.sessionName.disabled = disabled;
+            el.randomSessionBtn.disabled = disabled || roomAllocating;
+            el.sourceLang.disabled = disabled;
+            el.targetLang.disabled = disabled;
+            el.ttsService.disabled = disabled;
+            el.addSpeakerBtn.disabled = disabled;
+            el.audioSource.disabled = disabled;
+            el.micSelect.disabled = disabled;
+            el.testMicBtn.disabled = disabled;
+            el.speakersList.querySelectorAll('select, button').forEach((c) => { c.disabled = disabled; });
+            el.configLockHint.classList.toggle('hidden', !disabled);
+        }
+
+        function syncSetupCollapse() {
+            const shouldCondense = setupCollapsedManually || (broadcastState === 'live' && document.documentElement.dataset.direction !== 'precision');
+            el.configPanel.classList.toggle('is-condensed', shouldCondense);
+            el.toggleSetupBtn.textContent = shouldCondense ? 'Configure' : 'Hide';
+        }
+
+        function updateBroadcastUI() {
+            if (broadcastState === 'connecting') {
+                el.statusIndicator.className = 'status-pill connecting';
+                el.statusText.textContent = 'Connecting...';
+                el.startBtn.disabled = true;
+                el.startBtn.className = 'btn btn-secondary';
+                el.startIcon.innerHTML = window.RTTheme.svg('radio', 16);
+                el.startLabel.textContent = 'Connecting...';
+                el.muteMicBtn.classList.add('hidden');
+                setConfigDisabled(true);
+            } else if (broadcastState === 'live') {
+                const isSystem = el.audioSource.value === 'system';
+                el.statusIndicator.className = isMicMuted ? 'status-pill connecting' : 'status-pill on-air';
+                el.statusText.textContent = isMicMuted ? (isSystem ? 'Audio muted' : 'Mic muted') : 'On air';
+                el.startBtn.disabled = false;
+                el.startBtn.className = 'btn btn-danger';
+                el.startIcon.innerHTML = window.RTTheme.svg('stop', 16);
+                el.startLabel.textContent = 'Stop broadcast';
+                el.muteMicBtn.classList.remove('hidden');
+                el.muteMicBtn.className = isMicMuted ? 'btn btn-primary' : 'btn btn-secondary';
+                el.muteMicBtn.setAttribute('aria-pressed', String(isMicMuted));
+                el.muteMicIcon.innerHTML = window.RTTheme.svg(isMicMuted ? 'mic' : 'mic-off', 16);
+                el.muteMicLabel.textContent = isMicMuted
+                    ? (isSystem ? 'Unmute audio' : 'Unmute mic')
+                    : (isSystem ? 'Mute audio' : 'Mute mic');
+                setConfigDisabled(true);
+            } else {
+                el.statusIndicator.className = 'status-pill';
+                el.statusText.textContent = 'Standby';
+                el.startBtn.disabled = false;
+                el.startBtn.className = 'btn btn-primary';
+                el.startIcon.innerHTML = window.RTTheme.svg('mic', 16);
+                el.startLabel.textContent = 'Start broadcast';
+                el.muteMicBtn.classList.add('hidden');
+                setConfigDisabled(false);
+            }
+            syncSetupCollapse();
+        }
+
+        async function startBroadcast() {
+            if (broadcastState !== 'idle') return;
+            hideError();
+            stopMicTest();
+            stopStandbyPoll();
+
+            const keys = getStoredKeys();
+            if (!hasRequiredKeys(keys)) {
+                showError('Your API keys are not set up yet. Complete Guided setup or Settings first.', { showKeyLinks: true });
+                startStandbyPoll();
+                return;
+            }
+
+            if (!AudioUtils.isValidSessionCode(currentRoomCode)) {
+                const ok = await ensureHostRoom();
+                if (!ok || !AudioUtils.isValidSessionCode(currentRoomCode)) return;
+            }
+            const activeCode = currentRoomCode;
+            updateShareUrl();
+
+            userRequestedStop = false;
+            isMicMuted = false;
+            broadcastState = 'connecting';
+            updateBroadcastUI();
+
+            try {
+                let idToken = null;
+                if (serverConfig.host_login_required) {
+                    const user = auth.currentUser;
+                    if (!user) {
+                        stopBroadcast({ silent: true });
+                        showError('Sign in to host a live broadcast.');
+                        await requireAuth();
+                        return;
+                    }
+                    idToken = await user.getIdToken();
+                }
+
+                const source = el.audioSource.value === 'system' ? 'system' : 'mic';
+                audioCapture = await AudioUtils.captureAudioStream({
+                    source,
+                    deviceId: source === 'mic' ? el.micSelect.value : '',
+                    onEnded: () => {
+                        if (broadcastState !== 'idle') {
+                            stopBroadcast();
+                            showToast('Shared audio stopped — broadcast ended.');
+                        }
+                    }
+                });
+                micStream = audioCapture.audioStream;
+                if (source === 'mic') await refreshMicList();
+
+                const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+                ws = new WebSocket(`${protocol}//${window.location.host}/ws/host/${encodeURIComponent(activeCode)}`);
 
                 ws.onopen = () => {
-                    // Determine TTS service: use selection, but if elevenlabs selected without key, fall back to deepgram
-                    let tts = document.getElementById('ttsService').value;
-                    if (tts === 'elevenlabs' && !keys.elevenlabs) {
-                        tts = 'deepgram';  // Fall back to deepgram (free with Deepgram account)
-                        console.log('No ElevenLabs key, falling back to Deepgram TTS');
+                    let ttsService = el.ttsService.value;
+                    if (ttsService === 'elevenlabs' && !keys.elevenlabs) {
+                        ttsService = serverConfig.tier === 'budget' ? 'inworld' : 'deepgram';
+                        showToast(`ElevenLabs key not set — switched voice engine to ${ttsService}.`);
                     }
 
-                    // Get translation context from localStorage
-                    const translationContext = localStorage.getItem('rt_context') || '';
-
-                    // Collect speakers configuration
                     const speakers = {};
-                    const rows = speakersList.querySelectorAll('.speaker-row');
-                    rows.forEach(row => {
-                        const id = parseInt(row.dataset.id);
-                        const voiceId = row.querySelector('select').value;
-                        if (voiceId) {
-                            speakers[id] = voiceId;
-                        }
+                    let primaryVoiceId = '';
+                    el.speakersList.querySelectorAll('.speaker-voice-select').forEach((sel, idx) => {
+                        const sid = sel.dataset.speakerId || String(idx);
+                        speakers[sid] = sel.value;
+                        if (idx === 0) primaryVoiceId = sel.value;
                     });
 
-                    // Send config
+                    const activeCtxCfg = getActiveContextConfig();
                     ws.send(JSON.stringify({
                         type: 'config',
                         id_token: idToken,
+                        host_secret: currentHostSecret || undefined,
+                        name: (el.sessionName.value || '').trim(),
                         api_keys: keys,
-                        source_lang: document.getElementById('sourceLang').value,
-                        target_lang: document.getElementById('targetLang').value,
-                        tts_service: tts,
-                        speakers: speakers, // Send map of id -> voice_id
-                        context: translationContext
+                        source_lang: el.sourceLang.value,
+                        target_lang: el.targetLang.value,
+                        tts_service: ttsService,
+                        voice_id: primaryVoiceId,
+                        speakers,
+                        profile_name: activeCtxCfg.activeName,
+                        context: activeCtxCfg.context,
+                        stt_keywords: activeCtxCfg.keywords
                     }));
-
-                    // Start recording
-                    mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
-                    mediaRecorder.ondataavailable = (e) => {
-                        if (e.data.size > 0 && ws && ws.readyState === WebSocket.OPEN) {
-                            ws.send(e.data);
-                        }
-                    };
-                    mediaRecorder.start(250);
-
-                    isBroadcasting = true;
-                    updateUI();
-                    updateAudioLevel();  // must start after isBroadcasting is true
-                    startStatusPolling();
                 };
 
-                ws.onmessage = (e) => {
-                    const data = JSON.parse(e.data);
-                    if (data.type === 'transcript') {
-                        addTranscriptLine(data.speaker || 'Speaker', data.text, 'original');
+                ws.onmessage = (event) => {
+                    let data;
+                    try { data = JSON.parse(event.data); } catch { return; }
+
+                    if (data.type === 'ready' || (data.type === 'status' && broadcastState === 'connecting')) {
+                        if (typeof data.listener_count === 'number') {
+                            currentListeners = data.listener_count;
+                            el.listenerCount.textContent = String(currentListeners);
+                        }
+                        if (broadcastState === 'connecting') beginMediaCapture();
+                    } else if (data.type === 'status' || data.type === 'pong') {
+                        if (typeof data.listener_count === 'number') {
+                            currentListeners = data.listener_count;
+                            el.listenerCount.textContent = String(currentListeners);
+                        }
+                    } else if (data.type === 'transcript') {
+                        updateDraftTranscript(data.text, data.speaker);
                     } else if (data.type === 'translation') {
-                        addTranscriptLine(data.speaker || 'Speaker', data.text, 'translation');
-                    } else if (data.type === 'status') {
-                        listenerCount.textContent = data.listener_count || 0;
+                        finalizeTranscriptEntry(data.text, data.speaker);
                     } else if (data.type === 'error') {
-                        showError(data.message);
+                        if (data.code === 'session_not_found') {
+                            currentRoomCode = '';
+                            currentHostSecret = '';
+                            saveCurrentRoom();
+                            stopBroadcast({ silent: true });
+                            ensureHostRoom({ forceNew: true, silent: true }).then((ok) => {
+                                showError(
+                                    ok
+                                        ? `Previous room code expired. A new code (${AudioUtils.formatSessionCode(currentRoomCode)}) is ready — share it before starting.`
+                                        : (data.message || 'Room code expired. Refresh to generate a new code.'),
+                                    { showReconnect: false }
+                                );
+                            });
+                            return;
+                        }
+                        showError(data.message || 'Broadcast error from server.', {
+                            showReconnect: data.code !== 'login_required' && data.code !== 'session_in_use',
+                            showKeyLinks: (data.message || '').toLowerCase().includes('api key')
+                        });
+                        stopBroadcast({ silent: true });
                     }
                 };
 
-                ws.onerror = () => {
-                    showError('Connection error. Please try again.');
-                    stopBroadcasting();
-                };
+                ws.onerror = () => {};
 
-                ws.onclose = () => {
-                    if (isBroadcasting) stopBroadcasting();
+                ws.onclose = (event) => {
+                    const wasActive = broadcastState !== 'idle';
+                    stopBroadcast({ silent: true });
+                    if (!userRequestedStop && wasActive) {
+                        let msg = 'Broadcast disconnected unexpectedly.';
+                        let showReconnect = true;
+                        let showKeyLinks = false;
+                        if (event.code === 4001) {
+                            msg = 'Session expired — sign in again to host.';
+                            showReconnect = false;
+                        } else if (event.code === 4003) {
+                            msg = 'Missing required API keys. Update keys in Settings.';
+                            showReconnect = false;
+                            showKeyLinks = true;
+                        } else if (event.code === 4004) {
+                            msg = 'Room code expired. Generating a new room code.';
+                            showReconnect = false;
+                            if (currentRoomCode === activeCode) {
+                                currentRoomCode = '';
+                                currentHostSecret = '';
+                                saveCurrentRoom();
+                                ensureHostRoom({ forceNew: true, silent: true });
+                            }
+                        } else if (event.code === 4009) {
+                            msg = 'You are already broadcasting to this room in another tab.';
+                            showReconnect = false;
+                        }
+                        if (!el.errorBanner.classList.contains('show')) {
+                            showError(msg, { showReconnect, showKeyLinks });
+                        }
+                    }
                 };
-
             } catch (err) {
-                if (err.name === 'NotAllowedError') {
-                    showError('Microphone access denied.');
+                stopBroadcast({ silent: true });
+                const isSystem = el.audioSource.value === 'system';
+                if (err.code === 'NO_SYSTEM_AUDIO' || err.code === 'UNSUPPORTED_SYSTEM_AUDIO') {
+                    showError(err.message);
+                } else if (err.name === 'NotAllowedError' || err.name === 'AbortError') {
+                    showError(isSystem
+                        ? 'Tab/system audio share was cancelled or blocked. Select a tab (e.g. YouTube) and check "Share audio".'
+                        : 'Microphone access denied. Allow microphone access to broadcast.');
                 } else {
-                    showError(`Error: ${err.message}`);
+                    showError(`Could not start broadcast: ${err.message}`);
                 }
             }
         }
 
-        function stopBroadcasting() {
-            isBroadcasting = false;
+        function beginMediaCapture() {
+            try {
+                mediaRecorder = AudioUtils.createMediaRecorder(micStream);
+                mediaRecorder.ondataavailable = (e) => {
+                    if (!isMicMuted && e.data.size > 0 && ws && ws.readyState === WebSocket.OPEN) {
+                        ws.send(e.data);
+                    }
+                };
+                mediaRecorder.start(250);
 
-            if (mediaRecorder?.state !== 'inactive') mediaRecorder?.stop();
-            ws?.close();
-            audioContext?.close();
-            clearInterval(statusInterval);
+                broadcastState = 'live';
+                liveStartedAt = Date.now();
+                el.elapsedTimer.textContent = '00:00';
+                clearInterval(elapsedInterval);
+                elapsedInterval = setInterval(() => {
+                    el.elapsedTimer.textContent = formatElapsed(Date.now() - liveStartedAt);
+                }, 1000);
 
-            // Release the microphone so the browser's recording indicator turns off
-            micStream?.getTracks().forEach(t => t.stop());
-            micStream = null;
-            listenerCount.textContent = 0;
+                updateBroadcastUI();
+                startAudioMeter(micStream);
 
-            ws = null;
-            audioContext = null;
-            updateUI();
+                clearInterval(heartbeatTimer);
+                heartbeatTimer = setInterval(() => {
+                    if (ws && ws.readyState === WebSocket.OPEN) {
+                        ws.send(JSON.stringify({ type: 'ping' }));
+                    }
+                }, 20000);
+            } catch (err) {
+                showError(`Browser could not start recording: ${err.message}`);
+                stopBroadcast({ silent: true });
+            }
         }
 
-        function updateUI() {
-            if (isBroadcasting) {
-                startBtn.textContent = '⏹️ Stop Broadcasting';
-                startBtn.classList.add('active');
-                statusIndicator.innerHTML = '<span>●</span> Live';
-                statusIndicator.classList.add('live');
+        function stopBroadcast({ silent = false } = {}) {
+            if (!silent) userRequestedStop = true;
+            clearInterval(heartbeatTimer);
+            clearInterval(elapsedInterval);
+            heartbeatTimer = null;
+            elapsedInterval = null;
+            el.elapsedTimer.textContent = '00:00';
+
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                try { mediaRecorder.stop(); } catch {}
+            }
+            mediaRecorder = null;
+
+            if (ws) {
+                const socket = ws;
+                ws = null;
+                try { socket.close(); } catch {}
+            }
+
+            stopAudioMeterOnly();
+            releaseAudioCapture();
+
+            broadcastState = 'idle';
+            isMicMuted = false;
+            draftEntryEl = null;
+            updateBroadcastUI();
+            startStandbyPoll();
+        }
+
+        // ---------- Transcript Feed (Supporting both stacked & Editorial side-by-side) ----------
+        function clearEmptyPlaceholder() {
+            if (el.transcriptEmpty) {
+                el.transcriptEmpty.remove();
+                el.transcriptEmpty = null;
+            }
+        }
+
+        function currentTimestamp() {
+            return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+        }
+
+        function updateDraftTranscript(text, speaker) {
+            if (!text) return;
+            clearEmptyPlaceholder();
+            if (!draftEntryEl) {
+                draftEntryEl = document.createElement('div');
+                draftEntryEl.className = 'transcript-entry is-draft';
+
+                const grid = document.createElement('div');
+                grid.className = 'host-entry-grid';
+
+                const margin = document.createElement('div');
+                margin.className = 'host-entry-margin transcript-meta';
+                const sp = document.createElement('span');
+                sp.className = 'host-meta-speaker';
+                const tm = document.createElement('span');
+                tm.className = 'tabular host-meta-time';
+                tm.textContent = 'Listening...';
+                margin.appendChild(sp);
+                margin.appendChild(tm);
+
+                const src = document.createElement('div');
+                src.className = 'host-entry-source transcript-source-text';
+
+                const tgt = document.createElement('div');
+                tgt.className = 'host-entry-target transcript-translated-text';
+                tgt.style.color = 'var(--ink-muted)';
+                tgt.textContent = 'Translating...';
+
+                grid.appendChild(margin);
+                grid.appendChild(src);
+                grid.appendChild(tgt);
+                draftEntryEl.appendChild(grid);
+                el.transcriptFeed.appendChild(draftEntryEl);
+            }
+            draftEntryEl.querySelector('.host-meta-speaker').textContent = speaker || 'Speaker';
+            draftEntryEl.querySelector('.host-entry-source').textContent = text;
+            scrollTranscriptIfPinned();
+        }
+
+        function finalizeTranscriptEntry(translatedText, speaker) {
+            if (!translatedText) return;
+            clearEmptyPlaceholder();
+
+            let entry = draftEntryEl;
+            if (entry) {
+                entry.classList.remove('is-draft');
+                entry.querySelector('.host-meta-speaker').textContent = speaker || 'Speaker';
+                entry.querySelector('.host-meta-time').textContent = currentTimestamp();
+                const tgt = entry.querySelector('.host-entry-target');
+                tgt.style.color = '';
+                tgt.textContent = translatedText;
+                draftEntryEl = null;
             } else {
-                startBtn.textContent = '▶️ Start Broadcasting';
-                startBtn.classList.remove('active');
-                statusIndicator.innerHTML = '<span>●</span> Offline';
-                statusIndicator.classList.remove('live');
-                audioLevel.style.width = '0%';
+                entry = document.createElement('div');
+                entry.className = 'transcript-entry';
+
+                const grid = document.createElement('div');
+                grid.className = 'host-entry-grid';
+
+                const margin = document.createElement('div');
+                margin.className = 'host-entry-margin transcript-meta';
+                const sp = document.createElement('span');
+                sp.textContent = speaker || 'Speaker';
+                const tm = document.createElement('span');
+                tm.className = 'tabular';
+                tm.textContent = currentTimestamp();
+                margin.appendChild(sp);
+                margin.appendChild(tm);
+
+                const src = document.createElement('div');
+                src.className = 'host-entry-source transcript-source-text';
+
+                const tgt = document.createElement('div');
+                tgt.className = 'host-entry-target transcript-translated-text';
+                tgt.textContent = translatedText;
+
+                grid.appendChild(margin);
+                grid.appendChild(src);
+                grid.appendChild(tgt);
+                entry.appendChild(grid);
+                el.transcriptFeed.appendChild(entry);
+            }
+
+            while (el.transcriptFeed.children.length > 100) {
+                el.transcriptFeed.removeChild(el.transcriptFeed.firstElementChild);
+            }
+            scrollTranscriptIfPinned();
+        }
+
+        function scrollTranscriptIfPinned() {
+            if (autoScroll) {
+                el.transcriptFeed.scrollTop = el.transcriptFeed.scrollHeight;
+            } else {
+                el.scrollLatestBtn.classList.remove('hidden');
             }
         }
 
-        function updateAudioLevel() {
-            if (!analyser || !isBroadcasting) return;
-            const data = new Uint8Array(analyser.frequencyBinCount);
-            analyser.getByteFrequencyData(data);
-            const avg = data.reduce((a, b) => a + b, 0) / data.length;
-            audioLevel.style.width = `${Math.min(100, (avg / 128) * 100)}%`;
-            requestAnimationFrame(updateAudioLevel);
-        }
+        // ---------- Events ----------
+        el.sessionName.addEventListener('input', () => {
+            updateConfigSummary();
+            scheduleMetadataSync();
+        });
 
-        function addTranscriptLine(speaker, text, type) {
-            if (transcript.querySelector('p[style]')) {
-                transcript.innerHTML = '';
+        el.toggleSetupBtn.addEventListener('click', () => {
+            setupCollapsedManually = !el.configPanel.classList.contains('is-condensed');
+            el.configPanel.classList.toggle('is-condensed', setupCollapsedManually);
+            el.toggleSetupBtn.textContent = setupCollapsedManually ? 'Configure' : 'Hide';
+        });
+
+        el.randomSessionBtn.addEventListener('click', generateNewRoomCode);
+        el.copyBtn.addEventListener('click', copyShareLink);
+        el.qrBtn.addEventListener('click', openQrModal);
+        el.closeQrBtn.addEventListener('click', () => closeModal(el.qrModal));
+        el.qrDoneBtn.addEventListener('click', () => closeModal(el.qrModal));
+        el.qrCopyBtn.addEventListener('click', copyShareLink);
+
+        el.sourceLang.addEventListener('change', () => {
+            localStorage.setItem('rt_host_source_lang', el.sourceLang.value);
+            updateConfigSummary();
+            scheduleMetadataSync();
+        });
+        el.targetLang.addEventListener('change', () => {
+            localStorage.setItem('rt_host_target_lang', el.targetLang.value);
+            updateConfigSummary();
+            scheduleMetadataSync();
+        });
+        el.ttsService.addEventListener('change', () => {
+            localStorage.setItem('rt_host_tts_service', el.ttsService.value);
+            updateConfigSummary();
+            loadVoices(el.ttsService.value);
+        });
+
+        el.addSpeakerBtn.addEventListener('click', () => addSpeakerRow(speakerCount++, true));
+        el.audioSource.addEventListener('change', () => {
+            if (isTestingMic) stopMicTest();
+            localStorage.setItem('rt_host_audio_source', el.audioSource.value);
+            updateAudioSourceUI();
+        });
+        el.testMicBtn.addEventListener('click', toggleMicTest);
+
+        el.muteMicBtn.addEventListener('click', () => {
+            isMicMuted = !isMicMuted;
+            updateBroadcastUI();
+        });
+
+        el.startBtn.addEventListener('click', () => {
+            if (broadcastState === 'live') {
+                if (currentListeners > 0) {
+                    el.stopModalBody.textContent = `${currentListeners} listener${currentListeners === 1 ? '' : 's'} currently connected. Stopping will end live audio for everyone in this room.`;
+                    openModal(el.stopModal, el.cancelStopBtn);
+                } else {
+                    stopBroadcast();
+                }
+            } else if (broadcastState === 'idle') {
+                startBroadcast();
             }
-            const line = document.createElement('div');
-            line.className = 'transcript-line';
+        });
 
-            const speakerSpan = document.createElement('span');
-            speakerSpan.className = 'transcript-speaker';
-            speakerSpan.textContent = `[${speaker}]`;
+        el.closeStopModalBtn.addEventListener('click', () => closeModal(el.stopModal));
+        el.cancelStopBtn.addEventListener('click', () => closeModal(el.stopModal));
+        el.confirmStopBtn.addEventListener('click', () => {
+            closeModal(el.stopModal);
+            stopBroadcast();
+        });
 
-            const textNode = document.createTextNode(` ${text}`);
+        el.reconnectBtn.addEventListener('click', () => {
+            hideError();
+            startBroadcast();
+        });
 
-            line.appendChild(speakerSpan);
-            line.appendChild(textNode);
+        el.transcriptFeed.addEventListener('scroll', () => {
+            const dist = el.transcriptFeed.scrollHeight - el.transcriptFeed.scrollTop - el.transcriptFeed.clientHeight;
+            autoScroll = dist < 44;
+            el.scrollLatestBtn.classList.toggle('hidden', autoScroll);
+        });
 
-            if (type === 'translation') {
-                line.style.color = 'var(--text-primary)';
+        el.scrollLatestBtn.addEventListener('click', () => {
+            autoScroll = true;
+            el.transcriptFeed.scrollTop = el.transcriptFeed.scrollHeight;
+            el.scrollLatestBtn.classList.add('hidden');
+        });
+
+        el.clearTranscriptBtn.addEventListener('click', () => {
+            el.transcriptFeed.textContent = '';
+            draftEntryEl = null;
+            const p = document.createElement('p');
+            p.className = 'transcript-empty';
+            p.id = 'transcriptEmpty';
+            p.textContent = 'Transcript cleared.';
+            el.transcriptEmpty = p;
+            el.transcriptFeed.appendChild(p);
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                if (!el.qrModal.classList.contains('hidden')) closeModal(el.qrModal);
+                if (!el.stopModal.classList.contains('hidden')) closeModal(el.stopModal);
             }
-            transcript.appendChild(line);
-            transcript.scrollTop = transcript.scrollHeight;
+        });
+
+        window.addEventListener('beforeunload', (e) => {
+            if (broadcastState === 'live') {
+                e.preventDefault();
+                e.returnValue = '';
+            }
+        });
+
+        window.addEventListener('pageshow', async (e) => {
+            if (!e.persisted || !serverConfig.host_login_required) return;
+            const currentUser = auth.currentUser || await waitForAuthReady().catch(() => null);
+            if (!currentUser) {
+                document.body.classList.add('auth-checking');
+                await requireAuth();
+            }
+        });
+
+        // ---------- Initialization ----------
+        async function init() {
+            const [cfg, resolvedUser] = await Promise.all([
+                fetch('/api/config').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+                waitForAuthReady().catch(() => null)
+            ]);
+            if (cfg) serverConfig = cfg;
+
+            let user = resolvedUser;
+            if (serverConfig.host_login_required && !user) {
+                user = await requireAuth();
+                if (!user) return;
+            }
+
+            document.body.classList.remove('auth-checking');
+            if (!AudioUtils.supportsSystemAudioCapture()) {
+                const sysOpt = el.audioSource.querySelector('option[value="system"]');
+                if (sysOpt) {
+                    sysOpt.disabled = true;
+                    sysOpt.textContent = 'Tab / System audio (Chrome or Edge desktop only)';
+                }
+                el.audioSource.value = 'mic';
+            } else {
+                const savedSource = localStorage.getItem('rt_host_audio_source');
+                if (savedSource === 'system' || savedSource === 'mic') {
+                    el.audioSource.value = savedSource;
+                }
+            }
+            updateAudioSourceUI();
+            updateShareUrl();
+
+            await Promise.all([
+                populateLanguages(),
+                refreshMicList()
+            ]);
+
+            await ensureHostRoom();
+
+            const savedService = localStorage.getItem('rt_host_tts_service');
+            if (savedService) {
+                el.ttsService.value = savedService;
+            } else if (serverConfig.tts_provider && el.ttsService.querySelector(`option[value="${serverConfig.tts_provider}"]`)) {
+                el.ttsService.value = serverConfig.tts_provider;
+            }
+            updateConfigSummary();
+
+            if (user) {
+                const [cloudKeys, cloudCtx, cloudTheme] = await Promise.all([
+                    getApiKeys().catch(() => null),
+                    getContextProfiles().catch(() => null),
+                    getUiTheme().catch(() => null)
+                ]);
+                if (cloudKeys) {
+                    const merged = { ...getStoredKeys(), ...cloudKeys };
+                    localStorage.setItem('rt_api_keys', JSON.stringify(merged));
+                }
+                if (cloudCtx && cloudCtx.profiles) {
+                    syncActiveContextToLocalStorage(cloudCtx.profiles, cloudCtx.activeProfile || '');
+                }
+                if (cloudTheme) window.RTTheme.set(cloudTheme);
+            }
+
+            updateContextBadge();
+
+            if (!hasRequiredKeys(getStoredKeys())) {
+                showError('Your API keys are not set up yet. Complete Guided setup or Settings to broadcast.', { showKeyLinks: true });
+            } else if (AudioUtils.isValidSessionCode(currentRoomCode)) {
+                hideError();
+            }
+
+            await loadVoices(el.ttsService.value);
         }
 
-        function startStatusPolling() {
-            // Deprecated: Status updates are now pushed via WebSocket
-        }
+        init();
     </script>
 </body>
 

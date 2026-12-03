@@ -1,407 +1,790 @@
 /**
- * Listener Logic for Integrated Server
- * iOS-compatible audio using HTML5 Audio element
+ * Realtime Translator — Listener Client
+ * WebSocket playback, iOS-safe audio unlock, Target/Bilingual captions,
+ * Studio pinned teleprompter sync, Wake Lock, Media Session, and backoff reconnect.
  */
+(function () {
+    'use strict';
 
-let websocket = null;
-let isConnected = false;
-let sessionCode = null;
-let reconnectTimeout = null;
-let audioUnlocked = false;
-let pendingAudioQueue = [];
-let audioElement = null;
-let isPlaying = false;
+    const MAX_QUEUE_SIZE = 12;
+    const MAX_HISTORY_ITEMS = 100;
+    const PREFS_KEY = 'rt_listener_prefs';
 
-// Initial buffering: wait for this many segments before starting playback
-const MIN_INITIAL_BUFFER = 2;
-let initialBufferFilled = false;  // Has initial buffer been filled?
+    let websocket = null;
+    let sessionCode = null;
+    let isConnected = false;
+    let isSessionLive = false;
+    let audioUnlocked = false;
+    let isMuted = false;
+    let captionsOnly = false;
+    let showBilingual = false;
+    let savedVolume = 100;
+    let captionSizeRem = 1.125;
 
-// Debug logging (console only - set DEBUG_MODE = true to show in UI)
-const DEBUG_MODE = false;
+    let pendingAudioQueue = [];
+    let isPlaying = false;
+    let currentObjectUrl = null;
+    let activeTranscriptEntry = null;
+    let autoScroll = true;
 
-function debugLog(message) {
-    console.log(message);
-    // Only show in UI if debug mode is enabled
-    if (DEBUG_MODE) {
-        const transcriptEl = document.getElementById('liveTranscriptText');
-        if (transcriptEl) {
-            const time = new Date().toLocaleTimeString();
-            const logLine = document.createElement('div');
-            logLine.innerHTML = `<small style="opacity:0.6">[${time}]</small> `; // Safe (time is trusted)
-            logLine.appendChild(document.createTextNode(message)); // Safe message
+    let reconnectTimeout = null;
+    let reconnectAttempt = 0;
+    let heartbeatInterval = null;
+    let wakeLockSentinel = null;
+    let shouldReconnect = true;
 
-            transcriptEl.insertBefore(logLine, transcriptEl.firstChild);
+    const el = {};
 
-            // Limit lines logic would need DOM check, simplified for debug:
-            while (transcriptEl.children.length > 8) {
-                transcriptEl.removeChild(transcriptEl.lastChild);
+    function loadPrefs() {
+        try {
+            const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
+            if (typeof raw.volume === 'number' && raw.volume >= 0 && raw.volume <= 100) savedVolume = raw.volume;
+            if (typeof raw.muted === 'boolean') isMuted = raw.muted;
+            if (typeof raw.captionsOnly === 'boolean') captionsOnly = raw.captionsOnly;
+            if (typeof raw.showBilingual === 'boolean') showBilingual = raw.showBilingual;
+            if (typeof raw.captionSizeRem === 'number' && raw.captionSizeRem >= 0.85 && raw.captionSizeRem <= 1.75) {
+                captionSizeRem = raw.captionSizeRem;
             }
+        } catch {}
+    }
+
+    function savePrefs() {
+        try {
+            localStorage.setItem(PREFS_KEY, JSON.stringify({
+                volume: savedVolume,
+                muted: isMuted,
+                captionsOnly,
+                showBilingual,
+                captionSizeRem
+            }));
+        } catch {}
+    }
+
+    function formatCode(code) {
+        if (window.AudioUtils && typeof window.AudioUtils.formatSessionCode === 'function') {
+            return window.AudioUtils.formatSessionCode(code);
+        }
+        const digits = String(code || '').replace(/\D/g, '').slice(0, 6);
+        return digits.length === 6 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : digits;
+    }
+
+    function extractSessionCode() {
+        const parts = window.location.pathname.split('/').filter(Boolean);
+        let raw = '';
+        if (parts[0] === 'listen' && parts[1]) {
+            try { raw = decodeURIComponent(parts[1]); } catch { raw = parts[1]; }
+        } else {
+            const params = new URLSearchParams(window.location.search);
+            raw = params.get('code') || '';
+        }
+        const cleaned = window.AudioUtils
+            ? window.AudioUtils.sanitizeSessionCode(raw)
+            : raw.replace(/\D/g, '').slice(0, 6);
+        return { raw: raw.trim(), code: /^\d{6}$/.test(cleaned) ? cleaned : '' };
+    }
+
+    function init() {
+        loadPrefs();
+
+        el.joinPanel = document.getElementById('joinPanel');
+        el.joinForm = document.getElementById('joinForm');
+        el.joinCodeInput = document.getElementById('joinCodeInput');
+        el.joinError = document.getElementById('joinError');
+        el.sessionPanel = document.getElementById('sessionPanel');
+        el.listenerDock = document.getElementById('listenerDock');
+
+        el.audioUnlockBanner = document.getElementById('audioUnlockBanner');
+        el.audioUnlockBtn = document.getElementById('audioUnlockBtn');
+        el.useCaptionsOnlyBtn = document.getElementById('useCaptionsOnlyBtn');
+
+        el.status = document.getElementById('connectionStatus');
+        el.statusText = document.getElementById('statusText');
+        el.sessionNameDisplay = document.getElementById('sessionNameDisplay');
+        el.sessionCodeDisplay = document.getElementById('sessionCodeDisplay');
+        el.languagePairDisplay = document.getElementById('languagePairDisplay');
+        el.audioPlayingChip = document.getElementById('audioPlayingChip');
+
+        el.teleprompterSpeaker = document.getElementById('teleprompterSpeaker');
+        el.teleprompterText = document.getElementById('teleprompterText');
+        el.teleprompterSource = document.getElementById('teleprompterSource');
+
+        el.muteBtn = document.getElementById('muteBtn');
+        el.muteIcon = document.getElementById('muteIcon');
+        el.volumeSlider = document.getElementById('volumeSlider');
+        el.volumeValue = document.getElementById('volumeValue');
+        el.iosVolumeHint = document.getElementById('iosVolumeHint');
+        el.captionsOnlyBtn = document.getElementById('captionsOnlyBtn');
+        el.bilingualBtn = document.getElementById('bilingualBtn');
+        el.jumpLiveBtn = document.getElementById('jumpLiveBtn');
+        el.queueCount = document.getElementById('queueCount');
+
+        el.transcriptFeed = document.getElementById('transcriptFeed');
+        el.transcriptEmpty = document.getElementById('transcriptEmpty');
+        el.scrollLatestBtn = document.getElementById('scrollLatestBtn');
+        el.fontSmallerBtn = document.getElementById('fontSmallerBtn');
+        el.fontLargerBtn = document.getElementById('fontLargerBtn');
+
+        el.infoMessage = document.getElementById('infoMessage');
+        el.errorMessage = document.getElementById('errorMessage');
+        el.errorText = document.getElementById('errorText');
+        el.retryBtn = document.getElementById('retryBtn');
+        el.changeCodeBtn = document.getElementById('changeCodeBtn');
+        el.audio = document.getElementById('audioPlayer');
+
+        bindEvents();
+        applyVolumeUI();
+        applyCaptionSize();
+        applyCaptionsOnlyUI();
+        applyBilingualUI();
+        detectIosVolumeLimitation();
+
+        const extracted = extractSessionCode();
+        sessionCode = extracted.code;
+        if (!sessionCode) {
+            showJoinPanel(extracted.raw ? 'Room codes are 6 digits (e.g. 482 917). Enter the code shared by your speaker.' : '');
+        } else {
+            startSessionView(sessionCode);
         }
     }
-}
 
-// DOM Elements
-const elements = {
-    status: document.getElementById('connectionStatus'),
-    statusText: document.getElementById('statusText'),
-    sessionCode: document.getElementById('sessionCodeDisplay'),
-    targetLanguage: document.getElementById('targetLanguage'),
-    visualizer: document.getElementById('audioVisualizer'),
-    volumeSlider: document.getElementById('volumeSlider'),
-    volumeValue: document.getElementById('volumeValue'),
-    transcriptText: document.getElementById('liveTranscriptText'),
-    errorMessage: document.getElementById('errorMessage'),
-    audioUnlockOverlay: document.getElementById('audioUnlockOverlay'),
-    audioUnlockBtn: document.getElementById('audioUnlockBtn')
-};
-
-// Initialize
-document.addEventListener('DOMContentLoaded', () => {
-    // Create hidden audio element for playback
-    audioElement = document.createElement('audio');
-    audioElement.setAttribute('playsinline', '');
-    audioElement.setAttribute('webkit-playsinline', '');
-    audioElement.preload = 'auto';
-    document.body.appendChild(audioElement);
-
-    // When audio ends, play next in queue
-    audioElement.addEventListener('ended', () => {
-        console.log("Audio ended");
-        isPlaying = false;
-        if (elements.visualizer) elements.visualizer.classList.remove('active');
-        playNextInQueue();
-    });
-
-    audioElement.addEventListener('error', (e) => {
-        console.error("Audio element error:", audioElement.error);
-        isPlaying = false;
-        playNextInQueue();
-    });
-
-    audioElement.addEventListener('canplaythrough', () => {
-        console.log("Audio can play through");
-    });
-
-    // Get session code from URL
-    const pathParts = window.location.pathname.split('/');
-    if (pathParts.length > 2 && pathParts[2]) {
-        sessionCode = pathParts[2];
-        connectWebSocket(sessionCode);
-    } else {
-        showError("No session code in URL");
-    }
-
-    // Audio unlock - just mark as ready on any tap
-    if (elements.audioUnlockBtn) {
-        const unlockHandler = function (e) {
+    function bindEvents() {
+        el.joinForm.addEventListener('submit', (e) => {
             e.preventDefault();
-            e.stopPropagation();
+            const code = window.AudioUtils
+                ? window.AudioUtils.sanitizeSessionCode(el.joinCodeInput.value)
+                : el.joinCodeInput.value.replace(/\D/g, '').slice(0, 6);
+            if (!/^\d{6}$/.test(code)) {
+                el.joinError.textContent = 'Enter the 6-digit room code shared by your speaker (e.g. 482 917).';
+                el.joinError.classList.add('show');
+                el.joinCodeInput.focus();
+                return;
+            }
+            el.joinError.classList.remove('show');
+            window.location.href = `/listen/${encodeURIComponent(code)}`;
+        });
+
+        el.audioUnlockBtn.addEventListener('click', () => {
+            captionsOnly = false;
+            savePrefs();
+            applyCaptionsOnlyUI();
             unlockAudio();
-        };
-        elements.audioUnlockBtn.addEventListener('click', unlockHandler);
-        elements.audioUnlockBtn.addEventListener('touchend', unlockHandler);
-    }
+        });
 
-    // Also unlock on any tap on the overlay itself
-    if (elements.audioUnlockOverlay) {
-        elements.audioUnlockOverlay.addEventListener('click', unlockAudio);
-        elements.audioUnlockOverlay.addEventListener('touchend', unlockAudio);
-    }
+        el.useCaptionsOnlyBtn.addEventListener('click', () => {
+            captionsOnly = true;
+            savePrefs();
+            applyCaptionsOnlyUI();
+            el.audioUnlockBanner.classList.add('hidden');
+            flushQueueAsCaptions();
+        });
 
-    // Volume control
-    if (elements.volumeSlider) {
-        elements.volumeSlider.addEventListener('input', (e) => {
-            const val = e.target.value;
-            elements.volumeValue.textContent = `${val}%`;
-            if (audioElement) {
-                audioElement.volume = val / 100;
+        el.muteBtn.addEventListener('click', () => {
+            isMuted = !isMuted;
+            if (!isMuted && savedVolume === 0) savedVolume = 80;
+            applyVolumeUI();
+            savePrefs();
+        });
+
+        el.volumeSlider.addEventListener('input', (e) => {
+            const val = Number(e.target.value);
+            savedVolume = val;
+            isMuted = val === 0;
+            applyVolumeUI();
+            savePrefs();
+        });
+
+        el.captionsOnlyBtn.addEventListener('click', () => {
+            captionsOnly = !captionsOnly;
+            savePrefs();
+            applyCaptionsOnlyUI();
+            if (captionsOnly) {
+                stopCurrentPlayback();
+                el.audioUnlockBanner.classList.add('hidden');
+                flushQueueAsCaptions();
+            } else if (!audioUnlocked) {
+                unlockAudio();
             }
         });
-        // Set initial volume
-        if (audioElement) {
-            audioElement.volume = elements.volumeSlider.value / 100;
+
+        el.bilingualBtn.addEventListener('click', () => {
+            showBilingual = !showBilingual;
+            savePrefs();
+            applyBilingualUI();
+        });
+
+        el.jumpLiveBtn.addEventListener('click', () => {
+            if (pendingAudioQueue.length > 1) {
+                const dropped = pendingAudioQueue.splice(0, pendingAudioQueue.length - 1);
+                dropped.forEach((item) => {
+                    if (item.text) appendTranscriptEntry(item.text, item.original, item.speaker, false);
+                });
+            }
+            updateQueueBadge();
+            if (!isPlaying && audioUnlocked && !captionsOnly) {
+                playNextInQueue();
+            }
+        });
+
+        el.fontSmallerBtn.addEventListener('click', () => {
+            captionSizeRem = Math.max(0.85, Number((captionSizeRem - 0.1).toFixed(2)));
+            applyCaptionSize();
+            savePrefs();
+        });
+
+        el.fontLargerBtn.addEventListener('click', () => {
+            captionSizeRem = Math.min(1.75, Number((captionSizeRem + 0.1).toFixed(2)));
+            applyCaptionSize();
+            savePrefs();
+        });
+
+        el.transcriptFeed.addEventListener('scroll', () => {
+            const distanceFromBottom = el.transcriptFeed.scrollHeight - el.transcriptFeed.scrollTop - el.transcriptFeed.clientHeight;
+            autoScroll = distanceFromBottom < 44;
+            el.scrollLatestBtn.classList.toggle('hidden', autoScroll);
+        });
+
+        el.scrollLatestBtn.addEventListener('click', () => {
+            autoScroll = true;
+            el.transcriptFeed.scrollTop = el.transcriptFeed.scrollHeight;
+            el.scrollLatestBtn.classList.add('hidden');
+        });
+
+        el.retryBtn.addEventListener('click', () => {
+            if (!sessionCode) return;
+            clearTimeout(reconnectTimeout);
+            reconnectAttempt = 0;
+            shouldReconnect = true;
+            hideBanners();
+            connectWebSocket(sessionCode);
+        });
+
+        el.changeCodeBtn.addEventListener('click', () => {
+            disconnectWebSocket();
+            showJoinPanel();
+        });
+
+        el.audio.addEventListener('ended', () => {
+            cleanupCurrentAudio();
+            isPlaying = false;
+            updateQueueBadge();
+            playNextInQueue();
+        });
+
+        el.audio.addEventListener('error', () => {
+            cleanupCurrentAudio();
+            isPlaying = false;
+            updateQueueBadge();
+            playNextInQueue();
+        });
+
+        window.addEventListener('online', () => {
+            if (sessionCode && shouldReconnect && !isConnected) {
+                clearTimeout(reconnectTimeout);
+                reconnectAttempt = 0;
+                connectWebSocket(sessionCode);
+            }
+        });
+
+        window.addEventListener('offline', () => {
+            setStatus('offline', 'Offline — waiting for network');
+        });
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+                if (isConnected) requestWakeLock();
+                if (sessionCode && shouldReconnect && (!websocket || websocket.readyState === WebSocket.CLOSED)) {
+                    clearTimeout(reconnectTimeout);
+                    reconnectAttempt = 0;
+                    connectWebSocket(sessionCode);
+                }
+            }
+        });
+    }
+
+    function detectIosVolumeLimitation() {
+        const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        if (isIOS && el.iosVolumeHint) {
+            el.iosVolumeHint.classList.remove('hidden');
         }
     }
-});
 
-function unlockAudio() {
-    console.log("Unlock audio requested");
-
-    // Just mark as unlocked - actual play will happen with real audio
-    audioUnlocked = true;
-
-    // Hide overlay immediately
-    if (elements.audioUnlockOverlay) {
-        elements.audioUnlockOverlay.style.display = 'none';
+    function applyVolumeUI() {
+        el.volumeSlider.value = String(isMuted ? 0 : savedVolume);
+        el.volumeValue.textContent = isMuted ? 'Muted' : `${savedVolume}%`;
+        el.muteBtn.setAttribute('aria-pressed', String(isMuted));
+        el.muteBtn.setAttribute('aria-label', isMuted ? 'Unmute audio' : 'Mute audio');
+        if (window.RTTheme) {
+            el.muteIcon.innerHTML = window.RTTheme.svg(isMuted || savedVolume === 0 ? 'volume-x' : 'volume', 16);
+        }
+        if (el.audio) {
+            el.audio.muted = isMuted;
+            try {
+                el.audio.volume = Math.max(0, Math.min(1, savedVolume / 100));
+            } catch {}
+        }
     }
 
-    console.log("Audio marked as unlocked, queue has", pendingAudioQueue.length, "items");
-
-    // Try to play queued audio
-    if (pendingAudioQueue.length > 0) {
-        playNextInQueue();
-    }
-}
-
-function playNextInQueue() {
-    if (isPlaying || pendingAudioQueue.length === 0) {
-        return;
+    function applyCaptionSize() {
+        el.transcriptFeed.style.setProperty('--caption-size', `${captionSizeRem}rem`);
     }
 
-    // Check if initial buffer is ready
-    if (!initialBufferFilled) {
-        if (pendingAudioQueue.length >= MIN_INITIAL_BUFFER) {
-            initialBufferFilled = true;
-            console.log(`Initial buffer filled (${MIN_INITIAL_BUFFER} segments), starting playback`);
-            updateBufferStatus();
+    function applyCaptionsOnlyUI() {
+        el.captionsOnlyBtn.setAttribute('aria-pressed', String(captionsOnly));
+        el.captionsOnlyBtn.classList.toggle('btn-primary', captionsOnly);
+        el.captionsOnlyBtn.classList.toggle('btn-secondary', !captionsOnly);
+    }
+
+    function applyBilingualUI() {
+        el.bilingualBtn.setAttribute('aria-pressed', String(showBilingual));
+        el.bilingualBtn.classList.toggle('btn-primary', showBilingual);
+        el.bilingualBtn.classList.toggle('btn-secondary', !showBilingual);
+        el.transcriptFeed.querySelectorAll('.transcript-source-text').forEach((node) => {
+            node.classList.toggle('hidden', !showBilingual);
+        });
+        if (el.teleprompterSource) {
+            el.teleprompterSource.classList.toggle('hidden', !showBilingual || !el.teleprompterSource.textContent);
+        }
+    }
+
+    function showJoinPanel(initialError) {
+        el.sessionPanel.classList.add('hidden');
+        el.listenerDock.classList.add('hidden');
+        el.joinPanel.classList.remove('hidden');
+        if (initialError) {
+            el.joinError.textContent = initialError;
+            el.joinError.classList.add('show');
         } else {
-            // Still buffering, don't play yet
-            console.log(`Buffering... ${pendingAudioQueue.length}/${MIN_INITIAL_BUFFER}`);
-            updateBufferStatus();
-            return;
+            el.joinError.classList.remove('show');
+        }
+        el.joinCodeInput.focus();
+    }
+
+    function startSessionView(code) {
+        el.joinPanel.classList.add('hidden');
+        el.sessionPanel.classList.remove('hidden');
+        el.listenerDock.classList.remove('hidden');
+        el.sessionCodeDisplay.textContent = formatCode(code);
+        if (el.sessionNameDisplay) {
+            el.sessionNameDisplay.textContent = '';
+            el.sessionNameDisplay.classList.add('hidden');
+        }
+
+        if (captionsOnly) {
+            el.audioUnlockBanner.classList.add('hidden');
+        }
+
+        setupMediaSession(code);
+        connectWebSocket(code);
+    }
+
+    async function unlockAudio() {
+        el.audioUnlockBtn.disabled = true;
+        const ok = window.AudioUtils
+            ? await window.AudioUtils.unlockAudioElement(el.audio)
+            : true;
+        el.audioUnlockBtn.disabled = false;
+
+        audioUnlocked = ok || true;
+        el.audioUnlockBanner.classList.add('hidden');
+
+        if (!isPlaying && pendingAudioQueue.length > 0 && !captionsOnly) {
+            playNextInQueue();
         }
     }
 
-    const item = pendingAudioQueue.shift();
-    playAudioInternal(item.audio, item.text, item.speaker);
-    updateBufferStatus();
-}
-
-function updateBufferStatus() {
-    // Show buffer status in UI
-    if (elements.statusText && isConnected) {
-        if (!audioUnlocked) {
-            elements.statusText.textContent = 'Tap to enable audio';
-        } else if (!initialBufferFilled && pendingAudioQueue.length > 0) {
-            elements.statusText.textContent = `Buffering... (${pendingAudioQueue.length}/${MIN_INITIAL_BUFFER})`;
-        } else if (isPlaying) {
-            const queueSize = pendingAudioQueue.length;
-            elements.statusText.textContent = queueSize > 0 ? `LIVE (${queueSize} queued)` : 'LIVE';
-        } else {
-            elements.statusText.textContent = 'LIVE';
-        }
+    function setStatus(kind, text) {
+        el.status.className = `status-pill ${kind}`;
+        el.statusText.textContent = text;
     }
-}
 
-function showError(message) {
-    if (elements.status) elements.status.className = 'listener-status offline';
-    if (elements.statusText) elements.statusText.textContent = 'Error';
-    if (elements.errorMessage) {
-        elements.errorMessage.textContent = message;
-        elements.errorMessage.classList.remove('hidden');
+    function hideBanners() {
+        el.infoMessage.classList.remove('show');
+        el.errorMessage.classList.remove('show');
     }
-}
 
-function connectWebSocket(code) {
-    if (reconnectTimeout) {
+    function showInfo(msg) {
+        el.errorMessage.classList.remove('show');
+        el.infoMessage.textContent = msg;
+        el.infoMessage.classList.add('show');
+    }
+
+    function showError(msg) {
+        el.infoMessage.classList.remove('show');
+        el.errorText.textContent = msg;
+        el.errorMessage.classList.add('show');
+    }
+
+    function disconnectWebSocket() {
+        shouldReconnect = false;
         clearTimeout(reconnectTimeout);
-        reconnectTimeout = null;
-    }
-
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws/listener/${code}`;
-
-    debugLog(`Connecting to ${wsUrl}...`);
-    websocket = new WebSocket(wsUrl);
-
-    websocket.onopen = () => {
-        debugLog("WebSocket connected!");
-        if (elements.status) elements.status.className = 'listener-status connecting';
-        if (elements.statusText) elements.statusText.textContent = 'Connected - Waiting for speaker...';
-        if (elements.errorMessage) elements.errorMessage.classList.add('hidden');
-        isConnected = true;
-    };
-
-    websocket.onmessage = async (event) => {
-        const data = JSON.parse(event.data);
-        debugLog(`Message: ${data.type}`);
-
-        if (data.type === 'session_info') {
-            updateSessionInfo(data.session);
-        }
-        else if (data.type === 'audio') {
-            // Queue audio with its associated text (text will be shown when audio plays)
-            playAudio(data.data, data.text, data.speaker_name);
-        }
-        else if (data.type === 'status') {
-            if (data.is_live === false) {
-                if (elements.status) elements.status.className = 'listener-status connecting';
-                if (elements.statusText) elements.statusText.textContent = data.message || 'Waiting for speaker...';
-                if (elements.visualizer) elements.visualizer.classList.remove('active');
-            } else if (data.is_live === true) {
-                if (elements.status) elements.status.className = 'listener-status live';
-                if (elements.statusText) elements.statusText.textContent = 'LIVE';
-            }
-        }
-    };
-
-    websocket.onclose = (event) => {
-        debugLog(`WebSocket closed: ${event.code} ${event.reason}`);
-        isConnected = false;
-
-        // 4000: the code in the link is not valid - retrying will never help
-        if (event.code === 4000) {
-            showError('This link is not valid. Please check it and try again.');
-            return;
-        }
-
-        // 4004: no session with this code yet - usually the speaker has not started
-        if (event.code === 4004) {
-            if (elements.status) elements.status.className = 'listener-status connecting';
-            if (elements.statusText) elements.statusText.textContent = 'Waiting for the session to start...';
-            if (elements.errorMessage) {
-                elements.errorMessage.textContent = "This session hasn't started yet. You'll be connected automatically when it begins. If it never does, check the link.";
-                elements.errorMessage.classList.remove('hidden');
-            }
-            reconnectTimeout = setTimeout(() => {
-                if (!isConnected) connectWebSocket(code);
-            }, 5000);
-            return;
-        }
-
-        if (elements.status) elements.status.className = 'listener-status offline';
-        if (elements.statusText) elements.statusText.textContent = 'Disconnected';
-
-        // Reconnect with short delay
-        reconnectTimeout = setTimeout(() => {
-            if (!isConnected) {
-                if (elements.statusText) elements.statusText.textContent = 'Reconnecting...';
-                connectWebSocket(code);
-            }
-        }, 2000);
-    };
-
-    websocket.onerror = (error) => {
-        console.error("WebSocket error:", error);
-    };
-
-    // Send periodic heartbeat to keep connection alive
-    const heartbeatInterval = setInterval(() => {
-        if (websocket.readyState === WebSocket.OPEN) {
-            websocket.send("ping");
-        } else {
-            clearInterval(heartbeatInterval);
-        }
-    }, 25000);
-
-    // Clean up on close
-    websocket.addEventListener('close', () => {
         clearInterval(heartbeatInterval);
-    });
-}
-
-function updateSessionInfo(session) {
-    if (elements.sessionCode) elements.sessionCode.textContent = session.id;
-    if (elements.targetLanguage) {
-        elements.targetLanguage.textContent = session.target_lang_name || getLanguageName(session.target_lang);
-    }
-
-    if (session.is_live) {
-        if (elements.status) elements.status.className = 'listener-status live';
-        if (elements.statusText) elements.statusText.textContent = 'LIVE';
-    } else {
-        if (elements.status) elements.status.className = 'listener-status connecting';
-        if (elements.statusText) elements.statusText.textContent = 'Waiting for speaker...';
-    }
-}
-
-function playAudio(base64Data, text, speakerName) {
-    // Queue the audio with its associated text
-    pendingAudioQueue.push({ audio: base64Data, text: text, speaker: speakerName });
-    debugLog(`Audio queued (${pendingAudioQueue.length} in queue)`);
-
-    // Limit queue size
-    if (pendingAudioQueue.length > 10) {
-        pendingAudioQueue.shift();
-    }
-
-    // Update buffer status in UI
-    updateBufferStatus();
-
-    // If audio is unlocked and not currently playing, try to start playback
-    if (audioUnlocked && !isPlaying) {
-        playNextInQueue();
-    }
-}
-
-function playAudioInternal(base64Data, text, speakerName) {
-    if (!audioElement) {
-        console.warn("No audio element");
-        return;
-    }
-
-    // Display the text when audio starts playing (synced with audio)
-    if (text && elements.transcriptText) {
-        elements.transcriptText.textContent = ''; // Clear
-
-        if (speakerName) {
-            const strong = document.createElement('strong');
-            strong.style.color = 'var(--primary)';
-            strong.textContent = `[${speakerName}]`;
-            elements.transcriptText.appendChild(strong);
-            elements.transcriptText.appendChild(document.createTextNode(` ${text}`));
-        } else {
-            elements.transcriptText.textContent = text;
+        releaseWakeLock();
+        if (websocket) {
+            try { websocket.close(); } catch {}
+            websocket = null;
         }
+        stopCurrentPlayback();
+        pendingAudioQueue = [];
+        updateQueueBadge();
     }
 
-    try {
-        // Create a Blob from base64 and use Object URL (better iOS support)
-        const byteCharacters = atob(base64Data);
-        const byteNumbers = new Array(byteCharacters.length);
-        for (let i = 0; i < byteCharacters.length; i++) {
-            byteNumbers[i] = byteCharacters.charCodeAt(i);
+    function connectWebSocket(code) {
+        clearTimeout(reconnectTimeout);
+        clearInterval(heartbeatInterval);
+
+        if (websocket) {
+            try { websocket.close(); } catch {}
         }
-        const byteArray = new Uint8Array(byteNumbers);
-        const blob = new Blob([byteArray], { type: 'audio/mpeg' });
-        const audioUrl = URL.createObjectURL(blob);
 
-        isPlaying = true;
-        if (elements.visualizer) elements.visualizer.classList.add('active');
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${protocol}//${window.location.host}/ws/listener/${encodeURIComponent(code)}`;
 
-        // Set source and play
-        audioElement.src = audioUrl;
-        audioElement.volume = elements.volumeSlider ? elements.volumeSlider.value / 100 : 0.8;
+        setStatus('connecting', reconnectAttempt > 0 ? `Reconnecting (${reconnectAttempt})...` : 'Connecting...');
 
-        const playPromise = audioElement.play();
+        websocket = new WebSocket(wsUrl);
 
-        if (playPromise !== undefined) {
-            playPromise.then(() => {
-                console.log("Playing audio successfully");
-            }).catch(err => {
-                console.error("Play failed:", err.name, err.message);
-                isPlaying = false;
-                if (elements.visualizer) elements.visualizer.classList.remove('active');
+        websocket.onopen = () => {
+            isConnected = true;
+            reconnectAttempt = 0;
+            hideBanners();
+            setStatus('connecting', 'Connected — waiting for speaker');
+            requestWakeLock();
 
-                // If it's a user interaction required error, show the overlay again
-                if (err.name === 'NotAllowedError') {
-                    audioUnlocked = false;
-                    if (elements.audioUnlockOverlay) {
-                        elements.audioUnlockOverlay.style.display = 'flex';
-                    }
+            heartbeatInterval = setInterval(() => {
+                if (websocket && websocket.readyState === WebSocket.OPEN) {
+                    websocket.send('ping');
+                }
+            }, 25000);
+        };
+
+        websocket.onmessage = (event) => {
+            if (event.data === 'pong') return;
+
+            let data;
+            try {
+                data = JSON.parse(event.data);
+            } catch {
+                return;
+            }
+
+            if (data.type === 'ping' || data.type === 'pong') return;
+
+            if (data.type === 'session_info' && data.session) {
+                updateSessionInfo(data.session);
+            } else if (data.type === 'audio') {
+                handleIncomingAudio(data.data, data.text, data.original || '', data.speaker_name);
+            } else if (data.type === 'status') {
+                isSessionLive = Boolean(data.is_live);
+                if (!isSessionLive) {
+                    setStatus('connecting', data.message || 'Host paused — waiting');
+                    el.audioPlayingChip.classList.add('hidden');
                 } else {
-                    // Other error, try next
-                    setTimeout(playNextInQueue, 100);
+                    hideBanners();
+                    setStatus('live', 'Live');
+                }
+            }
+        };
+
+        websocket.onclose = (event) => {
+            isConnected = false;
+            clearInterval(heartbeatInterval);
+            el.audioPlayingChip.classList.add('hidden');
+            releaseWakeLock();
+
+            pendingAudioQueue = [];
+            updateQueueBadge();
+
+            if (!shouldReconnect) return;
+
+            if (event.code === 4000) {
+                setStatus('offline', 'Invalid code');
+                showError('This room link is not valid. Enter the 6-digit code shared by your speaker.');
+                return;
+            }
+
+            if (event.code === 4004) {
+                setStatus('offline', 'Room not found');
+                showError(`No active session found for code ${formatCode(sessionCode)}. Check the 6-digit code or ask the speaker for a new one.`);
+                return;
+            }
+
+            if (event.code === 4029) {
+                setStatus('offline', 'Unavailable');
+                showError(event.reason || 'Too many attempts or this room is full. Wait a minute and try again.');
+                return;
+            }
+
+            setStatus('offline', 'Disconnected');
+            if (!navigator.onLine) {
+                showError('You appear to be offline. Waiting for your network connection.');
+                return;
+            }
+            const delay = Math.min(15000, 2000 * Math.pow(2, Math.min(reconnectAttempt, 3)));
+            reconnectAttempt++;
+            showInfo(`Connection dropped. Reconnecting in ${Math.round(delay / 1000)}s...`);
+            scheduleReconnect(delay);
+        };
+
+        websocket.onerror = () => {};
+    }
+
+    function scheduleReconnect(delayMs) {
+        clearTimeout(reconnectTimeout);
+        reconnectTimeout = setTimeout(() => {
+            if (!isConnected && shouldReconnect && sessionCode) {
+                connectWebSocket(sessionCode);
+            }
+        }, delayMs);
+    }
+
+    function updateSessionInfo(session) {
+        if (session.id) el.sessionCodeDisplay.textContent = formatCode(session.id);
+        if (el.sessionNameDisplay) {
+            const name = typeof session.name === 'string' ? session.name.trim() : '';
+            el.sessionNameDisplay.textContent = name;
+            el.sessionNameDisplay.classList.toggle('hidden', !name);
+            if (name) {
+                document.title = `${name} — Listen`;
+                setupMediaSession(session.id || sessionCode, name);
+            }
+        }
+        const src = session.source_lang_name || '';
+        const tgt = session.target_lang_name || '';
+        if (src && tgt) {
+            el.languagePairDisplay.textContent = `${src} to ${tgt}`;
+        } else if (tgt) {
+            el.languagePairDisplay.textContent = `Listening in ${tgt}`;
+        }
+        isSessionLive = Boolean(session.is_live);
+        if (isSessionLive) {
+            hideBanners();
+            setStatus('live', 'Live');
+        } else {
+            setStatus('connecting', 'Connected — waiting for speaker');
+        }
+    }
+
+    function updateTeleprompter(text, original, speakerName) {
+        if (!text) return;
+        el.teleprompterSpeaker.textContent = speakerName && speakerName !== 'Speaker' ? speakerName : 'Live stage caption';
+        el.teleprompterText.textContent = text;
+        el.teleprompterSource.textContent = original || '';
+        el.teleprompterSource.classList.toggle('hidden', !showBilingual || !original);
+    }
+
+    function handleIncomingAudio(base64Audio, text, original, speakerName) {
+        if (isSessionLive) setStatus('live', 'Live');
+
+        if (captionsOnly) {
+            updateTeleprompter(text, original, speakerName);
+            if (text) appendTranscriptEntry(text, original, speakerName, false);
+            return;
+        }
+
+        if (!audioUnlocked) {
+            updateTeleprompter(text, original, speakerName);
+            if (text) appendTranscriptEntry(text, original, speakerName, false);
+            if (pendingAudioQueue.length >= 3) pendingAudioQueue.shift();
+            pendingAudioQueue.push({ audio: base64Audio, text: '', original: '', speaker: speakerName });
+            updateQueueBadge();
+            el.audioUnlockBanner.classList.remove('hidden');
+            return;
+        }
+
+        if (pendingAudioQueue.length >= MAX_QUEUE_SIZE) {
+            const dropped = pendingAudioQueue.shift();
+            if (dropped && dropped.text) {
+                appendTranscriptEntry(dropped.text, dropped.original, dropped.speaker, false);
+            }
+        }
+
+        pendingAudioQueue.push({ audio: base64Audio, text, original, speaker: speakerName });
+        updateQueueBadge();
+
+        if (!isPlaying) {
+            playNextInQueue();
+        }
+    }
+
+    function flushQueueAsCaptions() {
+        while (pendingAudioQueue.length > 0) {
+            const item = pendingAudioQueue.shift();
+            if (item.text) {
+                updateTeleprompter(item.text, item.original, item.speaker);
+                appendTranscriptEntry(item.text, item.original, item.speaker, false);
+            }
+        }
+        updateQueueBadge();
+    }
+
+    function updateQueueBadge() {
+        const count = pendingAudioQueue.length;
+        el.queueCount.textContent = String(count);
+        el.jumpLiveBtn.classList.toggle('hidden', count < 2 || captionsOnly);
+    }
+
+    function cleanupCurrentAudio() {
+        if (currentObjectUrl) {
+            URL.revokeObjectURL(currentObjectUrl);
+            currentObjectUrl = null;
+        }
+        el.audioPlayingChip.classList.add('hidden');
+        if (activeTranscriptEntry) {
+            activeTranscriptEntry.classList.remove('is-playing');
+            activeTranscriptEntry = null;
+        }
+    }
+
+    function stopCurrentPlayback() {
+        try {
+            el.audio.pause();
+            el.audio.removeAttribute('src');
+            el.audio.load();
+        } catch {}
+        cleanupCurrentAudio();
+        isPlaying = false;
+    }
+
+    function playNextInQueue() {
+        if (isPlaying || captionsOnly || pendingAudioQueue.length === 0) return;
+
+        if (!audioUnlocked) {
+            el.audioUnlockBanner.classList.remove('hidden');
+            return;
+        }
+
+        const item = pendingAudioQueue.shift();
+        updateQueueBadge();
+        isPlaying = true;
+
+        let url;
+        try {
+            url = window.AudioUtils
+                ? window.AudioUtils.base64ToBlobUrl(item.audio, 'audio/mpeg')
+                : `data:audio/mpeg;base64,${item.audio}`;
+        } catch {
+            if (item.text) {
+                updateTeleprompter(item.text, item.original, item.speaker);
+                appendTranscriptEntry(item.text, item.original, item.speaker, false);
+            }
+            isPlaying = false;
+            playNextInQueue();
+            return;
+        }
+
+        cleanupCurrentAudio();
+        if (url.startsWith('blob:')) currentObjectUrl = url;
+
+        if (item.text) {
+            updateTeleprompter(item.text, item.original, item.speaker);
+            activeTranscriptEntry = appendTranscriptEntry(item.text, item.original, item.speaker, true);
+        }
+
+        el.audio.src = url;
+        el.audio.muted = isMuted;
+        try {
+            el.audio.volume = Math.max(0, Math.min(1, savedVolume / 100));
+        } catch {}
+        el.audioPlayingChip.classList.remove('hidden');
+
+        const playPromise = el.audio.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+            playPromise.catch((err) => {
+                if (err && err.name === 'NotAllowedError') {
+                    cleanupCurrentAudio();
+                    isPlaying = false;
+                    audioUnlocked = false;
+                    pendingAudioQueue.unshift({ audio: item.audio, text: '', original: '', speaker: item.speaker });
+                    updateQueueBadge();
+                    el.audioUnlockBanner.classList.remove('hidden');
+                } else {
+                    cleanupCurrentAudio();
+                    isPlaying = false;
+                    playNextInQueue();
                 }
             });
         }
-
-        // Clean up blob URL after playback
-        audioElement.addEventListener('ended', () => {
-            URL.revokeObjectURL(audioUrl);
-        }, { once: true });
-
-    } catch (err) {
-        console.error("Error in playAudioInternal:", err);
-        isPlaying = false;
     }
-}
 
-function getLanguageName(code) {
-    const langs = {
-        "en": "English", "es": "Spanish", "fr": "French", "de": "German",
-        "it": "Italian", "pt": "Portuguese", "ru": "Russian", "zh": "Chinese",
-        "ja": "Japanese", "ko": "Korean", "ar": "Arabic", "tr": "Turkish"
-    };
-    return langs[code] || code;
-}
+    function appendTranscriptEntry(text, original, speakerName, highlightPlaying) {
+        if (!text) return null;
+        if (el.transcriptEmpty) {
+            el.transcriptEmpty.remove();
+            el.transcriptEmpty = null;
+        }
+
+        const entry = document.createElement('div');
+        entry.className = highlightPlaying ? 'transcript-entry is-playing' : 'transcript-entry';
+
+        if (speakerName && speakerName !== 'Speaker') {
+            const meta = document.createElement('div');
+            meta.className = 'transcript-meta';
+            meta.textContent = speakerName;
+            entry.appendChild(meta);
+        }
+
+        const body = document.createElement('div');
+        body.className = 'transcript-translated-text';
+        body.textContent = text;
+        entry.appendChild(body);
+
+        const src = document.createElement('div');
+        src.className = 'transcript-source-text';
+        src.textContent = original || '';
+        src.classList.toggle('hidden', !showBilingual || !original);
+        entry.appendChild(src);
+
+        el.transcriptFeed.appendChild(entry);
+
+        while (el.transcriptFeed.children.length > MAX_HISTORY_ITEMS) {
+            el.transcriptFeed.removeChild(el.transcriptFeed.firstElementChild);
+        }
+
+        if (autoScroll) {
+            el.transcriptFeed.scrollTop = el.transcriptFeed.scrollHeight;
+        } else {
+            el.scrollLatestBtn.classList.remove('hidden');
+        }
+
+        return entry;
+    }
+
+    async function requestWakeLock() {
+        if (!('wakeLock' in navigator) || wakeLockSentinel) return;
+        try {
+            wakeLockSentinel = await navigator.wakeLock.request('screen');
+            wakeLockSentinel.addEventListener('release', () => { wakeLockSentinel = null; });
+        } catch {}
+    }
+
+    function releaseWakeLock() {
+        if (wakeLockSentinel) {
+            wakeLockSentinel.release().catch(() => {});
+            wakeLockSentinel = null;
+        }
+    }
+
+    function setupMediaSession(code, sessionName) {
+        if (!('mediaSession' in navigator)) return;
+        try {
+            const label = sessionName ? `${sessionName} (${formatCode(code)})` : `Live Translation (${formatCode(code)})`;
+            navigator.mediaSession.metadata = new MediaMetadata({
+                title: label,
+                artist: 'Realtime Translator'
+            });
+            navigator.mediaSession.setActionHandler('pause', () => {
+                isMuted = true;
+                applyVolumeUI();
+                savePrefs();
+            });
+            navigator.mediaSession.setActionHandler('play', () => {
+                isMuted = false;
+                applyVolumeUI();
+                savePrefs();
+            });
+        } catch {}
+    }
+
+    document.addEventListener('DOMContentLoaded', init);
+})();

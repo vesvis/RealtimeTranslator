@@ -3,454 +3,852 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Realtime Translator</title>
+    <meta name="theme-color" content="#13161b">
+    <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
     <link rel="manifest" href="/static/manifest.json">
-    <meta name="theme-color" content="#6366f1">
-    <meta name="description" content="Real-time speech translation. Host broadcasts or personal use.">
-
-    <!-- Fonts -->
+    <script src="/static/js/theme.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400&family=Fira+Code:wght@400;500&family=IBM+Plex+Mono:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/styles.css">
     <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        :root {
-            --bg-primary: #0a0a12;
-            --bg-secondary: #12121f;
-            --bg-card: rgba(25, 25, 45, 0.7);
-            --accent-purple: #6366f1;
-            --accent-violet: #8b5cf6;
-            --accent-pink: #ec4899;
-            --text-primary: #f3f4f6;
-            --text-secondary: #9ca3af;
-            --text-muted: #6b7280;
-            --border-subtle: rgba(99, 102, 241, 0.2);
-            --glow-purple: rgba(99, 102, 241, 0.4);
-        }
-
-        body {
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-            background: linear-gradient(135deg, var(--bg-primary) 0%, var(--bg-secondary) 50%, #1a1a2e 100%);
-            color: var(--text-primary);
-            min-height: 100vh;
+        .home-body {
+            max-width: 1080px;
+            margin: 0 auto;
+            padding: 36px calc(24px + var(--safe-right)) calc(56px + var(--safe-bottom)) calc(24px + var(--safe-left));
             display: flex;
             flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            padding: 20px;
-            overflow-x: hidden;
-        }
-
-        /* Animated background orbs */
-        .bg-orb {
-            position: fixed;
-            border-radius: 50%;
-            filter: blur(80px);
-            opacity: 0.5;
-            pointer-events: none;
-            z-index: 0;
-        }
-
-        .bg-orb-1 {
-            width: 400px;
-            height: 400px;
-            background: var(--accent-purple);
-            top: -100px;
-            right: -100px;
-            animation: float 8s ease-in-out infinite;
-        }
-
-        .bg-orb-2 {
-            width: 300px;
-            height: 300px;
-            background: var(--accent-violet);
-            bottom: -50px;
-            left: -50px;
-            animation: float 10s ease-in-out infinite reverse;
-        }
-
-        @keyframes float {
-
-            0%,
-            100% {
-                transform: translate(0, 0);
-            }
-
-            50% {
-                transform: translate(30px, -30px);
-            }
-        }
-
-        .container {
-            position: relative;
-            z-index: 1;
-            max-width: 900px;
-            width: 100%;
-            text-align: center;
-        }
-
-        /* Header */
-        .header {
-            margin-bottom: 60px;
-        }
-
-        .logo {
-            font-size: 3rem;
-            margin-bottom: 16px;
-        }
-
-        h1 {
-            font-size: 2.5rem;
-            font-weight: 800;
-            background: linear-gradient(135deg, var(--text-primary) 0%, var(--accent-purple) 100%);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
-            margin-bottom: 12px;
-            letter-spacing: -0.02em;
-        }
-
-        .tagline {
-            font-size: 1.1rem;
-            color: var(--text-secondary);
-            font-weight: 500;
-        }
-
-        /* Mode Cards */
-        .mode-cards {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
             gap: 24px;
-            margin-bottom: 40px;
         }
 
-        .mode-card {
-            background: var(--bg-card);
-            backdrop-filter: blur(20px);
-            border: 1px solid var(--border-subtle);
-            border-radius: 24px;
-            padding: 40px 32px;
-            text-decoration: none;
-            color: inherit;
-            transition: all 0.3s ease;
-            position: relative;
-            overflow: hidden;
-        }
-
-        .mode-card::before {
-            content: '';
-            position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            height: 2px;
-            background: linear-gradient(90deg, var(--accent-purple), var(--accent-violet), var(--accent-pink));
-            opacity: 0;
-            transition: opacity 0.3s ease;
-        }
-
-        .mode-card:hover {
-            transform: translateY(-4px);
-            border-color: var(--accent-purple);
-            box-shadow: 0 20px 40px rgba(99, 102, 241, 0.2);
-        }
-
-        .mode-card:hover::before {
-            opacity: 1;
-        }
-
-        .mode-icon {
-            font-size: 3.5rem;
-            margin-bottom: 20px;
-            display: block;
-        }
-
-        .mode-title {
-            font-size: 1.5rem;
-            font-weight: 700;
-            margin-bottom: 12px;
-            color: var(--text-primary);
-        }
-
-        .mode-description {
-            font-size: 0.95rem;
-            color: var(--text-secondary);
-            line-height: 1.6;
-        }
-
-        .mode-badge {
-            display: inline-block;
-            margin-top: 20px;
-            padding: 6px 14px;
-            background: rgba(99, 102, 241, 0.15);
-            border: 1px solid rgba(99, 102, 241, 0.3);
-            border-radius: 20px;
-            font-size: 0.8rem;
-            font-weight: 600;
-            color: var(--accent-purple);
-        }
-
-        /* Settings Link */
-        .settings-link {
-            display: inline-flex;
+        /* Header: clear typographic anchor + single-surface account control */
+        .home-top {
+            display: flex;
             align-items: center;
-            gap: 8px;
-            color: var(--text-muted);
-            text-decoration: none;
-            font-size: 0.95rem;
-            font-weight: 500;
-            padding: 12px 24px;
-            border-radius: 12px;
-            transition: all 0.2s ease;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 14px 24px;
         }
 
-        .settings-link:hover {
-            color: var(--text-primary);
-            background: rgba(255, 255, 255, 0.05);
+        .home-heading h1 {
+            font-family: var(--font-display);
+            font-size: 2rem;
+            font-weight: 700;
+            letter-spacing: -0.025em;
+            line-height: 1.15;
+            color: var(--ink-primary);
+            text-wrap: balance;
+            margin-bottom: 6px;
         }
 
-        /* Auth UI */
-        .auth-container {
-            position: fixed;
-            top: 20px;
-            right: 20px;
-            z-index: 100;
+        :root[data-direction="editorial"] .home-heading h1 {
+            font-size: 2.15rem;
+            letter-spacing: -0.015em;
         }
 
-        .user-info {
+        .home-heading p {
+            color: var(--ink-secondary);
+            font-size: 0.96rem;
+            line-height: 1.45;
+            max-width: 68ch;
+            text-wrap: pretty;
+        }
+
+        .auth-pill-row {
             display: flex;
             align-items: center;
             gap: 10px;
-            padding: 8px 16px;
-            background: var(--bg-card);
-            border: 1px solid var(--border-subtle);
-            border-radius: 30px;
-            backdrop-filter: blur(10px);
+        }
+
+        .user-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            min-height: 40px;
+            padding: 4px 6px 4px 10px;
+            background: var(--surface-primary);
+            border: 1px solid var(--line-subtle);
+            border-radius: var(--radius-md);
+        }
+
+        :root[data-direction="studio"] .user-chip {
+            background: var(--surface-raised);
+            border-color: var(--line-control);
+        }
+
+        .user-identity {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
         }
 
         .user-avatar {
-            width: 32px;
-            height: 32px;
+            width: 24px;
+            height: 24px;
             border-radius: 50%;
+            object-fit: cover;
+            flex-shrink: 0;
+        }
+
+        .user-avatar-fallback {
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            background: var(--surface-active);
+            border: 1px solid var(--line-subtle);
+            color: var(--brand-text);
+            font-size: 0.76rem;
+            font-weight: 700;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            text-transform: uppercase;
         }
 
         .user-email {
-            font-size: 0.85rem;
-            color: var(--text-secondary);
-            max-width: 150px;
+            font-size: 0.86rem;
+            font-weight: 500;
+            color: var(--ink-primary);
+            max-width: 170px;
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
         }
 
-        .auth-btn {
-            padding: 8px 16px;
-            background: var(--bg-card);
-            border: 1px solid var(--border-subtle);
-            border-radius: 20px;
-            color: var(--text-primary);
-            font-size: 0.85rem;
-            cursor: pointer;
-            text-decoration: none;
-            transition: all 0.2s ease;
+        .user-chip-sep {
+            width: 1px;
+            height: 18px;
+            background: var(--line-subtle);
+            flex-shrink: 0;
         }
 
-        .auth-btn:hover {
-            background: rgba(99, 102, 241, 0.2);
-            border-color: var(--accent-purple);
-        }
-
-        .logout-btn {
-            background: none;
-            border: 1px solid var(--border-subtle);
-            padding: 6px 12px;
-            border-radius: 8px;
-            color: var(--text-muted);
-            font-size: 0.8rem;
-            cursor: pointer;
-        }
-
-        .logout-btn:hover {
-            color: var(--accent-red);
-            border-color: var(--accent-red);
-        }
-
-        /* Footer */
-        .footer {
-            margin-top: 60px;
-            color: var(--text-muted);
-            font-size: 0.85rem;
-        }
-
-        .footer a {
-            color: var(--accent-purple);
-            text-decoration: none;
-        }
-
-        .footer a:hover {
-            text-decoration: underline;
-        }
-
-        /* Mobile adjustments */
-        @media (max-width: 640px) {
-            .logo {
-                font-size: 2.5rem;
-            }
-
-            h1 {
-                font-size: 1.8rem;
-            }
-
-            .tagline {
-                font-size: 1rem;
-            }
-
-            .mode-cards {
-                gap: 16px;
-            }
-
-            .mode-card {
-                padding: 32px 24px;
-            }
-
-            .mode-icon {
-                font-size: 3rem;
-            }
-
-            .mode-title {
-                font-size: 1.3rem;
-            }
-        }
-
-        /* API Key Warning Banner */
-        .api-warning {
-            background: rgba(239, 68, 68, 0.1);
-            border: 1px solid rgba(239, 68, 68, 0.3);
-            border-radius: 12px;
-            padding: 16px 20px;
-            margin-bottom: 32px;
-            display: none;
-        }
-
-        .api-warning.show {
-            display: block;
-        }
-
-        .api-warning-text {
-            color: #fca5a5;
-            font-size: 0.9rem;
-        }
-
-        .api-warning a {
-            color: #f87171;
+        .user-signout-btn {
+            min-height: 30px;
+            padding: 4px 9px;
+            border-radius: var(--radius-sm);
+            border: 1px solid transparent;
+            background: transparent;
+            color: var(--ink-secondary);
+            font-family: var(--font-body);
+            font-size: 0.82rem;
             font-weight: 600;
+            cursor: pointer;
+            transition: background-color 140ms ease, color 140ms ease;
+        }
+
+        .user-signout-btn:hover:not(:disabled) {
+            background: var(--surface-hover);
+            color: var(--ink-primary);
+        }
+
+        .user-signout-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        /* Primary Operational Stage (Matched-Height Asymmetric Split) */
+        .home-primary-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1.38fr) minmax(300px, 0.92fr);
+            gap: 20px;
+            align-items: stretch;
+        }
+
+        .modes-panel {
+            padding: 0;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .mode-lane {
+            flex: 1;
+            display: flex;
+            align-items: flex-start;
+            gap: 16px;
+            padding: 24px;
+            border-bottom: 1px solid var(--line-subtle);
+            color: var(--ink-primary);
+            text-decoration: none;
+            transition: background-color 160ms ease;
+        }
+
+        .mode-lane:last-child {
+            border-bottom: none;
+        }
+
+        .mode-lane:hover {
+            background: var(--surface-hover);
+            text-decoration: none;
+        }
+
+        .mode-lane:focus-visible {
+            outline: 2px solid var(--line-focus);
+            outline-offset: -2px;
+        }
+
+        .mode-icon {
+            width: 44px;
+            height: 44px;
+            border-radius: var(--radius-md);
+            background: var(--surface-raised);
+            border: 1px solid var(--line-subtle);
+            color: var(--ink-primary);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            margin-top: 2px;
+            transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+        }
+
+        .mode-lane-primary .mode-icon {
+            background: var(--surface-active);
+            border-color: var(--line-subtle);
+            color: var(--brand-text);
+        }
+
+        :root[data-direction="studio"] .mode-lane-primary .mode-icon {
+            background: var(--brand-fill);
+            border-color: var(--border-structural);
+            color: var(--brand-fg);
+        }
+
+        .mode-lane:hover .mode-icon {
+            border-color: var(--line-control);
+        }
+
+        .mode-lane-primary:hover .mode-icon {
+            border-color: var(--line-focus);
+        }
+
+        .mode-lane-body {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .mode-lane-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+
+        .mode-lane-head h2 {
+            font-family: var(--font-display);
+            font-size: 1.15rem;
+            font-weight: 650;
+            letter-spacing: -0.015em;
+            line-height: 1.25;
+            color: var(--ink-primary);
+        }
+
+        .mode-lane-desc {
+            font-size: 0.92rem;
+            color: var(--ink-secondary);
+            line-height: 1.55;
+            max-width: 50ch;
+        }
+
+        .mode-lane-foot {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-top: 8px;
+        }
+
+        .mode-lane-meta {
+            font-size: 0.82rem;
+            color: var(--ink-muted);
+            font-weight: 500;
+        }
+
+        .mode-lane-cta {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 0.86rem;
+            font-weight: 600;
+            color: var(--brand-text);
+            white-space: nowrap;
+        }
+
+        .mode-lane-cta svg {
+            transition: transform 160ms ease;
+        }
+
+        .mode-lane:hover .mode-lane-cta svg {
+            transform: translateX(3px);
+        }
+
+        .mode-account-note {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 2px 8px;
+            border-radius: var(--radius-sm);
+            font-size: 0.76rem;
+            font-weight: 600;
+            white-space: nowrap;
+            background: var(--status-warn-bg);
+            color: var(--status-warn-fg);
+            border: 1px solid var(--status-warn-dot);
+        }
+
+        /* Right Column: Dedicated Listener Join Console */
+        .join-panel {
+            padding: 24px;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            gap: 20px;
+        }
+
+        .join-panel-intro {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .join-panel-head {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .join-panel-icon {
+            width: 34px;
+            height: 34px;
+            border-radius: var(--radius-md);
+            background: var(--surface-raised);
+            border: 1px solid var(--line-subtle);
+            color: var(--brand-text);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+
+        .join-panel h2 {
+            font-family: var(--font-display);
+            font-size: 1.15rem;
+            font-weight: 650;
+            letter-spacing: -0.015em;
+            line-height: 1.25;
+            color: var(--ink-primary);
+        }
+
+        .join-panel-copy {
+            font-size: 0.91rem;
+            color: var(--ink-secondary);
+            line-height: 1.55;
+        }
+
+        .join-form {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .join-field-group {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .join-field-group .form-label {
+            margin-bottom: 0;
+            font-size: 0.84rem;
+            font-weight: 600;
+            color: var(--ink-secondary);
+        }
+
+        .join-form .form-input {
+            background: var(--surface-primary);
+            min-height: 48px;
+            padding: 10px 14px;
+            font-family: var(--font-mono);
+            font-variant-numeric: tabular-nums;
+            font-size: 1.15rem;
+            font-weight: 600;
+            letter-spacing: 0.14em;
+        }
+
+        :root[data-direction="studio"] .join-form .form-input {
+            background: var(--surface-canvas);
+        }
+
+        .join-form .form-input::placeholder {
+            font-weight: 500;
+            letter-spacing: 0.1em;
+            opacity: 0.72;
+        }
+
+        .join-form .btn-primary {
+            min-height: 46px;
+            width: 100%;
+        }
+
+        .join-footnote {
+            font-size: 0.82rem;
+            color: var(--ink-muted);
+            line-height: 1.45;
+        }
+
+        /* Full-Width State-Aware Setup & Profiles Strip */
+        .setup-strip {
+            padding: 18px 24px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px 24px;
+            flex-wrap: wrap;
+        }
+
+        .setup-strip.is-needs-setup {
+            border-color: var(--line-focus);
+        }
+
+        .setup-strip-main {
+            display: flex;
+            align-items: flex-start;
+            gap: 14px;
+            flex: 1 1 360px;
+            min-width: 0;
+        }
+
+        .setup-strip-icon {
+            width: 36px;
+            height: 36px;
+            border-radius: var(--radius-md);
+            background: var(--surface-raised);
+            border: 1px solid var(--line-subtle);
+            color: var(--brand-text);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            margin-top: 1px;
+        }
+
+        .setup-strip-content {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            min-width: 0;
+        }
+
+        .setup-strip-head {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .setup-strip-head h2 {
+            font-family: var(--font-display);
+            font-size: 1.02rem;
+            font-weight: 650;
+            letter-spacing: -0.01em;
+            line-height: 1.3;
+            color: var(--ink-primary);
+        }
+
+        .setup-strip-copy {
+            font-size: 0.89rem;
+            color: var(--ink-secondary);
+            line-height: 1.5;
+            max-width: 66ch;
+        }
+
+        .utility-status {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 2px 9px;
+            border-radius: var(--radius-sm);
+            font-size: 0.76rem;
+            font-weight: 600;
+            white-space: nowrap;
+            flex-shrink: 0;
+            background: var(--surface-active);
+            border: 1px solid var(--line-focus);
+            color: var(--brand-text);
+        }
+
+        .utility-status.is-ready {
+            background: var(--status-ok-bg);
+            border-color: var(--status-ok-dot);
+            color: var(--status-ok-fg);
+        }
+
+        .utility-status-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: currentColor;
+            flex-shrink: 0;
+        }
+
+        .utility-status.is-ready .utility-status-dot {
+            background: var(--status-ok-dot);
+        }
+
+        .setup-panel-actions {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            flex-shrink: 0;
+        }
+
+        @media (max-width: 860px) {
+            .home-primary-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 600px) {
+            .home-body {
+                padding: 20px calc(14px + var(--safe-right)) calc(36px + var(--safe-bottom)) calc(14px + var(--safe-left));
+                gap: 18px;
+            }
+
+            .home-heading h1 {
+                font-size: 1.62rem;
+            }
+
+            .mode-lane,
+            .join-panel,
+            .setup-strip {
+                padding: 18px;
+            }
         }
     </style>
 </head>
 
 <body>
-    <!-- Auth UI -->
-    <div class="auth-container" id="authContainer">
-        <a href="/login" class="auth-btn">Login</a>
+    <div class="app-shell">
+        <nav class="app-nav" aria-label="Primary">
+            <a href="/" class="nav-brand">
+                <span class="nav-brand-mark" data-rt-icon="wave" data-rt-size="16"></span>
+                <span>Realtime Translator</span>
+            </a>
+            <div class="nav-links">
+                <a href="/" class="nav-link" aria-current="page"><span data-rt-icon="home" data-rt-size="15"></span><span>Home</span></a>
+                <a href="/host" class="nav-link"><span data-rt-icon="mic" data-rt-size="15"></span><span>Host</span></a>
+                <a href="/listen" class="nav-link"><span data-rt-icon="radio" data-rt-size="15"></span><span>Listener</span></a>
+                <a href="/personal" class="nav-link"><span data-rt-icon="headphones" data-rt-size="15"></span><span>Personal</span></a>
+                <a href="/settings" class="nav-link"><span data-rt-icon="settings" data-rt-size="15"></span><span>Settings</span></a>
+            </div>
+            <div class="nav-utils">
+                <button type="button" id="surfaceToggleBtn" class="nav-surface-btn"></button>
+            </div>
+        </nav>
+
+        <main class="app-main">
+            <div class="home-body">
+                <header class="home-top">
+                    <div class="home-heading">
+                        <h1>Live speech translation</h1>
+                        <p>Real-time translated audio and live captions for rooms and 1-on-1.</p>
+                    </div>
+                    <div class="auth-pill-row" id="authContainer" aria-live="polite">
+                        <a href="/login" class="btn btn-secondary btn-sm">Sign in</a>
+                    </div>
+                </header>
+
+                <div id="apiWarning" class="banner banner-warning" role="alert">
+                    <span id="apiWarningText">API keys are not configured yet.</span>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <a href="/setup" class="btn btn-secondary btn-sm">Guided setup</a>
+                        <a href="/settings" class="btn btn-ghost btn-sm">Settings</a>
+                    </div>
+                </div>
+
+                <!-- Primary Live Modes + Quick Listener Join -->
+                <div class="home-primary-grid">
+                    <section class="panel modes-panel" aria-label="Translation modes">
+                        <a href="/host" class="mode-lane mode-lane-primary">
+                            <div class="mode-icon" data-rt-icon="mic" data-rt-size="19"></div>
+                            <div class="mode-lane-body">
+                                <div class="mode-lane-head">
+                                    <h2>Host a broadcast</h2>
+                                    <span class="mode-account-note hidden" id="hostAccountBadge">Account required</span>
+                                </div>
+                                <p class="mode-lane-desc">Speak at a podium or desk and stream live audio translation and captions to audience phones via room code or QR.</p>
+                                <div class="mode-lane-foot">
+                                    <span class="mode-lane-meta">1-to-many room broadcast</span>
+                                    <span class="mode-lane-cta"><span>Open Host</span><span data-rt-icon="arrow-right" data-rt-size="14"></span></span>
+                                </div>
+                            </div>
+                        </a>
+
+                        <a href="/personal" class="mode-lane">
+                            <div class="mode-icon" data-rt-icon="headphones" data-rt-size="19"></div>
+                            <div class="mode-lane-body">
+                                <div class="mode-lane-head">
+                                    <h2>Personal 1-on-1</h2>
+                                </div>
+                                <p class="mode-lane-desc">Listen to someone speaking nearby directly in your headphones with bidirectional language swap and bilingual history.</p>
+                                <div class="mode-lane-foot">
+                                    <span class="mode-lane-meta">Headphones required · No account needed</span>
+                                    <span class="mode-lane-cta"><span>Open Personal</span><span data-rt-icon="arrow-right" data-rt-size="14"></span></span>
+                                </div>
+                            </div>
+                        </a>
+                    </section>
+
+                    <section class="panel join-panel" aria-labelledby="joinHeading">
+                        <div class="join-panel-intro">
+                            <div class="join-panel-head">
+                                <span class="join-panel-icon" data-rt-icon="radio" data-rt-size="16"></span>
+                                <h2 id="joinHeading">Join a live session</h2>
+                            </div>
+                            <p class="join-panel-copy">Have a 6-digit room code from a host? Enter it below to listen and read live captions without signing in.</p>
+                        </div>
+
+                        <form class="join-form" id="joinForm" novalidate>
+                            <div class="join-field-group">
+                                <label for="joinCodeInput" class="form-label">Room code</label>
+                                <input type="text" id="joinCodeInput" class="form-input" placeholder="482 917"
+                                    inputmode="numeric" autocomplete="one-time-code" spellcheck="false" maxlength="9">
+                            </div>
+                            <button type="submit" class="btn btn-primary">Join as listener</button>
+                            <div id="joinError" class="banner banner-error" role="alert"></div>
+                        </form>
+
+                        <p class="join-footnote">Works in any mobile or desktop browser — no app install or login required.</p>
+                    </section>
+                </div>
+
+                <!-- Full-Width State-Aware Guided Setup Strip -->
+                <section class="panel setup-strip" id="setupCard" aria-labelledby="setupCardHeading">
+                    <div class="setup-strip-main">
+                        <span class="setup-strip-icon" data-rt-icon="sparkles" data-rt-size="16"></span>
+                        <div class="setup-strip-content">
+                            <div class="setup-strip-head">
+                                <h2 id="setupCardHeading">Guided setup</h2>
+                                <span id="setupCardBadge" class="utility-status"><span class="utility-status-dot" aria-hidden="true"></span><span>Start here</span></span>
+                            </div>
+                            <p class="setup-strip-copy" id="setupCardCopy">Connect your speech and translation keys step-by-step in about 3 minutes.</p>
+                        </div>
+                    </div>
+                    <div class="setup-panel-actions" id="setupCardActions">
+                        <a href="/setup" class="btn btn-primary btn-sm">
+                            <span>Start guided setup</span>
+                            <span data-rt-icon="arrow-right" data-rt-size="14"></span>
+                        </a>
+                    </div>
+                </section>
+            </div>
+        </main>
     </div>
 
-    <!-- Animated background -->
-    <div class="bg-orb bg-orb-1"></div>
-    <div class="bg-orb bg-orb-2"></div>
-
-    <div class="container">
-        <!-- Header -->
-        <header class="header">
-            <div class="logo">🎙️</div>
-            <h1>Realtime Translator</h1>
-            <p class="tagline">Speak → Transcribe → Translate → Listen</p>
-        </header>
-
-        <!-- API Key Warning -->
-        <div class="api-warning" id="apiWarning">
-            <p class="api-warning-text">
-                ⚠️ API keys not configured. <a href="/setup">Start the guided setup</a> to get started (about 10 minutes).
-            </p>
-        </div>
-
-        <!-- Mode Selection Cards -->
-        <div class="mode-cards">
-            <a href="/host" class="mode-card">
-                <span class="mode-icon">🎙️</span>
-                <h2 class="mode-title">Host Mode</h2>
-                <p class="mode-description">
-                    Broadcast your translated voice to an audience.
-                    Perfect for lectures, presentations, and live events.
-                </p>
-                <span class="mode-badge">Multiple Listeners</span>
-            </a>
-
-            <a href="/personal" class="mode-card">
-                <span class="mode-icon">🎧</span>
-                <h2 class="mode-title">Personal Mode</h2>
-                <p class="mode-description">
-                    Point your phone at a speaker and hear real-time
-                    translation through your earbuds. Just for you.
-                </p>
-                <span class="mode-badge">Private Use</span>
-            </a>
-        </div>
-
-        <!-- Settings Link (keys, guided setup and translation context all live there) -->
-        <a href="/settings" class="settings-link">
-            ⚙️ Settings & API Keys
-        </a>
-
-        <!-- Footer -->
-        <footer class="footer">
-            <p>Powered by Deepgram, OpenAI & ElevenLabs</p>
-        </footer>
-    </div>
-
+    <script src="/static/js/audio-utils.js"></script>
     <script type="module">
-        import { onAuthStateChanged, signOut, getApiKeys, renderUserInfo } from '/static/js/auth.js';
+        import { onAuthStateChanged, signOut, getApiKeys, getUiTheme, waitForAuthReady } from '/static/js/auth.js';
 
-        // Auth state listener
-        onAuthStateChanged(async (user) => {
-            const container = document.getElementById('authContainer');
+        const authContainer = document.getElementById('authContainer');
+        const apiWarning = document.getElementById('apiWarning');
+        const apiWarningText = document.getElementById('apiWarningText');
+        const hostAccountBadge = document.getElementById('hostAccountBadge');
+        const joinForm = document.getElementById('joinForm');
+        const joinCodeInput = document.getElementById('joinCodeInput');
+        const joinError = document.getElementById('joinError');
+        const setupCard = document.getElementById('setupCard');
+        const setupCardHeading = document.getElementById('setupCardHeading');
+        const setupCardBadge = document.getElementById('setupCardBadge');
+        const setupCardCopy = document.getElementById('setupCardCopy');
+        const setupCardActions = document.getElementById('setupCardActions');
+
+        let serverConfig = { host_login_required: true, tier: 'premium' };
+
+        function renderAuthContainer(user) {
+            authContainer.textContent = '';
             if (user) {
-                // Logged in (built safely - the name and photo come from the user's account)
-                renderUserInfo(container, user, async () => {
+                const wrapper = document.createElement('div');
+                wrapper.className = 'user-chip';
+
+                const identity = document.createElement('div');
+                identity.className = 'user-identity';
+
+                const displayLabel = user.displayName || user.email || 'Signed in';
+
+                if (user.photoURL && /^https:\/\//i.test(user.photoURL)) {
+                    const img = document.createElement('img');
+                    img.src = user.photoURL;
+                    img.alt = '';
+                    img.className = 'user-avatar';
+                    img.referrerPolicy = 'no-referrer';
+                    identity.appendChild(img);
+                } else {
+                    const fallback = document.createElement('span');
+                    fallback.className = 'user-avatar-fallback';
+                    fallback.setAttribute('aria-hidden', 'true');
+                    fallback.textContent = displayLabel.trim().charAt(0) || 'U';
+                    identity.appendChild(fallback);
+                }
+
+                const label = document.createElement('span');
+                label.className = 'user-email';
+                label.textContent = displayLabel;
+                identity.appendChild(label);
+
+                const sep = document.createElement('span');
+                sep.className = 'user-chip-sep';
+                sep.setAttribute('aria-hidden', 'true');
+
+                const logoutBtn = document.createElement('button');
+                logoutBtn.type = 'button';
+                logoutBtn.className = 'user-signout-btn';
+                logoutBtn.textContent = 'Sign out';
+                logoutBtn.addEventListener('click', async () => {
+                    logoutBtn.disabled = true;
                     await signOut();
                     window.location.reload();
                 });
 
-                // Check API keys from cloud
-                const apiKeys = await getApiKeys();
-                if (!apiKeys || !apiKeys.deepgram || !apiKeys.openai) {
-                    document.getElementById('apiWarning').classList.add('show');
-                }
+                wrapper.appendChild(identity);
+                wrapper.appendChild(sep);
+                wrapper.appendChild(logoutBtn);
+                authContainer.appendChild(wrapper);
             } else {
-                // Logged out
-                container.innerHTML = `<a href="/login" class="auth-btn">Login</a>`;
-                // Check local storage for API keys (for unauthenticated users)
-                const keys = localStorage.getItem('rt_api_keys');
-                if (!keys) {
-                    document.getElementById('apiWarning').classList.add('show');
-                } else {
-                    try {
-                        const parsed = JSON.parse(keys);
-                        if (!parsed.deepgram || !parsed.openai) {
-                            document.getElementById('apiWarning').classList.add('show');
-                        }
-                    } catch (e) {
-                        document.getElementById('apiWarning').classList.add('show');
-                    }
-                }
+                const link = document.createElement('a');
+                link.href = '/login';
+                link.className = 'btn btn-secondary btn-sm';
+                link.textContent = 'Sign in';
+                authContainer.appendChild(link);
+            }
+        }
+
+        function readLocalKeys() {
+            try { return JSON.parse(localStorage.getItem('rt_api_keys') || '{}'); } catch { return {}; }
+        }
+
+        function hasRequiredKeys(keys) {
+            if (!keys) return false;
+            if (serverConfig.tier === 'budget') return Boolean(keys.openai);
+            return Boolean(keys.deepgram && keys.openai);
+        }
+
+        function setSetupBadge(text, isReady) {
+            setupCardBadge.className = isReady ? 'utility-status is-ready' : 'utility-status';
+            setupCardBadge.textContent = '';
+            const dot = document.createElement('span');
+            dot.className = 'utility-status-dot';
+            dot.setAttribute('aria-hidden', 'true');
+            const label = document.createElement('span');
+            label.textContent = text;
+            setupCardBadge.appendChild(dot);
+            setupCardBadge.appendChild(label);
+        }
+
+        function updateSetupCard(ready) {
+            setupCardActions.textContent = '';
+            setupCard.classList.toggle('is-needs-setup', !ready);
+            setupCardHeading.textContent = 'Guided setup';
+
+            if (ready) {
+                setSetupBadge('Keys ready', true);
+                setupCardCopy.textContent = 'Review or re-test your API keys and translation setup anytime.';
+
+                const setupLink = document.createElement('a');
+                setupLink.href = '/setup';
+                setupLink.className = 'btn btn-secondary btn-sm';
+                setupLink.innerHTML = `<span>Guided setup</span>${window.RTTheme.svg('arrow-right', 14)}`;
+
+                setupCardActions.appendChild(setupLink);
+            } else {
+                setSetupBadge('Start here', false);
+                setupCardCopy.textContent = 'Connect your speech and translation keys step-by-step in about 3 minutes.';
+
+                const startLink = document.createElement('a');
+                startLink.href = '/setup';
+                startLink.className = 'btn btn-primary btn-sm';
+                startLink.innerHTML = `<span>Start guided setup</span>${window.RTTheme.svg('arrow-right', 14)}`;
+
+                setupCardActions.appendChild(startLink);
+            }
+        }
+
+        function updateApiWarning(keys) {
+            const ready = hasRequiredKeys(keys);
+            updateSetupCard(ready);
+            if (ready) {
+                apiWarning.classList.remove('show');
+            } else {
+                apiWarningText.textContent = serverConfig.tier === 'budget'
+                    ? 'Add your OpenAI API key to start hosting or using Personal mode.'
+                    : 'Add your Deepgram and OpenAI API keys to start hosting or using Personal mode.';
+                apiWarning.classList.add('show');
+            }
+        }
+
+        async function loadServerConfig() {
+            try {
+                const res = await fetch('/api/config');
+                if (res.ok) serverConfig = await res.json();
+            } catch {}
+            hostAccountBadge.classList.toggle('hidden', !serverConfig.host_login_required);
+        }
+
+        joinForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const code = window.AudioUtils
+                ? window.AudioUtils.sanitizeSessionCode(joinCodeInput.value)
+                : joinCodeInput.value.replace(/\D/g, '').slice(0, 6);
+            if (!/^\d{6}$/.test(code)) {
+                joinError.textContent = 'Enter the 6-digit room code from your host (e.g. 482 917).';
+                joinError.classList.add('show');
+                joinCodeInput.focus();
+                return;
+            }
+            joinError.classList.remove('show');
+            window.location.href = `/listen/${encodeURIComponent(code)}`;
+        });
+
+        joinCodeInput.addEventListener('input', () => {
+            joinError.classList.remove('show');
+            const digits = joinCodeInput.value.replace(/\D/g, '').slice(0, 6);
+            const formatted = digits.length > 3 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : digits;
+            if (joinCodeInput.value !== formatted) {
+                joinCodeInput.value = formatted;
             }
         });
+
+        const configPromise = loadServerConfig();
+
+        onAuthStateChanged(async (user) => {
+            await configPromise;
+            renderAuthContainer(user);
+
+            let effectiveKeys = readLocalKeys();
+            if (user) {
+                const [cloudKeys, cloudTheme] = await Promise.all([
+                    getApiKeys().catch(() => null),
+                    getUiTheme().catch(() => null)
+                ]);
+                if (cloudKeys) {
+                    effectiveKeys = { ...effectiveKeys, ...cloudKeys };
+                    localStorage.setItem('rt_api_keys', JSON.stringify(effectiveKeys));
+                }
+                if (cloudTheme) window.RTTheme.set(cloudTheme);
+            }
+            updateApiWarning(effectiveKeys);
+        });
+
+        waitForAuthReady().catch(() => {});
     </script>
 </body>
 
