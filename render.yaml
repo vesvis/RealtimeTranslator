@@ -3,14 +3,15 @@ services:
     name: realtime-translator
     runtime: python
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT
+    # Single worker required: active sessions are kept in process memory.
+    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT --ws-ping-interval 30 --ws-ping-timeout 60 --ws-max-size 1048576 --proxy-headers --forwarded-allow-ips "*"
     envVars:
-      - key: DEEPGRAM_API_KEY
-        sync: false
-      - key: OPENAI_API_KEY
-        sync: false
-      - key: ELEVENLABS_API_KEY
-        sync: false
       - key: PYTHON_VERSION
         value: 3.11.0
+      - key: HOST_LOGIN_REQUIRED
+        value: "true"
+      - key: TRANSLATOR_TIER
+        value: premium
+      # Optional: set ALLOWED_ORIGINS (comma-separated) in Render dashboard to lock WS origins,
+      # and SONIOX_API_KEY / INWORLD_API_KEY if deploying with TRANSLATOR_TIER=budget.
     healthCheckPath: /health

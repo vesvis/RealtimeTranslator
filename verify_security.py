@@ -1,67 +1,241 @@
 import asyncio
-import websockets
 import json
-import requests
+import os
 import sys
+import requests
+import websockets
 
-BASE_URL = "http://localhost:8000"
-WS_URL = "ws://localhost:8000"
+BASE_URL = os.getenv("VERIFY_BASE_URL", "http://127.0.0.1:8000")
+WS_URL = os.getenv("VERIFY_WS_URL", "ws://127.0.0.1:8000")
 
-def test_api_isolation():
-    print("Testing API Isolation & Sanitization...")
-    
-    # 1. Get Session Info for non-existent session
-    resp = requests.get(f"{BASE_URL}/api/session/NONEXISTENT")
-    if resp.status_code == 404:
-        print("PASS: Non-existent session returns 404")
+failures = 0
+
+
+def check(ok: bool, pass_msg: str, fail_msg: str) -> None:
+    global failures
+    if ok:
+        print(f"PASS: {pass_msg}")
     else:
-        print(f"FAIL: Non-existent session returned {resp.status_code}")
+        failures += 1
+        print(f"FAIL: {fail_msg}")
 
-    # 2. Path Traversal Attempt in Session ID (via API if possible, or WS)
-    # The API /api/session/{session_id} doesn't write files, but checks lookup.
-    # We want to check if it accepts invalid chars.
-    resp = requests.get(f"{BASE_URL}/api/session/../traverse")
-    # FastAPI might block this at routing level, effectively 404 or 400.
-    if resp.status_code in [404, 400, 422]:
-         print("PASS: Traversal path rejected/not found")
+
+def test_api_isolation() -> bool:
+    """Test HTTP endpoints, input validation, removed routes, and security headers.
+
+    Returns whether the running server has host_login_required enabled.
+    """
+    print("Testing API Isolation, Sanitization & Headers...")
+
+    # 1. Non-existent 6-digit session returns 404
+    resp = requests.get(f"{BASE_URL}/api/session/999999", timeout=5)
+    check(
+        resp.status_code == 404,
+        "Non-existent 6-digit session returns 404",
+        f"Non-existent 6-digit session returned {resp.status_code}",
+    )
+
+    # 2. Non-numeric / encoded traversal / invalid / reserved session IDs rejected
+    for label, raw_id in [
+        ("encoded traversal", "..%2Ftraverse"),
+        ("invalid characters", "bad!id$here"),
+        ("human-chosen word", "LECTURE"),
+        ("too short numeric code", "12345"),
+        ("too long numeric code", "1234567"),
+        ("reserved PERSONAL ID", "PERSONAL"),
+    ]:
+        # Use raw Session/PreparedRequest so requests does not normalize %2F
+        r = requests.get(f"{BASE_URL}/api/session/{raw_id}", timeout=5)
+        check(
+            r.status_code in (400, 404, 422),
+            f"Rejected {label} ({r.status_code})",
+            f"{label} unexpectedly returned {r.status_code}",
+        )
+
+    # 3. Removed unauthenticated /api/context/* endpoints return 404
+    ctx_resp = requests.get(f"{BASE_URL}/api/context/PERSONAL", timeout=5)
+    check(
+        ctx_resp.status_code == 404,
+        "Removed /api/context/PERSONAL returns 404",
+        f"/api/context/PERSONAL returned {ctx_resp.status_code}",
+    )
+
+    # 4. Security response headers present on /health
+    health = requests.get(f"{BASE_URL}/health", timeout=5)
+    check(
+        health.status_code == 200,
+        "/health returns 200",
+        f"/health returned {health.status_code}",
+    )
+    check(
+        health.headers.get("X-Content-Type-Options") == "nosniff"
+        and health.headers.get("X-Frame-Options") == "DENY"
+        and "Referrer-Policy" in health.headers,
+        "Security response headers present",
+        f"Missing security headers: {dict(health.headers)}",
+    )
+
+    # 5. Public config check
+    cfg_resp = requests.get(f"{BASE_URL}/api/config", timeout=5)
+    cfg = cfg_resp.json() if cfg_resp.status_code == 200 else {}
+    host_login_required = bool(cfg.get("host_login_required", True))
+    print(f"INFO: Server reports host_login_required={host_login_required}")
+
+    # 6. POST /api/sessions auth & duplicate-title non-collision check
+    if host_login_required:
+        create_resp = requests.post(f"{BASE_URL}/api/sessions", json={"name": "Lecture"}, timeout=5)
+        check(
+            create_resp.status_code == 401,
+            "Unauthenticated POST /api/sessions rejected with 401",
+            f"Expected 401 on unauthenticated POST /api/sessions, got {create_resp.status_code}",
+        )
     else:
-         print(f"FAIL: Traversal path returned {resp.status_code}")
+        r1 = requests.post(f"{BASE_URL}/api/sessions", json={"name": "Lecture"}, timeout=5)
+        r2 = requests.post(f"{BASE_URL}/api/sessions", json={"name": "Lecture"}, timeout=5)
+        d1 = r1.json() if r1.status_code == 200 else {}
+        d2 = r2.json() if r2.status_code == 200 else {}
+        c1 = d1.get("session_id", "")
+        c2 = d2.get("session_id", "")
+        check(
+            r1.status_code == 200 and r2.status_code == 200 and len(c1) == 6 and c1.isdigit() and len(c2) == 6 and c2.isdigit() and c1 != c2,
+            f"Duplicate session titles receive distinct 6-digit codes ({c1}, {c2})",
+            f"Expected distinct 6-digit codes for duplicate titles, got r1={r1.status_code}:{c1}, r2={r2.status_code}:{c2}",
+        )
+        # Anti-oracle: wrong X-Host-Secret on GET /api/sessions/{c1} returns 404
+        probe = requests.get(
+            f"{BASE_URL}/api/sessions/{c1}",
+            headers={"X-Host-Secret": "wrong_secret"},
+            timeout=5,
+        )
+        check(
+            probe.status_code == 404,
+            "GET /api/sessions/{code} rejects wrong host_secret with 404 (no oracle)",
+            f"Expected 404 for wrong host_secret, got {probe.status_code}",
+        )
+    return host_login_required
 
-async def test_ws_byok():
-    print("\nTesting WebSocket Strict BYOK...")
-    uri = f"{WS_URL}/ws/host/TESTSESSION"
-    
+
+async def test_ws_host_auth_or_byok(host_login_required: bool) -> None:
+    print("\nTesting WebSocket /ws/host/* Auth & Strict BYOK...")
+    uri = f"{WS_URL}/ws/host/999999"
     try:
-        async with websockets.connect(uri) as websocket:
-            # Send config WITHOUT keys
-            await websocket.send(json.dumps({
+        async with websockets.connect(uri) as ws:
+            await ws.send(json.dumps({
                 "type": "config",
-                "api_keys": {}, # Empty
+                "api_keys": {},
                 "source_lang": "tr",
-                "target_lang": "en"
+                "target_lang": "en",
             }))
-            
-            # Expect error or close
-            response = await websocket.recv()
-            data = json.loads(response)
-            
-            if data.get("type") == "error" and "Missing API Keys" in data.get("message", ""):
-                print("PASS: Rejected connection without API keys")
+            raw = await asyncio.wait_for(ws.recv(), timeout=5)
+            data = json.loads(raw)
+            if host_login_required:
+                check(
+                    data.get("type") == "error" and data.get("code") == "login_required",
+                    "Unauthenticated /ws/host/* rejected with login_required",
+                    f"Expected login_required error, got: {data}",
+                )
             else:
-                print(f"FAIL: Expected error for missing keys, got: {data}")
-                
+                check(
+                    data.get("type") == "error" and "Missing API Keys" in data.get("message", ""),
+                    "Unauthenticated /ws/host/* rejected for missing BYOK keys",
+                    f"Expected Missing API Keys error, got: {data}",
+                )
+            try:
+                await asyncio.wait_for(ws.recv(), timeout=3)
+            except websockets.exceptions.ConnectionClosed as closed:
+                expected_code = 4001 if host_login_required else 4003
+                check(
+                    closed.code == expected_code,
+                    f"/ws/host/* closed with expected code {expected_code}",
+                    f"Expected close code {expected_code}, got {closed.code}",
+                )
     except websockets.exceptions.ConnectionClosed as e:
-        # If it closed immediately with code, that's also a pass
-        if e.code == 4003: # We set 4003 for policy violation
-             print("PASS: Connection closed with code 4003 (Missing Keys)")
-        else:
-             print(f"PASS: Connection closed ({e.code})")
+        expected_code = 4001 if host_login_required else 4003
+        check(
+            e.code == expected_code,
+            f"/ws/host/* closed immediately with {expected_code}",
+            f"Expected close code {expected_code}, got {e.code}",
+        )
     except Exception as e:
-        print(f"ERROR: {e}")
+        check(False, "", f"/ws/host/* test raised unexpected error: {e}")
+
+
+async def test_ws_personal_byok() -> None:
+    print("\nTesting WebSocket /ws/personal Strict BYOK...")
+    uri = f"{WS_URL}/ws/personal"
+    try:
+        async with websockets.connect(uri) as ws:
+            await ws.send(json.dumps({
+                "type": "config",
+                "api_keys": {},
+                "source_lang": "tr",
+                "target_lang": "en",
+            }))
+            raw = await asyncio.wait_for(ws.recv(), timeout=5)
+            data = json.loads(raw)
+            check(
+                data.get("type") == "error" and "Missing API Keys" in data.get("message", ""),
+                "/ws/personal rejected missing API keys",
+                f"Expected Missing API Keys error on /ws/personal, got: {data}",
+            )
+            try:
+                await asyncio.wait_for(ws.recv(), timeout=3)
+            except websockets.exceptions.ConnectionClosed as closed:
+                check(
+                    closed.code == 4003,
+                    "/ws/personal closed with 4003 (Missing API Keys)",
+                    f"Expected close code 4003 on /ws/personal, got {closed.code}",
+                )
+    except websockets.exceptions.ConnectionClosed as e:
+        check(
+            e.code == 4003,
+            "/ws/personal closed immediately with 4003",
+            f"Expected close code 4003, got {e.code}",
+        )
+    except Exception as e:
+        check(False, "", f"/ws/personal test raised unexpected error: {e}")
+
+
+async def test_ws_disallowed_origin() -> None:
+    print("\nTesting WebSocket Origin Enforcement...")
+    for path in ("/ws/personal", "/ws/host/999999", "/ws/listener/999999"):
+        uri = f"{WS_URL}{path}"
+        try:
+            async with websockets.connect(uri, origin="https://evil.example.com") as ws:
+                try:
+                    await asyncio.wait_for(ws.recv(), timeout=3)
+                    check(False, "", f"{path} accepted disallowed Origin")
+                except websockets.exceptions.ConnectionClosed as closed:
+                    check(
+                        closed.code == 4403,
+                        f"{path} rejected disallowed Origin with 4403",
+                        f"{path} closed with {closed.code} instead of 4403",
+                    )
+        except websockets.exceptions.ConnectionClosed as e:
+            check(
+                e.code == 4403,
+                f"{path} rejected disallowed Origin with 4403",
+                f"{path} closed with {e.code} instead of 4403",
+            )
+        except Exception as e:
+            check(False, "", f"Origin test for {path} failed with unexpected error: {e}")
+
+
+async def run_ws_tests(host_login_required: bool) -> None:
+    await test_ws_host_auth_or_byok(host_login_required)
+    await test_ws_personal_byok()
+    await test_ws_disallowed_origin()
+
 
 if __name__ == "__main__":
-    test_api_isolation()
+    host_login_req = test_api_isolation()
     try:
-        asyncio.run(test_ws_byok())
+        asyncio.run(run_ws_tests(host_login_req))
     except KeyboardInterrupt:
-        pass
+        sys.exit(130)
+
+    if failures:
+        print(f"\nFAILED: {failures} security check(s) failed.")
+        sys.exit(1)
+    print("\nALL SECURITY CHECKS PASSED.")
+    sys.exit(0)

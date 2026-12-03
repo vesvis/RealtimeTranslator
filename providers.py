@@ -13,20 +13,47 @@ Each part can also be overridden on its own (to test one change at a time):
     TTS_PROVIDER=elevenlabs|inworld|openai|deepgram     (default voice service shown on the pages)
 
 Soniox and Inworld keys are read from the session (if the browser sends them) and otherwise
-from SONIOX_API_KEY / INWORLD_API_KEY in the environment - but the environment keys are used
-only for signed-in users (see resolve_key).
+from SONIOX_API_KEY / INWORLD_API_KEY in the environment.
 """
 
 import os
 import re
 import json
+import time
 import base64
+import hashlib
 import asyncio
 from types import SimpleNamespace
 from typing import Optional, Callable, Awaitable, List, Tuple
 
 import httpx
 import websockets
+
+
+# ============== Shared HTTP client ==============
+# One pooled client for all provider REST calls (keeps TLS connections warm). API keys are
+# NEVER stored on it - they travel in per-request headers only.
+
+_http_client: Optional[httpx.AsyncClient] = None
+
+
+def get_http_client() -> httpx.AsyncClient:
+    """Lazily create the shared httpx client (call from inside the running event loop)."""
+    global _http_client
+    if _http_client is None or _http_client.is_closed:
+        _http_client = httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0))
+    return _http_client
+
+
+async def close_http_client() -> None:
+    """Close the shared client (call from the app's shutdown hook)."""
+    global _http_client
+    client, _http_client = _http_client, None
+    if client is not None:
+        try:
+            await client.aclose()
+        except Exception:
+            pass
 
 
 # ============== Tier selection ==============
@@ -56,6 +83,9 @@ TRANSLATION_MODEL = _env("TRANSLATION_MODEL", TIERS[TIER]["translation_model"])
 FALLBACK_TRANSLATION_MODEL = _env("FALLBACK_TRANSLATION_MODEL", "gpt-4o-mini")
 
 TTS_PROVIDER = _env("TTS_PROVIDER", TIERS[TIER]["tts"]).lower()
+if TTS_PROVIDER not in ("elevenlabs", "inworld", "openai", "deepgram"):
+    print(f"⚠️  Unknown TTS_PROVIDER '{TTS_PROVIDER}' - using '{TIERS[TIER]['tts']}'")
+    TTS_PROVIDER = TIERS[TIER]["tts"]
 
 # Model ids (override to try others, e.g. ELEVENLABS_MODEL=eleven_v4_turbo for 90+ languages)
 ELEVENLABS_MODEL = _env("ELEVENLABS_MODEL", "eleven_flash_v2_5")
@@ -67,21 +97,15 @@ SONIOX_MODEL = _env("SONIOX_MODEL", "stt-rt-v6")
 SONIOX_URL = _env("SONIOX_URL", "wss://stt-rt.soniox.com/transcribe-websocket")
 INWORLD_BASE_URL = _env("INWORLD_BASE_URL", "https://api.inworld.ai").rstrip("/")
 ELEVENLABS_BASE_URL = _env("ELEVENLABS_BASE_URL", "https://api.elevenlabs.io").rstrip("/")
+GEMINI_BASE_URL = _env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
+GEMINI_LIVE_TRANSLATE_MODEL = _env("GEMINI_LIVE_TRANSLATE_MODEL", "gemini-3.5-live-translate-preview")
 
 
-def resolve_key(user_keys: Optional[dict], provider: str,
-                allow_server_key: bool = False) -> Optional[str]:
-    """Key for a provider: the session's own key first, then <PROVIDER>_API_KEY from the environment.
-
-    The server's own key is used only when allow_server_key is True - a signed-in user, or local
-    development with HOST_LOGIN_REQUIRED=false. Anonymous visitors must bring their own key so
-    they can't spend the server owner's account.
-    """
+def resolve_key(user_keys: Optional[dict], provider: str) -> Optional[str]:
+    """Key for a provider: the session's own key first, then <PROVIDER>_API_KEY from the environment."""
     key = (user_keys or {}).get(provider)
     if key and key != "dummy_key":
         return key
-    if not allow_server_key:
-        return None
     return os.getenv(f"{provider.upper()}_API_KEY") or None
 
 
@@ -149,19 +173,73 @@ async def _chat_once(client, model: str, messages: list, temperature: float, max
     raise last_error
 
 
+_REJECTED_MODEL_TTL = 3600.0  # seconds a rejected (403/404) primary model is skipped
+# (model, sha256(api key)[:12]) -> expiry timestamp. Access is per account, so the key scopes it;
+# only a short hash is kept, never the key.
+_rejected_models: dict = {}
+
+
+def _reject_key(client, model: str) -> tuple:
+    key = str(getattr(client, "api_key", "") or "")
+    return (model, hashlib.sha256(key.encode()).hexdigest()[:12])
+
+
+def _is_rejected(client, model: str) -> bool:
+    k = _reject_key(client, model)
+    expires = _rejected_models.get(k)
+    if expires is None:
+        return False
+    if expires <= time.monotonic():
+        _rejected_models.pop(k, None)
+        return False
+    return True
+
+
+def _mark_rejected(client, model: str) -> None:
+    now = time.monotonic()
+    for k in [k for k, exp in _rejected_models.items() if exp <= now]:
+        _rejected_models.pop(k, None)  # evict expired entries on write
+    _rejected_models[_reject_key(client, model)] = now + _REJECTED_MODEL_TTL
+
+
 async def chat_complete(client, messages: list, temperature: float = 0.3, max_tokens: int = 500,
-                        model: Optional[str] = None) -> str:
-    """Run a chat completion on the tier's translation model, falling back once if it is rejected."""
-    model = model or TRANSLATION_MODEL
+                        model: Optional[str] = None, api_key: Optional[str] = None) -> str:
+    """Run a chat completion on the tier's translation model, falling back once if it is rejected.
+
+    Pass an existing AsyncOpenAI as `client` to reuse its connection pool. If `client` is None,
+    a short-lived one is built from `api_key` and closed afterwards.
+    A primary model rejected with 403/404 is skipped for an hour (per API key) so later
+    sentences do not pay a failed round-trip.
+    """
+    owns_client = client is None
+    if owns_client:
+        if not api_key:
+            raise ValueError("chat_complete needs either a client or an api_key")
+        from openai import AsyncOpenAI
+        client = AsyncOpenAI(api_key=api_key, timeout=20.0, max_retries=0)
     try:
-        return await _chat_once(client, model, messages, temperature, max_tokens)
-    except Exception as e:
-        status = getattr(e, "status_code", None)
-        if model != FALLBACK_TRANSLATION_MODEL and status in (400, 403, 404):
-            print(f"⚠️  Translation model '{model}' was rejected ({status}: {str(e)[:160]}). "
-                  f"Falling back to '{FALLBACK_TRANSLATION_MODEL}' for this request.")
-            return await _chat_once(client, FALLBACK_TRANSLATION_MODEL, messages, temperature, max_tokens)
-        raise
+        model = model or TRANSLATION_MODEL
+        fallback = FALLBACK_TRANSLATION_MODEL
+        if model != fallback and _is_rejected(client, model):
+            return await _chat_once(client, fallback, messages, temperature, max_tokens)
+        try:
+            return await _chat_once(client, model, messages, temperature, max_tokens)
+        except Exception as e:
+            status = getattr(e, "status_code", None)
+            if model != fallback and status in (400, 403, 404):
+                # Log only the type and status - never the raw API error body.
+                print(f"⚠️  Translation model '{model}' was rejected ({type(e).__name__}, HTTP {status}). "
+                      f"Falling back to '{fallback}'.")
+                if status in (403, 404):
+                    _mark_rejected(client, model)
+                return await _chat_once(client, fallback, messages, temperature, max_tokens)
+            raise
+    finally:
+        if owns_client:
+            try:
+                await client.close()
+            except Exception:
+                pass
 
 
 # ============== Key checks (used by the guided setup page) ==============
@@ -184,9 +262,10 @@ async def test_key(service: str, key: str) -> dict:
 
     try:
         if service == "deepgram":
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                r = await client.get(f"{DEEPGRAM_BASE_URL}/v1/projects",
-                                     headers={"Authorization": f"Token {key}"})
+            client = get_http_client()
+            r = await client.get(f"{DEEPGRAM_BASE_URL}/v1/projects",
+                                 headers={"Authorization": f"Token {key}"},
+                                 timeout=10.0)
             if r.status_code == 200:
                 return _result("valid", "Deepgram key works.")
             if r.status_code == 401:
@@ -196,13 +275,11 @@ async def test_key(service: str, key: str) -> dict:
             return _result("error", f"Deepgram answered with an unexpected status ({r.status_code}). Try again in a moment.")
 
         if service == "openai":
-            from openai import AsyncOpenAI
-            client = AsyncOpenAI(api_key=key, timeout=20.0, max_retries=0)
             try:
                 # One tiny request on the model the app will actually use: checks the key,
                 # the account's credit and access to the model in one go.
-                await chat_complete(client, [{"role": "user", "content": "Reply with: ok"}],
-                                    temperature=0, max_tokens=16)
+                await chat_complete(None, [{"role": "user", "content": "Reply with: ok"}],
+                                    temperature=0, max_tokens=16, api_key=key)
                 return _result("valid", "OpenAI key works.")
             except Exception as e:
                 status = getattr(e, "status_code", None)
@@ -218,8 +295,10 @@ async def test_key(service: str, key: str) -> dict:
                 return _result("error", "Could not reach OpenAI to check the key. Try again in a moment.")
 
         if service == "elevenlabs":
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                r = await client.get(f"{ELEVENLABS_BASE_URL}/v1/user", headers={"xi-api-key": key})
+            client = get_http_client()
+            r = await client.get(f"{ELEVENLABS_BASE_URL}/v1/user",
+                                 headers={"xi-api-key": key},
+                                 timeout=10.0)
             if r.status_code == 200:
                 note = ""
                 try:
@@ -235,6 +314,28 @@ async def test_key(service: str, key: str) -> dict:
                     return _result("warning", "ElevenLabs recognised the key, but it is a restricted key. Make sure Text to Speech and Voices access are switched on for it.")
                 return _result("invalid", "ElevenLabs did not accept this key. Copy it again from your ElevenLabs API keys page.")
             return _result("error", f"ElevenLabs answered with an unexpected status ({r.status_code}). Try again in a moment.")
+
+        if service == "gemini":
+            client = get_http_client()
+            r = await client.get(
+                f"{GEMINI_BASE_URL}/v1beta/models/{GEMINI_LIVE_TRANSLATE_MODEL}",
+                headers={"x-goog-api-key": key},
+                timeout=10.0,
+            )
+            if r.status_code == 200:
+                return _result("valid", f"Gemini key works and can access {GEMINI_LIVE_TRANSLATE_MODEL}.")
+            if r.status_code in (400, 401, 403):
+                body_lower = r.text.lower()
+                if "api_key_invalid" in body_lower or "api key not valid" in body_lower or r.status_code == 401:
+                    return _result("invalid", "Google Gemini did not accept this key. Create or copy a Gemini API key from Google AI Studio.")
+                if r.status_code == 403:
+                    return _result("warning", "Gemini recognised the key, but it may lack permission or billing for this model.")
+                return _result("invalid", "Google Gemini did not accept this key. Copy it again from Google AI Studio.")
+            if r.status_code == 404:
+                return _result("warning", f"Gemini key looks valid, but {GEMINI_LIVE_TRANSLATE_MODEL} was not found for this account.")
+            if r.status_code == 429:
+                return _result("warning", "Gemini key is valid, but rate-limited right now. Try again in a moment.")
+            return _result("error", f"Gemini answered with an unexpected status ({r.status_code}). Try again in a moment.")
 
         return _result("error", "Unknown service.")
     except Exception as e:
@@ -257,24 +358,73 @@ class SonioxConnection:
     """
 
     def __init__(self, api_key: str, language: str, diarize: bool = False, interim: bool = False,
-                 on_error: Optional[Callable[[str], Awaitable[None]]] = None):
+                 on_error: Optional[Callable[[str], Awaitable[None]]] = None,
+                 stt_keywords: Optional[List[str]] = None,
+                 stt_context_text: str = "",
+                 stt_topic: str = ""):
         self.api_key = api_key
         self.language = language
         self.diarize = diarize
         self.interim = interim
         self.on_error = on_error
+        self.stt_keywords = [str(k).strip() for k in (stt_keywords or []) if str(k).strip()]
+        self.stt_context_text = (stt_context_text or "").strip()
+        self.stt_topic = (stt_topic or "").strip()
         self.error: Optional[str] = None
         self._handler = None
+        self._error_handler: Optional[Callable] = None
+        self._close_handler: Optional[Callable] = None
         self._ws = None
         self._reader: Optional[asyncio.Task] = None
         self._keepalive: Optional[asyncio.Task] = None
+        self._first_message = asyncio.Event()  # set on first WS message or on error
+        self._starting = False  # True while start() is running (it reports failures itself)
+        self._finished = False  # True once finish() was called
+        self._closed = False  # True once the socket is known dead/closed
         self._final_text = ""
         self._final_speaker: Optional[int] = None
         self._confidences: List[float] = []
         self._last_interim = ""
 
     def on(self, event, handler):
-        self._handler = handler
+        """Register a handler by event. Accepts Deepgram's LiveTranscriptionEvents or plain names:
+        transcript/results -> handler(connection, result); error -> handler(connection, message);
+        close -> handler(connection)."""
+        name = str(getattr(event, "value", event)).strip().lower()
+        if name in ("transcript", "results"):
+            self._handler = handler
+        elif name == "error":
+            self._error_handler = handler
+        elif name == "close":
+            self._close_handler = handler
+        # other events (open, metadata, utterance end, ...) do not exist for Soniox - ignored
+
+    def _build_context(self) -> Optional[dict]:
+        """Adapt generic profile inputs (topic, instructions, keywords) into Soniox's context object."""
+        ctx: dict = {}
+
+        if self.stt_topic:
+            ctx["general"] = [{"key": "topic", "value": self.stt_topic[:120]}]
+
+        if self.stt_context_text:
+            ctx["text"] = self.stt_context_text[:1500]
+
+        merged_terms: List[str] = []
+        seen = set()
+        for t in self.stt_keywords:
+            clean = t.strip()[:80]
+            if not clean:
+                continue
+            key = clean.lower()
+            if key not in seen:
+                seen.add(key)
+                merged_terms.append(clean)
+                if len(merged_terms) >= 400:
+                    break
+        if merged_terms:
+            ctx["terms"] = merged_terms
+
+        return ctx or None
 
     def _config(self, include_key: bool) -> dict:
         cfg = {
@@ -284,61 +434,94 @@ class SonioxConnection:
             "enable_speaker_diarization": bool(self.diarize),
             "enable_endpoint_detection": True,
         }
+        ctx = self._build_context()
+        if ctx:
+            cfg["context"] = ctx
         if include_key:
             cfg["api_key"] = self.api_key
         return cfg
 
-    async def start(self, options=None) -> bool:
+    async def _close_ws(self, ws):
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+    async def start(self, options=None, addons=None) -> bool:
         if not self.api_key:
             self.error = "No Soniox API key (set SONIOX_API_KEY)"
             print(f"Soniox: {self.error}")
             return False
+        self._starting = True
         try:
             try:
-                # Current auth: key in the WebSocket protocols list.
-                self._ws = await websockets.connect(
-                    SONIOX_URL, subprotocols=["soniox-api-key", self.api_key], max_size=None)
-                await self._ws.send(json.dumps(self._config(include_key=False)))
-            except Exception as first:
-                # Older auth: key inside the first message.
-                print(f"Soniox: protocols-list auth failed ({type(first).__name__}); trying key-in-message")
-                self._ws = await websockets.connect(SONIOX_URL, max_size=None)
-                await self._ws.send(json.dumps(self._config(include_key=True)))
-        except Exception as e:
-            self.error = f"Could not connect to Soniox ({type(e).__name__})"
-            print(f"Soniox: {self.error}: {str(e)[:200]}")
-            return False
+                try:
+                    # Current auth: key in the WebSocket protocols list.
+                    self._ws = await websockets.connect(
+                        SONIOX_URL, subprotocols=["soniox-api-key", self.api_key], max_size=2**20)
+                    await self._ws.send(json.dumps(self._config(include_key=False)))
+                except Exception as first:
+                    # Older auth: key inside the first message. Close the first socket first.
+                    print(f"Soniox: protocols-list auth failed ({type(first).__name__}); trying key-in-message")
+                    await self._close_ws(self._ws)
+                    self._ws = None
+                    self._ws = await websockets.connect(SONIOX_URL, max_size=2**20)
+                    await self._ws.send(json.dumps(self._config(include_key=True)))
+            except Exception as e:
+                await self._close_ws(self._ws)
+                self._ws = None
+                self.error = f"Could not connect to Soniox ({type(e).__name__})"
+                print(f"Soniox: {self.error}")
+                return False
 
-        self._reader = asyncio.create_task(self._read_loop())
-        self._keepalive = asyncio.create_task(self._keepalive_loop())
-        # A bad key or config is reported straight away - give it a moment to arrive.
-        await asyncio.sleep(0.7)
-        return self.error is None
+            self._reader = asyncio.create_task(self._read_loop())
+            self._keepalive = asyncio.create_task(self._keepalive_loop())
+            # A bad key or config is reported straight away - wait for the first message/error
+            # (up to 0.7 s) instead of always sleeping.
+            try:
+                await asyncio.wait_for(self._first_message.wait(), timeout=0.7)
+            except asyncio.TimeoutError:
+                pass
+            return self.error is None
+        finally:
+            self._starting = False
 
     async def send(self, data: bytes):
-        if self._ws is not None and self.error is None:
-            try:
-                await self._ws.send(data)
-            except Exception:
-                pass
+        if self._ws is None or self._closed or self.error is not None or self._finished:
+            return
+        try:
+            await self._ws.send(data)
+        except Exception:
+            # Dead socket: stop feeding it (the read loop reports the disconnect).
+            self._closed = True
+            self._first_message.set()
 
     async def finish(self):
-        for task in (self._keepalive,):
-            if task:
-                task.cancel()
-        if self._ws is not None:
+        self._finished = True
+        self._closed = True
+        tasks = [t for t in (self._keepalive, self._reader) if t is not None]
+        if self._keepalive:
+            self._keepalive.cancel()
+        ws = self._ws
+        self._ws = None
+        if ws is not None:
             try:
-                await self._ws.send("")  # empty text frame = end of audio
-                if self._reader:
+                await ws.send("")  # empty text frame = end of audio
+                if self._reader and not self._reader.done():
                     await asyncio.wait_for(asyncio.shield(self._reader), timeout=2.0)
             except Exception:
                 pass
+            await self._close_ws(ws)
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if self._close_handler:
             try:
-                await self._ws.close()
+                await self._close_handler(self)
             except Exception:
                 pass
-        if self._reader:
-            self._reader.cancel()
 
     async def _keepalive_loop(self):
         try:
@@ -360,7 +543,7 @@ class SonioxConnection:
         try:
             await self._handler(self, result)
         except Exception as e:
-            print(f"Soniox: transcript handler error: {e}")
+            print(f"Soniox: transcript handler error: {type(e).__name__}")
 
     async def _flush(self):
         text = self._final_text
@@ -372,18 +555,25 @@ class SonioxConnection:
     async def _read_loop(self):
         try:
             async for raw in self._ws:
+                self._first_message.set()
                 if isinstance(raw, bytes):
                     continue
                 msg = json.loads(raw)
 
                 if msg.get("error_code"):
-                    self.error = f"Soniox error {msg.get('error_code')}: {msg.get('error_message', '')}"
+                    self.error = f"Soniox error {msg.get('error_code')}"
                     print(self.error)
-                    if self.on_error:
-                        try:
-                            await self.on_error("Speech recognition stopped (Soniox). Check the server log.")
-                        except Exception:
-                            pass
+                    if not self._starting and not self._finished:
+                        if self.on_error:
+                            try:
+                                await self.on_error("Speech recognition stopped (Soniox). Check the server log.")
+                            except Exception:
+                                pass
+                        if self._error_handler:
+                            try:
+                                await self._error_handler(self, self.error)
+                            except Exception:
+                                pass
                     break
 
                 non_final = ""
@@ -430,20 +620,37 @@ class SonioxConnection:
         except Exception as e:
             if self.error is None:
                 self.error = f"Soniox connection lost ({type(e).__name__})"
-                print(f"{self.error}: {str(e)[:200]}")
+                print(self.error)
+                if not self._starting and not self._finished:
+                    if self.on_error:
+                        try:
+                            await self.on_error("Speech recognition disconnected (Soniox).")
+                        except Exception:
+                            pass
+                    if self._error_handler:
+                        try:
+                            await self._error_handler(self, self.error)
+                        except Exception:
+                            pass
         finally:
-            if self._final_text.strip():
+            self._closed = True
+            self._first_message.set()
+            if not self._finished and self._final_text.strip():
                 await self._flush()
 
 
 # ============== Text-to-speech: ElevenLabs (REST) ==============
 
 _BREAK_TAG = re.compile(r"\s*<break[^>]*/>\s*")
+_ELEVENLABS_VOICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 async def elevenlabs_tts(api_key: str, voice_id: str, text: str, speed: float = 1.0,
                          language_code: Optional[str] = None, model: Optional[str] = None) -> Optional[bytes]:
     """Generate MP3 speech with ElevenLabs using the configured model."""
+    if not voice_id or not _ELEVENLABS_VOICE_ID_RE.match(voice_id):
+        print("⚠️  ElevenLabs TTS Error: invalid voice_id")
+        return None
     model = model or ELEVENLABS_MODEL
     v3_or_v4 = model.startswith(("eleven_v3", "eleven_v4"))
     voice_settings = {"stability": 0.5, "similarity_boost": 0.75}
@@ -459,20 +666,85 @@ async def elevenlabs_tts(api_key: str, voice_id: str, text: str, speed: float = 
         body["language_code"] = language_code
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            r = await client.post(
-                f"{ELEVENLABS_BASE_URL}/v1/text-to-speech/{voice_id}",
-                params={"output_format": "mp3_44100_128"},
-                headers={"xi-api-key": api_key},
-                json=body,
-            )
+        client = get_http_client()
+        r = await client.post(
+            f"{ELEVENLABS_BASE_URL}/v1/text-to-speech/{voice_id}",
+            params={"output_format": "mp3_44100_128"},
+            headers={"xi-api-key": api_key},
+            json=body,
+            timeout=30.0,
+        )
         if r.status_code != 200:
-            print(f"ElevenLabs TTS Error ({model}): HTTP {r.status_code} {r.text[:300]}")
+            print(f"ElevenLabs TTS Error ({model}): HTTP {r.status_code}")
             return None
         return r.content
     except Exception as e:
-        print(f"ElevenLabs TTS Error ({model}): {type(e).__name__}: {e}")
+        print(f"ElevenLabs TTS Error ({model}): {type(e).__name__}")
         return None
+
+
+async def fetch_elevenlabs_voices(api_key: str) -> List[dict]:
+    """Fetch voices from ElevenLabs as [{"id", "name", "description"}]."""
+    if not api_key or api_key == "dummy_key":
+        return []
+    try:
+        client = get_http_client()
+        r = await client.get(
+            f"{ELEVENLABS_BASE_URL}/v1/voices",
+            headers={"xi-api-key": api_key},
+            timeout=10.0,
+        )
+        if r.status_code != 200:
+            print(f"ElevenLabs voices: HTTP {r.status_code}")
+            return []
+        voices = []
+        for v in r.json().get("voices", []):
+            vid = v.get("voice_id")
+            if not vid:
+                continue
+            labels = v.get("labels") or {}
+            desc = labels.get("description") or v.get("category", "generated")
+            gender = labels.get("gender", "")
+            accent = labels.get("accent", "")
+            if gender or accent:
+                desc = f"{gender} {accent} - {desc}".strip()
+            voices.append({"id": vid, "name": v.get("name") or vid, "description": desc})
+        return voices
+    except Exception as e:
+        print(f"ElevenLabs voices: {type(e).__name__}")
+        return []
+
+
+async def fetch_deepgram_voices(api_key: str, fallback_descriptions: Optional[dict] = None) -> List[dict]:
+    """Fetch Deepgram Aura voices as [{"id", "name", "description"}]."""
+    if not api_key or api_key == "dummy_key":
+        return []
+    desc_map = fallback_descriptions or {}
+    try:
+        client = get_http_client()
+        r = await client.get(
+            f"{DEEPGRAM_BASE_URL}/v1/models",
+            params={"tier": "aura"},
+            headers={"Authorization": f"Token {api_key}"},
+            timeout=10.0,
+        )
+        if r.status_code != 200:
+            print(f"Deepgram voices: HTTP {r.status_code}")
+            return []
+        voices = []
+        seen_ids = set()
+        for m in r.json().get("models", []):
+            mid = m.get("model_id") or m.get("canonical_name")
+            if not mid or mid in seen_ids:
+                continue
+            seen_ids.add(mid)
+            name = (m.get("name") or mid).replace("Aura ", "").replace(" English", "")
+            desc = desc_map.get(mid, "Deepgram Aura")
+            voices.append({"id": mid, "name": name, "description": desc})
+        return voices
+    except Exception as e:
+        print(f"Deepgram voices: {type(e).__name__}")
+        return []
 
 
 # ============== Text-to-speech: Inworld (REST) ==============
@@ -517,35 +789,36 @@ async def inworld_tts(api_key: str, voice_id: str, text: str, language: Optional
 
     audio = b""
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            for piece in _split_for_tts(text, INWORLD_MAX_CHARS):
-                body = {
-                    "text": piece,
-                    "voiceId": voice_id or INWORLD_DEFAULT_VOICE,
-                    "modelId": model,
-                    "audioConfig": {
-                        "audioEncoding": "MP3",
-                        "speakingRate": max(0.5, min(1.5, speaking_rate)),
-                    },
-                }
-                if language:
-                    body["language"] = language
-                r = await client.post(
-                    f"{INWORLD_BASE_URL}/tts/v1/voice",
-                    headers={"Authorization": f"Basic {api_key}", "Content-Type": "application/json"},
-                    json=body,
-                )
-                if r.status_code != 200:
-                    print(f"Inworld TTS Error ({model}): HTTP {r.status_code} {r.text[:300]}")
-                    return None
-                content = r.json().get("audioContent")
-                if not content:
-                    print(f"Inworld TTS Error ({model}): response had no audioContent")
-                    return None
-                audio += base64.b64decode(content)
+        client = get_http_client()
+        for piece in _split_for_tts(text, INWORLD_MAX_CHARS):
+            body = {
+                "text": piece,
+                "voiceId": voice_id or INWORLD_DEFAULT_VOICE,
+                "modelId": model,
+                "audioConfig": {
+                    "audioEncoding": "MP3",
+                    "speakingRate": max(0.5, min(1.5, speaking_rate)),
+                },
+            }
+            if language:
+                body["language"] = language
+            r = await client.post(
+                f"{INWORLD_BASE_URL}/tts/v1/voice",
+                headers={"Authorization": f"Basic {api_key}", "Content-Type": "application/json"},
+                json=body,
+                timeout=30.0,
+            )
+            if r.status_code != 200:
+                print(f"Inworld TTS Error ({model}): HTTP {r.status_code}")
+                return None
+            content = r.json().get("audioContent")
+            if not content:
+                print(f"Inworld TTS Error ({model}): response had no audioContent")
+                return None
+            audio += base64.b64decode(content)
         return audio or None
     except Exception as e:
-        print(f"Inworld TTS Error ({model}): {type(e).__name__}: {e}")
+        print(f"Inworld TTS Error ({model}): {type(e).__name__}")
         return None
 
 
@@ -554,14 +827,15 @@ async def inworld_voices(api_key: Optional[str]) -> List[Tuple[str, str, str]]:
     if not api_key:
         return INWORLD_FALLBACK_VOICES
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            r = await client.get(
-                f"{INWORLD_BASE_URL}/voices/v1/voices",
-                params={"filter": 'source = "SYSTEM"', "pageSize": 500},
-                headers={"Authorization": f"Basic {api_key}"},
-            )
+        client = get_http_client()
+        r = await client.get(
+            f"{INWORLD_BASE_URL}/voices/v1/voices",
+            params={"filter": 'source = "SYSTEM"', "pageSize": 500},
+            headers={"Authorization": f"Basic {api_key}"},
+            timeout=10.0,
+        )
         if r.status_code != 200:
-            print(f"Inworld voices: HTTP {r.status_code} {r.text[:200]}")
+            print(f"Inworld voices: HTTP {r.status_code}")
             return INWORLD_FALLBACK_VOICES
         voices = []
         for v in r.json().get("voices", []):
@@ -575,5 +849,5 @@ async def inworld_voices(api_key: Optional[str]) -> List[Tuple[str, str, str]]:
             voices.append((vid, v.get("displayName") or vid, desc))
         return voices or INWORLD_FALLBACK_VOICES
     except Exception as e:
-        print(f"Inworld voices: {type(e).__name__}: {e}")
+        print(f"Inworld voices: {type(e).__name__}")
         return INWORLD_FALLBACK_VOICES
