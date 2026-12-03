@@ -443,6 +443,7 @@
         setStatus('connecting', reconnectAttempt > 0 ? `Reconnecting (${reconnectAttempt})...` : 'Connecting...');
 
         websocket = new WebSocket(wsUrl);
+        websocket.binaryType = 'arraybuffer';
 
         websocket.onopen = () => {
             isConnected = true;
@@ -459,6 +460,23 @@
         };
 
         websocket.onmessage = (event) => {
+            if (event.data instanceof ArrayBuffer) {
+                const frame = parseBinaryAudioFrame(event.data);
+                if (frame && frame.meta && frame.meta.type === 'audio') {
+                    handleIncomingAudio(frame.blob, frame.meta.text, frame.meta.original || '', frame.meta.speaker_name);
+                }
+                return;
+            }
+            if (typeof Blob !== 'undefined' && event.data instanceof Blob) {
+                event.data.arrayBuffer().then((buf) => {
+                    const frame = parseBinaryAudioFrame(buf);
+                    if (frame && frame.meta && frame.meta.type === 'audio') {
+                        handleIncomingAudio(frame.blob, frame.meta.text, frame.meta.original || '', frame.meta.speaker_name);
+                    }
+                }).catch(() => {});
+                return;
+            }
+
             if (event.data === 'pong') return;
 
             let data;
@@ -573,10 +591,28 @@
         el.teleprompterSource.classList.toggle('hidden', !showBilingual || !original);
     }
 
-    function handleIncomingAudio(base64Audio, text, original, speakerName) {
+    function parseBinaryAudioFrame(buffer) {
+        if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 4) return null;
+        const view = new DataView(buffer);
+        const headerLen = view.getUint32(0, false);
+        if (4 + headerLen > buffer.byteLength) return null;
+        try {
+            const headerBytes = new Uint8Array(buffer, 4, headerLen);
+            const meta = JSON.parse(new TextDecoder().decode(headerBytes));
+            const audioBytes = new Uint8Array(buffer, 4 + headerLen);
+            const blob = audioBytes.byteLength > 0
+                ? new Blob([audioBytes], { type: (meta && meta.mime) || 'audio/mpeg' })
+                : null;
+            return { meta, blob };
+        } catch {
+            return null;
+        }
+    }
+
+    function handleIncomingAudio(audioPayload, text, original, speakerName) {
         if (isSessionLive) setStatus('live', 'Live');
 
-        if (captionsOnly) {
+        if (captionsOnly || !audioPayload) {
             updateTeleprompter(text, original, speakerName);
             if (text) appendTranscriptEntry(text, original, speakerName, false);
             return;
@@ -586,7 +622,7 @@
             updateTeleprompter(text, original, speakerName);
             if (text) appendTranscriptEntry(text, original, speakerName, false);
             if (pendingAudioQueue.length >= 3) pendingAudioQueue.shift();
-            pendingAudioQueue.push({ audio: base64Audio, text: '', original: '', speaker: speakerName });
+            pendingAudioQueue.push({ audio: audioPayload, text: '', original: '', speaker: speakerName });
             updateQueueBadge();
             el.audioUnlockBanner.classList.remove('hidden');
             return;
@@ -599,7 +635,7 @@
             }
         }
 
-        pendingAudioQueue.push({ audio: base64Audio, text, original, speaker: speakerName });
+        pendingAudioQueue.push({ audio: audioPayload, text, original, speaker: speakerName });
         updateQueueBadge();
 
         if (!isPlaying) {
@@ -660,9 +696,15 @@
 
         let url;
         try {
-            url = window.AudioUtils
-                ? window.AudioUtils.base64ToBlobUrl(item.audio, 'audio/mpeg')
-                : `data:audio/mpeg;base64,${item.audio}`;
+            if (typeof Blob !== 'undefined' && item.audio instanceof Blob) {
+                url = URL.createObjectURL(item.audio);
+            } else if (typeof item.audio === 'string' && item.audio) {
+                url = window.AudioUtils
+                    ? window.AudioUtils.base64ToBlobUrl(item.audio, 'audio/mpeg')
+                    : `data:audio/mpeg;base64,${item.audio}`;
+            } else {
+                throw new Error('Empty audio payload');
+            }
         } catch {
             if (item.text) {
                 updateTeleprompter(item.text, item.original, item.speaker);

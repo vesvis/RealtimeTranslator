@@ -18,6 +18,7 @@ import hashlib
 import logging
 import re
 import secrets
+import struct
 import threading
 from collections import defaultdict
 from contextlib import asynccontextmanager
@@ -693,15 +694,16 @@ class TranslationProcessor:
                 except Exception as e:
                     logger.warning("Error sending to personal client: %s", type(e).__name__)
         else:
-            audio_base64 = base64.b64encode(audio_data).decode("utf-8") if audio_data else None
-            await broadcast_to_listeners(session, {
-                "type": "audio",
-                "data": audio_base64,
-                "text": translation,
-                "original": text,
-                "speaker_id": speaker_id,
-                "speaker_name": speaker_name,
-            })
+            await broadcast_audio_to_listeners(
+                session,
+                {
+                    "text": translation,
+                    "original": text,
+                    "speaker_id": speaker_id,
+                    "speaker_name": speaker_name,
+                },
+                audio_data,
+            )
 
 
 @dataclass
@@ -1294,17 +1296,28 @@ async def generate_speech(text: str, session: Session, speaker_id: int = 0) -> O
         return None
 
 
-async def broadcast_to_listeners(session: Session, message: dict) -> None:
-    """Broadcast a JSON message to all connected listeners in parallel."""
+def pack_audio_frame(metadata: dict, audio_data: bytes) -> bytes:
+    """Pack JSON metadata and raw audio bytes into a single atomic binary WS frame.
+
+    Layout: [4-byte big-endian uint32 header_len][UTF-8 JSON header][raw audio bytes]
+    """
+    header_bytes = json.dumps(metadata, separators=(",", ":")).encode("utf-8")
+    return struct.pack(">I", len(header_bytes)) + header_bytes + audio_data
+
+
+async def _broadcast_raw_to_listeners(
+    session: Session,
+    send_fn: Callable[[WebSocket], Coroutine[Any, Any, None]],
+) -> None:
+    """Send a pre-serialized payload to all connected listeners in parallel and prune dropped sockets."""
     if not session or not session.listener_ws_set:
         return
 
-    payload = json.dumps(message)
     targets = list(session.listener_ws_set)
 
     async def safe_send(ws: WebSocket) -> Optional[WebSocket]:
         try:
-            await asyncio.wait_for(ws.send_text(payload), timeout=5.0)
+            await asyncio.wait_for(send_fn(ws), timeout=5.0)
             return None
         except Exception:
             return ws
@@ -1316,6 +1329,30 @@ async def broadcast_to_listeners(session: Session, message: dict) -> None:
         session.listener_ws_set -= disconnected
         logger.info("Removed %d disconnected listener(s) from %s", len(disconnected), session.id)
         await notify_host_status(session)
+
+
+async def broadcast_to_listeners(session: Session, message: dict) -> None:
+    """Broadcast a JSON message to all connected listeners in parallel."""
+    if not session or not session.listener_ws_set:
+        return
+    payload = json.dumps(message)
+    await _broadcast_raw_to_listeners(session, lambda ws: ws.send_text(payload))
+
+
+async def broadcast_audio_to_listeners(
+    session: Session,
+    metadata: dict,
+    audio_data: Optional[bytes],
+    mime_type: str = "audio/mpeg",
+) -> None:
+    """Broadcast audio as an atomic binary WS frame (or JSON captions fallback when audio is absent)."""
+    if not session or not session.listener_ws_set:
+        return
+    if audio_data:
+        frame = pack_audio_frame({**metadata, "type": "audio", "mime": mime_type}, audio_data)
+        await _broadcast_raw_to_listeners(session, lambda ws: ws.send_bytes(frame))
+    else:
+        await broadcast_to_listeners(session, {**metadata, "type": "audio", "data": None})
 
 
 async def notify_host_status(session: Session) -> None:

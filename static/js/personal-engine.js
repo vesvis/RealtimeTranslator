@@ -1198,7 +1198,7 @@ async function synthesizeElevenLabs({
     const { signal: reqSignal, cleanup } = createCombinedSignal(signal, timeoutMs);
     try {
         const res = await fetchImpl(
-            `${ELEVENLABS_BASE_URL}/v1/text-to-speech/${encodeURIComponent(resolvedVoice)}?output_format=mp3_44100_128`,
+            `${ELEVENLABS_BASE_URL}/v1/text-to-speech/${encodeURIComponent(resolvedVoice)}?output_format=mp3_44100_64`,
             {
                 method: 'POST',
                 headers: {

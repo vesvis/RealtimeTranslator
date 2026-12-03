@@ -89,6 +89,18 @@ if TTS_PROVIDER not in ("elevenlabs", "inworld", "openai", "deepgram"):
 
 # Model ids (override to try others, e.g. ELEVENLABS_MODEL=eleven_v4_turbo for 90+ languages)
 ELEVENLABS_MODEL = _env("ELEVENLABS_MODEL", "eleven_flash_v2_5")
+_VALID_ELEVENLABS_MP3_FORMATS = frozenset({
+    "mp3_22050_32",
+    "mp3_44100_32",
+    "mp3_44100_64",
+    "mp3_44100_96",
+    "mp3_44100_128",
+    "mp3_44100_192",
+})
+ELEVENLABS_OUTPUT_FORMAT = _env("ELEVENLABS_OUTPUT_FORMAT", "mp3_44100_64")
+if ELEVENLABS_OUTPUT_FORMAT not in _VALID_ELEVENLABS_MP3_FORMATS:
+    print(f"⚠️  Unknown ELEVENLABS_OUTPUT_FORMAT '{ELEVENLABS_OUTPUT_FORMAT}' - using 'mp3_44100_64'")
+    ELEVENLABS_OUTPUT_FORMAT = "mp3_44100_64"
 INWORLD_MODEL = _env("INWORLD_MODEL", "inworld-tts-2-flash")
 INWORLD_DEFAULT_VOICE = _env("INWORLD_DEFAULT_VOICE", "Dennis")
 SONIOX_MODEL = _env("SONIOX_MODEL", "stt-rt-v6")
@@ -669,7 +681,7 @@ async def elevenlabs_tts(api_key: str, voice_id: str, text: str, speed: float = 
         client = get_http_client()
         r = await client.post(
             f"{ELEVENLABS_BASE_URL}/v1/text-to-speech/{voice_id}",
-            params={"output_format": "mp3_44100_128"},
+            params={"output_format": ELEVENLABS_OUTPUT_FORMAT},
             headers={"xi-api-key": api_key},
             json=body,
             timeout=30.0,
