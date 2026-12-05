@@ -713,48 +713,56 @@ optgroup {
     }
 }
 
-/* Mobile Nav Compactness across Precision & Editorial (<768px) */
+/* Phone Nav (<768px), all directions: one row of equal icon-over-label tabs.
+   Brand and surface toggle are hidden (light/dark lives in Settings > Appearance);
+   Studio keeps its rail colors from the <960px block above. */
 @media (max-width: 767px) {
-    .app-nav {
-        flex-wrap: wrap;
-        padding: calc(8px + var(--safe-top)) calc(12px + var(--safe-right)) 8px calc(12px + var(--safe-left));
-        gap: 8px;
+    :root {
+        --app-nav-height: calc(57px + var(--safe-top));
     }
 
+    .app-nav,
+    :root[data-direction="studio"] .app-nav {
+        height: var(--app-nav-height);
+        padding: calc(4px + var(--safe-top)) calc(8px + var(--safe-right)) 4px calc(8px + var(--safe-left));
+    }
+
+    .nav-brand,
     .nav-utils {
-        margin-left: auto;
-    }
-
-    .nav-links {
-        order: 3;
-        width: 100%;
-        border-top: 1px solid var(--line-subtle);
-        padding-top: 6px;
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
-        gap: 4px;
-    }
-
-    .nav-link {
-        justify-content: center;
-        min-height: 40px;
-        padding: 6px 4px;
-        font-size: 0.78rem;
-    }
-
-    .nav-link svg {
         display: none;
     }
 
-    :root[data-direction="studio"] .nav-links {
-        border-top-color: oklch(0.300 0.014 240);
-    }
-}
-
-@media (max-width: 440px) {
     .nav-links,
     :root[data-direction="studio"] .nav-links {
-        grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+        width: 100%;
+        display: grid;
+        grid-template-columns: none;
+        grid-auto-flow: column;
+        grid-auto-columns: minmax(0, 1fr);
+        gap: 2px;
+    }
+
+    .nav-link,
+    :root[data-direction="studio"] .nav-link {
+        flex-direction: column;
+        justify-content: center;
+        gap: 3px;
+        min-height: 48px;
+        padding: 4px 2px;
+        font-size: 0.6875rem;
+        line-height: 1.2;
+    }
+
+    .nav-link svg {
+        display: block;
+        width: 20px;
+        height: 20px;
+    }
+
+    .nav-link > span:not([data-rt-icon]) {
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 }
 

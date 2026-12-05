@@ -435,7 +435,8 @@
 
             :root[data-direction="editorial"] .editorial-chapters {
                 position: sticky;
-                top: 98px;
+                /* Flush under the phone tab bar (<768px); unchanged 98px from 768px to 900px */
+                top: var(--app-nav-height, 98px);
                 z-index: 20;
                 flex-direction: row;
                 overflow-x: auto;
