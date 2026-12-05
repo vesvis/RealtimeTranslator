@@ -28,3 +28,8 @@
 - **What went wrong**: Removed the Compare Lab link from `static/index.html` but left it in the top navigation bar on `static/personal.html` and `static/settings.html`.
 - **Detection signal**: Editing shared navigation links on any HTML page without grepping all `static/*.html` files for parity.
 - **Prevention rule**: Keep `static/index.html` and shared `.app-nav` bars across all production pages strictly focused on core user flows (`Home`, `Host`, `Listener`, `Personal`, `Settings`), and always grep `static/*.html` to keep shared navigation consistent across every page.
+
+### 2026-12-05 — Static Files Can Be Served Stale During Browser Verification
+- **What went wrong**: After editing `static/js/theme.js`, a plain reload in the browser pane kept running the old file, because static assets are served without `Cache-Control`, so a check could pass or fail against stale code.
+- **Detection signal**: A change to a `static/js/*.js` or `static/css/*.css` file doesn't show up after reloading, or behaviour contradicts the diff.
+- **Prevention rule**: Before verifying a static-asset edit, force-refresh it (`await fetch(url, {cache: 'reload'})` for each changed asset, then reload the page), or check the served file contains the change.

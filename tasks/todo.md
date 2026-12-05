@@ -14,7 +14,17 @@ Each fix is done by one subagent, sequentially; each is reviewed, verified at 39
 - [x] **Fix 2 — Personal transcript space** (`static/personal.html`): on first load the transcript gets ~70pt (one line). Persist the headphones-notice dismissal, make the transcript fill the remaining viewport height instead of a fixed `clamp()` box inside a scrolling page (no nested scroll at rest), and keep the voice summary from taking its own line. Target: transcript ≥ ~40% of the viewport at 393×660.
 - [x] **Fix 3 — Host keeps the screen awake** (`static/host.html`): Personal and Listener request a Screen Wake Lock; Host doesn't, so iPhone auto-lock suspends the mic and silently ends the broadcast. Request the wake lock while live, release on stop, re-acquire on `visibilitychange`, and show a short "keep this screen open" note while live on touch devices.
 - [x] **Fix 4 — Host native Share button** (`static/host.html`, `static/js/theme.js` icon): on phones the share-link field shows only `https://ula-`. Below 768px replace the field + copy button with one Share button (`navigator.share`, falling back to copy) and enlarge the room-code chip; desktop keeps the field + copy button.
-- [ ] **Verify** each fix in the browser at 393×852 and at desktop width (served from a local `uvicorn` with `HOST_LOGIN_REQUIRED=false`), with no console errors.
+- [x] **Verify** each fix in the browser at 393×852 and at desktop width (served from a local `uvicorn` with `HOST_LOGIN_REQUIRED=false`), with no console errors.
+
+## Review / Verification
+- Commits: `d8b5441` (nav), `df2ca2a` (Personal), `cffc758` (Host wake lock), `95dcf03` (Host Share).
+- Phone nav header: ~151px → 57px + safe-area, one row at 320–430px in all directions/surfaces.
+- Personal transcript at 393×660: ~200px with scroll-in-scroll → 352px (53%), page doesn't scroll at rest; 246px (44%) at 375×553.
+- Host: wake lock acquired on go-live, released on every stop path and `pagehide`, re-acquired on return; lost mic while hidden → error banner with Reconnect. Exercised with in-page stubs (no keys).
+- Host share: `navigator.share` payload, AbortError, copy fallback and the no-share/no-clipboard → QR modal path checked with stubs.
+- All pages return 200 and load with no new console errors at 393×852; Host and Personal at 1280×800 match the pre-change layout.
+- Not verified: real iOS Safari / Android Chrome (safe-area insets, `100dvh` with collapsing toolbars, real wake lock grant, real share sheet).
+- Known leftovers: Host muted state wraps the listener chip at 360px (fits at 393px); Compare (6 links) ellipsizes labels at 320px.
 
 ---
 
