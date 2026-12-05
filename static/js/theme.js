@@ -96,7 +96,8 @@
         columns: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M8 2.5v11"/>',
         upload: '<path d="M8 10.5V2.8"/><path d="M4.8 5.8L8 2.6l3.2 3.2"/><path d="M2.5 11.5v1a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5v-1"/>',
         download: '<path d="M8 2.5v7.7"/><path d="M4.8 7.2L8 10.4l3.2-3.2"/><path d="M2.5 11.5v1a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5v-1"/>',
-        refresh: '<path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.8v2.7h-2.7"/>'
+        refresh: '<path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.8v2.7h-2.7"/>',
+        share: '<path d="M5.5 6.5h-1a1 1 0 0 0-1 1v5.5a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V7.5a1 1 0 0 0-1-1h-1"/><path d="M8 9.8V1.8"/><path d="M5.2 4.6L8 1.8l2.8 2.8"/>'
     };
 
     function sanitizeTheme(raw) {

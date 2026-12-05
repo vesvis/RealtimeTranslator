@@ -103,6 +103,11 @@
             min-width: 0;
         }
 
+        /* Shown only on phones (see max-width: 767px), where it replaces the link field + copy button */
+        .tally-share .tally-share-btn {
+            display: none;
+        }
+
         .tally-actions {
             display: flex;
             align-items: center;
@@ -426,6 +431,60 @@
             }
         }
 
+        /* Phones: a truncated URL is useless here, so the share row becomes
+           [large room code] [Share] [QR], and the tally keeps each control on one line. */
+        @media (max-width: 767px) {
+            .tally-left {
+                gap: 8px;
+            }
+
+            .tally-left .status-pill,
+            .tally-left .listener-chip {
+                padding-left: 10px;
+                padding-right: 10px;
+            }
+
+            /* The code is what hosts read aloud: give it the free width and a larger face */
+            .tally-code-chip {
+                flex: 1 1 auto;
+                justify-content: center;
+                min-height: 44px;
+                padding-top: 0;
+                padding-bottom: 0;
+                font-size: 1.35rem;
+                letter-spacing: 0.1em;
+            }
+
+            .tally-share .form-input,
+            .tally-share #copyBtn {
+                display: none;
+            }
+
+            .tally-share .tally-share-btn {
+                display: inline-flex;
+                flex-shrink: 0;
+            }
+
+            /* Size by label so "Unmute audio" + "Stop" share one row without wrapping */
+            .tally-actions .btn {
+                flex: 1 1 auto;
+                white-space: nowrap;
+            }
+
+            /* "Stop broadcast" shows as "Stop"; the full label stays for screen readers */
+            .tally-label-long {
+                position: absolute;
+                width: 1px;
+                height: 1px;
+                padding: 0;
+                margin: -1px;
+                overflow: hidden;
+                clip: rect(0, 0, 0, 0);
+                white-space: nowrap;
+                border: 0;
+            }
+        }
+
         body.auth-checking .host-shell-body {
             visibility: hidden;
         }
@@ -486,6 +545,11 @@
                         <input type="text" id="shareUrl" class="form-input" readonly placeholder="Generating room link...">
                         <button type="button" id="copyBtn" class="icon-btn" aria-label="Copy listener link" title="Copy link" disabled>
                             <span id="copyIcon" data-rt-icon="copy" data-rt-size="16"></span>
+                        </button>
+                        <!-- Phones only (< 768px): replaces the link field + copy button with the native share sheet -->
+                        <button type="button" id="shareBtn" class="btn btn-secondary tally-share-btn" aria-label="Share listener link" title="Share listener link" disabled>
+                            <span data-rt-icon="share" data-rt-size="16"></span>
+                            <span>Share</span>
                         </button>
                         <button type="button" id="qrBtn" class="icon-btn" aria-label="Show audience QR code" title="Show QR code" disabled>
                             <span data-rt-icon="qr" data-rt-size="16"></span>
@@ -736,6 +800,7 @@
             shareUrl: document.getElementById('shareUrl'),
             copyBtn: document.getElementById('copyBtn'),
             copyIcon: document.getElementById('copyIcon'),
+            shareBtn: document.getElementById('shareBtn'),
             qrBtn: document.getElementById('qrBtn'),
             startBtn: document.getElementById('startBtn'),
             startIcon: document.getElementById('startIcon'),
@@ -899,6 +964,7 @@
             el.tallyCodeBadge.textContent = hasCode ? formatted : '--- ---';
             el.shareUrl.value = hasCode ? `${window.location.origin}/listen/${currentRoomCode}` : '';
             el.copyBtn.disabled = !hasCode;
+            el.shareBtn.disabled = !hasCode;
             el.qrBtn.disabled = !hasCode;
             updateConfigSummary();
         }
@@ -1091,6 +1157,35 @@
                 setTimeout(() => { el.copyIcon.innerHTML = window.RTTheme.svg('copy', 16); }, 2000);
             } catch {
                 showToast('Could not copy automatically — copy the URL manually.');
+            }
+        }
+
+        // Phones: open the native share sheet (WhatsApp, Messages, ...); copy the link where it is unavailable,
+        // and show the QR modal (code + link) where neither exists, e.g. a plain-http LAN address.
+        async function shareListenerLink() {
+            const url = el.shareUrl.value;
+            if (!url) return;
+            if (typeof navigator.share === 'function') {
+                const code = AudioUtils.formatSessionCode(currentRoomCode);
+                const sessionName = (el.sessionName.value || '').trim();
+                try {
+                    await navigator.share({
+                        title: sessionName || 'Live translation',
+                        text: sessionName
+                            ? `Join my live translation of “${sessionName}” — room code ${code}`
+                            : `Join my live translation — room code ${code}`,
+                        url
+                    });
+                    return;
+                } catch (err) {
+                    if (err && err.name === 'AbortError') return; // host closed the share sheet
+                }
+            }
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                await copyShareLink();
+            } else {
+                // The link field is hidden on phones, so the execCommand fallback would copy nothing.
+                openQrModal();
             }
         }
 
@@ -1461,7 +1556,7 @@
                 el.startBtn.disabled = false;
                 el.startBtn.className = 'btn btn-danger';
                 el.startIcon.innerHTML = window.RTTheme.svg('stop', 16);
-                el.startLabel.textContent = 'Stop broadcast';
+                el.startLabel.innerHTML = 'Stop<span class="tally-label-long"> broadcast</span>';
                 el.muteMicBtn.classList.remove('hidden');
                 el.muteMicBtn.className = isMicMuted ? 'btn btn-primary' : 'btn btn-secondary';
                 el.muteMicBtn.setAttribute('aria-pressed', String(isMicMuted));
@@ -1865,6 +1960,7 @@
 
         el.randomSessionBtn.addEventListener('click', generateNewRoomCode);
         el.copyBtn.addEventListener('click', copyShareLink);
+        el.shareBtn.addEventListener('click', shareListenerLink);
         el.qrBtn.addEventListener('click', openQrModal);
         el.closeQrBtn.addEventListener('click', () => closeModal(el.qrModal));
         el.qrDoneBtn.addEventListener('click', () => closeModal(el.qrModal));
