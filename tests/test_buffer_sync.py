@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -512,7 +513,7 @@ JS_HARNESS = r"""
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-const [fixturePath, jsEnginePath] = process.argv.slice(2);
+const [fixturePath, jsEnginePath] = process.argv.slice(1);
 const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
 const mod = await import(pathToFileURL(jsEnginePath).href);
 const { TranslationBuffer, hasMinimumContent, splitNextSentence } = mod;
@@ -673,9 +674,43 @@ process.stdout.write(JSON.stringify({ cases: casesOut, minimum_content: minimumC
 """
 
 
-def run_node_suite() -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+def _find_node_binary() -> Optional[str]:
+    """Locate the Node.js binary on PATH or in standard Windows install paths."""
+    found = shutil.which("node")
+    if found:
+        return found
+    if os.name == "nt":
+        for candidate in (
+            r"C:\Program Files\nodejs\node.exe",
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\nodejs\node.exe"),
+        ):
+            if candidate and os.path.isfile(candidate):
+                return candidate
+    return None
+
+
+def _get_node_version(node_bin: str) -> str:
+    """Return `node --version` string (or 'unknown' if querying fails)."""
+    try:
+        proc = subprocess.run(
+            [node_bin, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=10,
+        )
+        ver = (proc.stdout or "").strip()
+        if proc.returncode == 0 and ver:
+            return ver
+    except Exception:
+        pass
+    return "unknown"
+
+
+def run_node_suite(node_bin: Optional[str] = None) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """Run the shared fixture against static/js/personal-engine.js using Node.js ESM."""
-    node_bin = shutil.which("node")
+    node_bin = node_bin or _find_node_binary()
     if not node_bin:
         return None, None
 
@@ -1009,10 +1044,14 @@ def main() -> int:
         print(f"[FAIL] Python (server.py): {len(py_errors)} error(s).")
 
     # 2. JS (static/js/personal-engine.js) — live Node ESM or static parity fallback
-    node_bin = shutil.which("node")
+    node_bin = _find_node_binary()
     if node_bin:
-        print(f"[INFO] Found node at {node_bin}; running live ESM parity suite against {JS_ENGINE_PATH.name}...")
-        js_suite, node_err = run_node_suite()
+        node_version = _get_node_version(node_bin)
+        print(
+            f"[INFO] Found node {node_version} at {node_bin}; running live ESM parity suite "
+            f"against {JS_ENGINE_PATH.name}..."
+        )
+        js_suite, node_err = run_node_suite(node_bin)
         if node_err is not None or js_suite is None:
             all_errors.append(node_err or "[JS] Unknown Node runner failure")
             print("[FAIL] JS (personal-engine.js): Node runner failed.")
@@ -1023,18 +1062,19 @@ def main() -> int:
             all_errors.extend(parity_errors)
             if not js_errors and not parity_errors:
                 print(
-                    f"[PASS] JS (personal-engine.js): all {len(fixture['cases'])} cases passed "
-                    f"with exact Python == JS parity."
+                    f"[PASS] JS (personal-engine.js, node {node_version}): all {len(fixture['cases'])} cases + "
+                    f"{len(fixture.get('minimum_content_cases', []))} minimum_content checks passed "
+                    f"with exact LIVE Python == JS parity."
                 )
             else:
                 print(
-                    f"[FAIL] JS (personal-engine.js): {len(js_errors)} case error(s), "
+                    f"[FAIL] JS (personal-engine.js, node {node_version}): {len(js_errors)} case error(s), "
                     f"{len(parity_errors)} parity mismatch(es)."
                 )
     else:
         print(
-            "[INFO] 'node' not found on PATH; running static regex/constant/feature parity checks "
-            f"against {JS_ENGINE_PATH.name} (install Node.js for full live JS execution parity)."
+            "[INFO] 'node' not found on PATH or standard Windows locations; running static regex/constant/feature "
+            f"parity checks against {JS_ENGINE_PATH.name} (install Node.js for full live JS execution parity)."
         )
         static_errors = run_static_js_parity_checks()
         all_errors.extend(static_errors)
