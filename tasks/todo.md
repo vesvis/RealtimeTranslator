@@ -1,3 +1,23 @@
+# Task Plan: Mobile UX Fixes for iPhone (2026-12-05)
+
+Source: screen recording of the live app on an iPhone 16 (393×852pt, Safari, ~660pt usable with Safari's bars).
+Each fix is done by one subagent, sequentially; each is reviewed, verified at 393×852 and committed on its own before the next starts.
+
+## Constraints
+- Desktop layouts (≥768px, and the Studio left rail ≥960px) must look and behave exactly as before.
+- All three design directions (`precision`, `editorial`, `studio`) and both surfaces (light/dark) must keep working.
+- Shared `.app-nav` stays identical across every `static/*.html` page (see `tasks/lessons.md`, 2026-12-03).
+- No server, auth or BYOK changes.
+
+## Plan
+- [ ] **Fix 1 — Single-row mobile nav** (`static/css/styles.css`): below 768px the five links wrap into a 3+2 grid under a brand row with the Dark button, making a ~150pt sticky header (~23% of the screen). Replace it with one row of five equal tabs (icon above label), hide the brand row and the surface toggle on phones (the toggle already lives in Settings → Appearance). Target: header ≤ ~64pt + safe-area.
+- [ ] **Fix 2 — Personal transcript space** (`static/personal.html`): on first load the transcript gets ~70pt (one line). Persist the headphones-notice dismissal, make the transcript fill the remaining viewport height instead of a fixed `clamp()` box inside a scrolling page (no nested scroll at rest), and keep the voice summary from taking its own line. Target: transcript ≥ ~40% of the viewport at 393×660.
+- [ ] **Fix 3 — Host keeps the screen awake** (`static/host.html`): Personal and Listener request a Screen Wake Lock; Host doesn't, so iPhone auto-lock suspends the mic and silently ends the broadcast. Request the wake lock while live, release on stop, re-acquire on `visibilitychange`, and show a short "keep this screen open" note while live on touch devices.
+- [ ] **Fix 4 — Host native Share button** (`static/host.html`, `static/js/theme.js` icon): on phones the share-link field shows only `https://ula-`. Below 768px replace the field + copy button with one Share button (`navigator.share`, falling back to copy) and enlarge the room-code chip; desktop keeps the field + copy button.
+- [ ] **Verify** each fix in the browser at 393×852 and at desktop width (served from a local `uvicorn` with `HOST_LOGIN_REQUIRED=false`), with no console errors.
+
+---
+
 # Task Plan: Improve Realtime Translation & TTS Pipeline (Eliminate Unnatural Pauses While Preserving/Improving Translation Quality)
 
 ## Hard Constraints
