@@ -70,104 +70,31 @@ def _call_python_add_segment(
     buf.add_segment(text, speaker, **kwargs)
 
 
-def _first_present(mapping: Dict[str, Any], *keys: str) -> Any:
-    for key in keys:
-        if key in mapping and mapping[key] is not None:
-            return mapping[key]
-    return None
-
-
-def _first_attr(obj: Any, *names: str) -> Any:
-    for name in names:
-        val = getattr(obj, name, None)
-        if val is not None:
-            return val
-    return None
-
-
-def _normalize_python_flush(res: Any, buf: Any, t: float) -> Optional[Dict[str, Any]]:
-    """Normalize poll_flush() output from tuple, NamedTuple, dataclass, or dict."""
+def _normalize_python_flush(res: Any, t: float) -> Optional[Dict[str, Any]]:
+    """Normalize poll_flush() FlushResult output directly from its attributes (no side channels)."""
     if res is None:
         return None
 
-    content = ""
-    speaker = 0
-    ends_sentence = True
-    source_span_s = None
-    src_start_s = None
-    src_end_s = None
-    speaker_gap_s = None
+    if not isinstance(res, server.FlushResult):
+        raise AssertionError(f"Expected FlushResult from poll_flush(), got {type(res).__name__}")
+    if not isinstance(res, tuple) or len(res) != 5:
+        raise AssertionError(f"Expected FlushResult to be a 5-tuple, got len={len(res) if isinstance(res, tuple) else 'N/A'}")
 
-    if isinstance(res, dict):
-        content = str(res.get("content", res.get("text", "")) or "")
-        speaker = int(res.get("speaker_id", res.get("speaker", 0)))
-        ends_sentence = bool(res.get("ends_sentence", True))
-        source_span_s = _first_present(res, "source_span_s", "source_span_sec")
-        src_start_s = _first_present(res, "src_start_s", "start_s", "src_start_sec")
-        src_end_s = _first_present(res, "src_end_s", "end_s", "src_end_sec")
-        speaker_gap_s = _first_present(res, "speaker_gap_s", "speaker_gap_sec", "gap_s")
-    elif isinstance(res, tuple):
-        if hasattr(res, "_fields"):
-            content = str(getattr(res, "content", getattr(res, "text", res[0])) or "")
-            speaker = int(getattr(res, "speaker_id", getattr(res, "speaker", res[1])))
-            source_span_s = _first_attr(res, "source_span_s", "source_span_sec")
-            if source_span_s is None and len(res) > 3:
-                source_span_s = res[3]
-            ends_sentence = bool(getattr(res, "ends_sentence", res[4] if len(res) > 4 else True))
-            src_start_s = _first_attr(res, "src_start_s", "start_s", "src_start_sec")
-            src_end_s = _first_attr(res, "src_end_s", "end_s", "src_end_sec")
-            speaker_gap_s = _first_attr(res, "speaker_gap_s", "speaker_gap_sec")
-        else:
-            content = str(res[0] or "")
-            speaker = int(res[1])
-            source_span_s = res[3] if len(res) > 3 else None
-            ends_sentence = bool(res[4]) if len(res) > 4 else True
-            if len(res) >= 8:
-                src_start_s, src_end_s, speaker_gap_s = res[5], res[6], res[7]
-            elif len(res) == 6 and isinstance(res[5], dict):
-                meta = res[5]
-                src_start_s = _first_present(meta, "src_start_s", "start_s", "src_start_sec")
-                src_end_s = _first_present(meta, "src_end_s", "end_s", "src_end_sec")
-                speaker_gap_s = _first_present(meta, "speaker_gap_s", "speaker_gap_sec", "gap_s")
-    else:
-        content = str(_first_attr(res, "content", "text") or "")
-        speaker = int(_first_attr(res, "speaker_id", "speaker") or 0)
-        source_span_s = _first_attr(res, "source_span_s", "source_span_sec")
-        es = _first_attr(res, "ends_sentence")
-        ends_sentence = True if es is None else bool(es)
-        src_start_s = _first_attr(res, "src_start_s", "start_s", "src_start_sec")
-        src_end_s = _first_attr(res, "src_end_s", "end_s", "src_end_sec")
-        speaker_gap_s = _first_attr(res, "speaker_gap_s", "speaker_gap_sec")
-
-    # Fallback: check optional metadata attributes on TranslationBuffer instance
-    last_meta = getattr(buf, "last_emit_meta", None) or getattr(buf, "last_flush_meta", None)
-    if isinstance(last_meta, dict):
-        if src_start_s is None:
-            src_start_s = _first_present(last_meta, "src_start_s", "start_s", "src_start_sec")
-        if src_end_s is None:
-            src_end_s = _first_present(last_meta, "src_end_s", "end_s", "src_end_sec")
-        if speaker_gap_s is None:
-            speaker_gap_s = _first_present(last_meta, "speaker_gap_s", "speaker_gap_sec")
-
-    if src_start_s is None:
-        src_start_s = _first_attr(buf, "last_src_start_s", "last_emitted_src_start_s")
-    if src_end_s is None:
-        src_end_s = _first_attr(buf, "last_src_end_s", "last_emitted_src_end_s")
-    if speaker_gap_s is None:
-        speaker_gap_s = _first_attr(buf, "last_speaker_gap_s", "last_emitted_speaker_gap_s")
-
+    content = str(res.content or "")
     if not content:
         return None
 
     return {
         "t": round(float(t), 6),
         "text": content,
-        "ends_sentence": ends_sentence,
-        "speaker": speaker,
-        "source_span_s": float(source_span_s) if source_span_s is not None else None,
-        "src_start_s": float(src_start_s) if src_start_s is not None else None,
-        "src_end_s": float(src_end_s) if src_end_s is not None else None,
-        "speaker_gap_s": float(speaker_gap_s) if speaker_gap_s is not None else None,
+        "ends_sentence": bool(res.ends_sentence),
+        "speaker": int(res.speaker_id),
+        "source_span_s": float(res.source_span_s) if res.source_span_s is not None else None,
+        "src_start_s": float(res.src_start_s) if res.src_start_s is not None else None,
+        "src_end_s": float(res.src_end_s) if res.src_end_s is not None else None,
+        "speaker_gap_s": float(res.speaker_gap_s) if res.speaker_gap_s is not None else None,
+        "speech_dur_s": float(res.speech_dur_s) if res.speech_dur_s is not None else None,
+        "spoken_at": float(res.spoken_at) if res.spoken_at is not None else None,
     }
 
 
@@ -210,9 +137,12 @@ def run_python_case(case: Dict[str, Any]) -> Dict[str, Any]:
 
     flushes: List[Dict[str, Any]] = []
     single_sentence_results: List[Dict[str, Any]] = []
+    split_sentence_results: List[Dict[str, Any]] = []
 
     with patch.object(server.time, "monotonic", side_effect=fake_monotonic):
         buf = _make_python_buffer(fake_monotonic)
+        if hasattr(buf, "last_emit_meta"):
+            raise AssertionError("TranslationBuffer must not expose legacy last_emit_meta side channel")
 
         def drain_flushes(now_t: float) -> None:
             guard = 0
@@ -221,7 +151,7 @@ def run_python_case(case: Dict[str, Any]) -> Dict[str, Any]:
                 raw = buf.poll_flush()
                 if raw is None:
                     break
-                norm = _normalize_python_flush(raw, buf, now_t)
+                norm = _normalize_python_flush(raw, now_t)
                 if norm is not None:
                     flushes.append(norm)
                 else:
@@ -259,10 +189,25 @@ def run_python_case(case: Dict[str, Any]) -> Dict[str, Any]:
                 "pending_text": str(sbuf.pending_text),
             })
 
+        # Optional direct split-sentence checks (_split_next_sentence + sentence_queue)
+        for chk in case.get("split_sentence_checks", []):
+            inp = chk["input"]
+            raw_split = server._split_next_sentence(inp)
+            clock[0] = 0.0
+            sbuf = _make_python_buffer(fake_monotonic)
+            _call_python_add_segment(sbuf, inp, 0, 0.0, 2.0)
+            split_sentence_results.append({
+                "input": inp,
+                "split": list(raw_split) if raw_split is not None else None,
+                "sentence_queue": list(sbuf.sentence_queue),
+                "pending_text": str(sbuf.pending_text),
+            })
+
     return {
         "id": case["id"],
         "flushes": flushes,
         "single_sentence_results": single_sentence_results,
+        "split_sentence_results": split_sentence_results,
     }
 
 
@@ -365,6 +310,28 @@ def validate_case_result(case: Dict[str, Any], result: Dict[str, Any], runtime_l
                             f"[{runtime_label}:{cid}] flush[{idx}] speaker_gap_s={act['speaker_gap_s']}, "
                             f"expected <= {exp['max_speaker_gap_s']}"
                         )
+                if "speech_dur_s" in exp:
+                    if act.get("speech_dur_s") is None:
+                        errors.append(
+                            f"[{runtime_label}:{cid}] flush[{idx}] missing speech_dur_s "
+                            f"(expected {exp['speech_dur_s']})"
+                        )
+                    elif abs(float(act["speech_dur_s"]) - float(exp["speech_dur_s"])) > 1.01e-3:
+                        errors.append(
+                            f"[{runtime_label}:{cid}] flush[{idx}] speech_dur_s={act['speech_dur_s']}, "
+                            f"expected {exp['speech_dur_s']}"
+                        )
+                if "spoken_at" in exp:
+                    if act.get("spoken_at") is None:
+                        errors.append(
+                            f"[{runtime_label}:{cid}] flush[{idx}] missing spoken_at "
+                            f"(expected {exp['spoken_at']})"
+                        )
+                    elif abs(float(act["spoken_at"]) - float(exp["spoken_at"])) > 1e-3:
+                        errors.append(
+                            f"[{runtime_label}:{cid}] flush[{idx}] spoken_at={act['spoken_at']}, "
+                            f"expected {exp['spoken_at']}"
+                        )
 
     if "invariants" in case:
         inv = case["invariants"]
@@ -394,13 +361,63 @@ def validate_case_result(case: Dict[str, Any], result: Dict[str, Any], runtime_l
                         errors.append(
                             f"[{runtime_label}:{cid}] flush[{idx}] speaker={f['speaker']}, expected {inv['speaker']}"
                         )
+            if "max_wait_s" in inv:
+                max_wait_budget = float(inv["max_wait_s"])
+                for idx, f in enumerate(flushes):
+                    if f.get("src_start_s") is None:
+                        errors.append(
+                            f"[{runtime_label}:{cid}] flush[{idx}] missing src_start_s for max_wait_s check"
+                        )
+                    else:
+                        wait_s = float(f["t"]) - float(f["src_start_s"])
+                        if wait_s > max_wait_budget + 1e-3:
+                            errors.append(
+                                f"[{runtime_label}:{cid}] flush[{idx}] waited {wait_s:.3f}s "
+                                f"(t={f['t']}s - src_start_s={f['src_start_s']}s > {max_wait_budget}s)"
+                            )
+            if "first_flush_starts_with" in inv:
+                prefix = str(inv["first_flush_starts_with"])
+                if not flushes[0]["text"].startswith(prefix):
+                    errors.append(
+                        f"[{runtime_label}:{cid}] flush[0] text={flushes[0]['text']!r} "
+                        f"does not start with {prefix!r}"
+                    )
+            if "first_flush_min_words" in inv:
+                min_w = int(inv["first_flush_min_words"])
+                got_w = len(flushes[0]["text"].split())
+                if got_w < min_w:
+                    errors.append(
+                        f"[{runtime_label}:{cid}] flush[0] word count {got_w} < first_flush_min_words={min_w}"
+                    )
+            if "first_flush_src_start_s" in inv:
+                exp_s = float(inv["first_flush_src_start_s"])
+                got_s = flushes[0].get("src_start_s")
+                if got_s is None or abs(float(got_s) - exp_s) > 1e-3:
+                    errors.append(
+                        f"[{runtime_label}:{cid}] flush[0] src_start_s={got_s}, expected {exp_s}"
+                    )
+            if "first_flush_spoken_at_s" in inv:
+                exp_sa = float(inv["first_flush_spoken_at_s"])
+                got_sa = flushes[0].get("spoken_at")
+                if got_sa is None or abs(float(got_sa) - exp_sa) > 1e-3:
+                    errors.append(
+                        f"[{runtime_label}:{cid}] flush[0] spoken_at={got_sa}, expected {exp_sa}"
+                    )
+            if "first_flush_ends_sentence" in inv:
+                exp_es = bool(inv["first_flush_ends_sentence"])
+                if bool(flushes[0]["ends_sentence"]) != exp_es:
+                    errors.append(
+                        f"[{runtime_label}:{cid}] flush[0] ends_sentence={flushes[0]['ends_sentence']}, "
+                        f"expected {exp_es}"
+                    )
 
             forbid_tokens = [tok.lower() for tok in inv.get("forbid_split_before_tokens", [])]
             allowed_endings = tuple(inv.get("intermediate_must_end_with_any", []))
+            forbid_mid_sent_end = bool(allowed_endings) or bool(inv.get("intermediate_must_not_end_sentence", False))
             for idx in range(len(flushes) - 1):
                 cur_text = flushes[idx]["text"].strip()
                 nxt_text = flushes[idx + 1]["text"].strip()
-                if flushes[idx]["ends_sentence"]:
+                if forbid_mid_sent_end and flushes[idx]["ends_sentence"]:
                     errors.append(
                         f"[{runtime_label}:{cid}] intermediate flush[{idx}] unexpectedly set ends_sentence=True: {cur_text!r}"
                     )
@@ -445,6 +462,32 @@ def validate_case_result(case: Dict[str, Any], result: Dict[str, Any], runtime_l
                 f"sentence_queue={sq!r}, pending_text={pt!r}"
             )
 
+    expected_splits = case.get("split_sentence_checks", [])
+    actual_splits = result.get("split_sentence_results", [])
+    if len(expected_splits) != len(actual_splits):
+        errors.append(
+            f"[{runtime_label}:{cid}] split_sentence_checks count mismatch: "
+            f"got {len(actual_splits)}, expected {len(expected_splits)}"
+        )
+    else:
+        for exp_chk, act_chk in zip(expected_splits, actual_splits):
+            inp = exp_chk["input"]
+            if "expected_split" in exp_chk and act_chk["split"] != exp_chk["expected_split"]:
+                errors.append(
+                    f"[{runtime_label}:{cid}] split_next_sentence({inp!r})={act_chk['split']!r}, "
+                    f"expected {exp_chk['expected_split']!r}"
+                )
+            if "expected_queue" in exp_chk and act_chk["sentence_queue"] != exp_chk["expected_queue"]:
+                errors.append(
+                    f"[{runtime_label}:{cid}] sentence_queue({inp!r})={act_chk['sentence_queue']!r}, "
+                    f"expected {exp_chk['expected_queue']!r}"
+                )
+            if "expected_pending" in exp_chk and act_chk["pending_text"] != exp_chk["expected_pending"]:
+                errors.append(
+                    f"[{runtime_label}:{cid}] pending_text({inp!r})={act_chk['pending_text']!r}, "
+                    f"expected {exp_chk['expected_pending']!r}"
+                )
+
     return errors
 
 
@@ -472,7 +515,7 @@ import { pathToFileURL } from 'node:url';
 const [fixturePath, jsEnginePath] = process.argv.slice(2);
 const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
 const mod = await import(pathToFileURL(jsEnginePath).href);
-const { TranslationBuffer, hasMinimumContent } = mod;
+const { TranslationBuffer, hasMinimumContent, splitNextSentence } = mod;
 
 function round6(x) {
     return Math.round(Number(x) * 1e6) / 1e6;
@@ -520,22 +563,26 @@ function callAddSegment(buf, text, speaker, startS, endS) {
     }
 }
 
-function normalizeFlush(res, buf, t) {
+function normalizeFlush(res, t) {
     if (!res) return null;
     const content = String(res.content ?? res.text ?? '');
     if (!content) return null;
-    const srcStart = res.srcStartSec ?? res.srcStartS ?? res.src_start_s ?? buf.lastSrcStartSec ?? buf.lastSrcStartS ?? null;
-    const srcEnd = res.srcEndSec ?? res.srcEndS ?? res.src_end_s ?? buf.lastSrcEndSec ?? buf.lastSrcEndS ?? null;
-    const speakerGap = res.speakerGapSec ?? res.speakerGapS ?? res.speaker_gap_s ?? buf.lastSpeakerGapSec ?? buf.lastSpeakerGapS ?? null;
+    const srcStart = res.srcStartSec ?? null;
+    const srcEnd = res.srcEndSec ?? null;
+    const speakerGap = res.speakerGapSec ?? null;
+    const speechDur = res.speechDurSec ?? null;
+    const spokenAtMs = res.spokenAtMs ?? null;
     return {
         t: round6(t),
         text: content,
-        ends_sentence: Boolean(res.endsSentence ?? res.ends_sentence ?? true),
-        speaker: Number(res.speakerId ?? res.speaker_id ?? res.speaker ?? 0),
+        ends_sentence: Boolean(res.endsSentence ?? true),
+        speaker: Number(res.speakerId ?? 0),
         source_span_s: res.sourceSpanSec != null ? Number(res.sourceSpanSec) : null,
         src_start_s: srcStart != null ? Number(srcStart) : null,
         src_end_s: srcEnd != null ? Number(srcEnd) : null,
         speaker_gap_s: speakerGap != null ? Number(speakerGap) : null,
+        speech_dur_s: speechDur != null ? Number(speechDur) : null,
+        spoken_at: spokenAtMs != null ? round6(Number(spokenAtMs) / 1000) : null,
     };
 }
 
@@ -557,7 +604,7 @@ for (const c of fixture.cases) {
         for (let i = 0; i < 16; i++) {
             const raw = buf.pollFlush();
             if (!raw) break;
-            const norm = normalizeFlush(raw, buf, t);
+            const norm = normalizeFlush(raw, t);
             if (norm) flushes.push(norm);
             else break;
         }
@@ -593,10 +640,26 @@ for (const c of fixture.cases) {
         });
     }
 
+    const splitSentenceResults = [];
+    for (const chk of (c.split_sentence_checks || [])) {
+        const inp = chk.input;
+        const rawSplit = splitNextSentence(inp);
+        nowSec = 0;
+        const sbuf = new TranslationBuffer({ nowFn });
+        callAddSegment(sbuf, inp, 0, 0.0, 2.0);
+        splitSentenceResults.push({
+            input: inp,
+            split: rawSplit ? [rawSplit[0], rawSplit[1]] : null,
+            sentence_queue: [...sbuf.sentenceQueue],
+            pending_text: String(sbuf.pendingText),
+        });
+    }
+
     casesOut.push({
         id: c.id,
         flushes,
         single_sentence_results: singleSentenceResults,
+        split_sentence_results: splitSentenceResults,
     });
 }
 
@@ -670,13 +733,19 @@ def compare_python_and_js(py_suite: Dict[str, Any], js_suite: Dict[str, Any]) ->
                 errors.append(
                     f"[PARITY:{cid}] flush[{idx}] flush time mismatch: python={pf['t']}s vs js={jf['t']}s"
                 )
-            for field in ("src_start_s", "src_end_s", "speaker_gap_s"):
+            for field, tol in (
+                ("src_start_s", 1.01e-3),
+                ("src_end_s", 1.01e-3),
+                ("speaker_gap_s", 1.01e-3),
+                ("speech_dur_s", 1.01e-3),
+                ("spoken_at", 1e-4),
+            ):
                 pv, jv = pf.get(field), jf.get(field)
                 if (pv is None) != (jv is None):
                     errors.append(
                         f"[PARITY:{cid}] flush[{idx}] {field} presence mismatch: python={pv} vs js={jv}"
                     )
-                elif pv is not None and jv is not None and abs(float(pv) - float(jv)) > 1e-3:
+                elif pv is not None and jv is not None and abs(float(pv) - float(jv)) > tol:
                     errors.append(
                         f"[PARITY:{cid}] flush[{idx}] {field} value mismatch: python={pv} vs js={jv}"
                     )
@@ -685,6 +754,11 @@ def compare_python_and_js(py_suite: Dict[str, Any], js_suite: Dict[str, Any]) ->
             errors.append(
                 f"[PARITY:{cid}] single_sentence_results mismatch:\n"
                 f"  python={py_c['single_sentence_results']}\n  js={js_c['single_sentence_results']}"
+            )
+        if py_c.get("split_sentence_results", []) != js_c.get("split_sentence_results", []):
+            errors.append(
+                f"[PARITY:{cid}] split_sentence_results mismatch:\n"
+                f"  python={py_c.get('split_sentence_results')}\n  js={js_c.get('split_sentence_results')}"
             )
 
     for p_item, j_item in zip(py_suite["minimum_content"], js_suite["minimum_content"]):
@@ -781,35 +855,135 @@ def run_static_js_parity_checks() -> List[str]:
         if missing:
             errors.append(f"[STATIC-JS] True clause conjunctions missing from JS CLAUSE_CONJ_RE: {sorted(missing)}")
 
-    # 3. Ordinal & abbreviation protection presence in JS
+    # 3. Ordinal & abbreviation protection parity in JS sentence splitter
     tb_idx = js_text.find("export class TranslationBuffer")
-    splitter_region = js_text[max(0, js_text.find("SENTENCE_SPLIT_RE") - 200): tb_idx + 2500] if tb_idx != -1 else js_text
-    lower_region = splitter_region.lower()
-    for abbrev in ("hz", "prof", "dr"):
-        if not re.search(rf"\b{abbrev}\b", lower_region):
-            errors.append(f"[STATIC-JS] Missing abbreviation guard {abbrev!r} in personal-engine.js sentence splitter")
+    cand_idx = js_text.find("SENTENCE_END_CANDIDATE_RE")
+    if cand_idx == -1:
+        errors.append("[STATIC-JS] Missing SENTENCE_END_CANDIDATE_RE in personal-engine.js")
+    abbrev_m = re.search(r"const\s+NON_SPLIT_ABBREVS\s*=\s*new\s+Set\s*\(\s*\[(?P<body>[^\]]*)\]\s*\)", js_text, re.DOTALL)
+    if not abbrev_m:
+        errors.append("[STATIC-JS] Missing NON_SPLIT_ABBREVS Set in personal-engine.js")
+    else:
+        js_abbrevs = {m.group(1).lower() for m in re.finditer(r"['\"]([^'\"]+)['\"]", abbrev_m.group("body"))}
+        py_abbrevs = set(server._NON_SPLIT_ABBREVS)
+        if js_abbrevs != py_abbrevs:
+            errors.append(
+                f"[STATIC-JS] NON_SPLIT_ABBREVS mismatch: "
+                f"python-only={sorted(py_abbrevs - js_abbrevs)}, js-only={sorted(js_abbrevs - py_abbrevs)}"
+            )
+    splitter_fn_m = re.search(r"export\s+function\s+splitNextSentence\s*\([^)]*\)\s*\{(?P<body>.*?)\n\}", js_text, re.DOTALL)
+    if not splitter_fn_m:
+        errors.append("[STATIC-JS] Missing exported splitNextSentence in personal-engine.js")
+    else:
+        sbody = splitter_fn_m.group("body")
+        if r"/^\d+\.$/" not in sbody or "matchStr === '.'" not in sbody:
+            errors.append("[STATIC-JS] splitNextSentence must guard only standalone numeric ordinals (matchStr === '.' && /^\\d+\\.$/)")
 
-    # 4. MIN_WORDS_TO_PROCESS / MIN_NO_SPACE_CHARS parity when defined in both
+    # 4. MIN_WORDS_TO_PROCESS / MIN_NO_SPACE_CHARS / STT_LATENCY parity
     for const_name in ("MIN_WORDS_TO_PROCESS", "MIN_NO_SPACE_CHARS"):
         py_val = getattr(server, const_name, None)
-        js_const_m = re.search(rf"const\s+{const_name}\s*=\s*(\d+)\s*;", js_text)
+        js_const_m = re.search(rf"(?:export\s+)?const\s+{const_name}\s*=\s*(\d+)\s*;", js_text)
         if py_val is not None and js_const_m:
             if int(py_val) != int(js_const_m.group(1)):
                 errors.append(
                     f"[STATIC-JS] {const_name} mismatch: server.py={py_val} vs personal-engine.js={js_const_m.group(1)}"
                 )
 
-    # 5. Timestamp & speaker gap tracking presence inside TranslationBuffer class
+    js_lat_m = re.search(r"(?:export\s+)?const\s+STT_LATENCY_MS\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*;", js_text)
+    if not js_lat_m:
+        errors.append("[STATIC-JS] Missing STT_LATENCY_MS constant in personal-engine.js")
+    else:
+        js_lat_s = float(js_lat_m.group(1)) / 1000.0
+        if abs(float(server.STT_LATENCY_S) - js_lat_s) > 1e-6:
+            errors.append(
+                f"[STATIC-JS] STT_LATENCY mismatch: server.py={server.STT_LATENCY_S}s vs personal-engine.js={js_lat_m.group(1)}ms"
+            )
+
+    # 5. Timestamp, spokenAtMs, active speechDurSec, and merged short-sentence parity inside TranslationBuffer
     if tb_idx != -1:
         tb_end = js_text.find("// ==============", tb_idx)
-        tb_body = js_text[tb_idx: tb_end if tb_end != -1 else tb_idx + 8000]
+        tb_body = js_text[tb_idx: tb_end if tb_end != -1 else tb_idx + 14000]
         for label, pat in (
-            ("source start timestamp", r"src_?start|start_?s(?:ec)?"),
-            ("source end timestamp", r"src_?end|end_?s(?:ec)?"),
-            ("speaker gap tracking", r"speaker_?gap"),
+            ("source start timestamp", r"srcStartSec"),
+            ("source end timestamp", r"srcEndSec"),
+            ("speaker gap tracking", r"speakerGapSec"),
+            ("per-sentence spans", r"_sentenceSpans"),
+            ("pending speech duration sum", r"_pendingSpeechDurSec"),
+            ("pending spokenAtMs tracking", r"_pendingSpokenAtMs"),
+            ("proportional pending span splitter", r"_splitPendingSpan"),
+            ("span combiner", r"_combineSpans"),
+            ("oldest spokenAtMs helper", r"_oldestSpokenAtMs"),
+            ("emitted spokenAtMs field", r"\bspokenAtMs\b"),
+            ("merged short sentence + clause mode", r"sentences_plus_clause"),
+            ("short sentence minLeft formula", r"Math\.max\s*\(\s*1\s*,\s*10\s*-\s*sentWords\s*\)"),
         ):
-            if not re.search(pat, tb_body, re.IGNORECASE):
+            if not re.search(pat, tb_body):
                 errors.append(f"[STATIC-JS] TranslationBuffer in personal-engine.js appears to be missing {label}")
+
+        for forbidden_label, pat in (
+            ("legacy 0.1..0.9 split clamp", r"Math\.max\s*\(\s*0\.1\s*,\s*Math\.min\s*\(\s*0\.9"),
+            ("legacy whole-buffer _bufStartSec", r"_bufStartSec"),
+            ("legacy whole-buffer _bufEndSec", r"_bufEndSec"),
+            ("legacy end-start speechDurSec formula", r"Math\.max\s*\(\s*0\.4\s*,\s*srcEndSec\s*-\s*srcStartSec\s*\)"),
+            ("partial flush clock reset to now", r"this\.lastFlushTime\s*=\s*now\s*;"),
+        ):
+            if re.search(pat, tb_body):
+                errors.append(f"[STATIC-JS] TranslationBuffer in personal-engine.js still contains {forbidden_label}")
+
+    # 6. Required ESM exports
+    for export_pat, label in (
+        (r"export\s+class\s+TranslationBuffer\b", "TranslationBuffer"),
+        (r"export\s+function\s+hasMinimumContent\b", "hasMinimumContent"),
+        (r"export\s+function\s+splitNextSentence\b", "splitNextSentence"),
+        (r"export\s+const\s+STT_LATENCY_MS\b", "STT_LATENCY_MS"),
+    ):
+        if not re.search(export_pat, js_text):
+            errors.append(f"[STATIC-JS] Missing ESM export {label} in personal-engine.js")
+
+    return errors
+
+
+def run_python_contract_checks() -> List[str]:
+    """Verify FlushResult tuple/attribute contract, ProcessingTask.spoken_at, and partial-flush age retention."""
+    errors: List[str] = []
+    clock = [0.0]
+
+    with patch.object(server.time, "monotonic", side_effect=lambda: clock[0]):
+        buf = server.TranslationBuffer()
+        if hasattr(buf, "last_emit_meta"):
+            errors.append("[python:contract] TranslationBuffer must not have last_emit_meta attribute")
+
+        # Partial sentence flush leaving pending_text must carry pending_text's real spoken_at forward
+        clock[0] = 2.0
+        buf.add_segment("Bir iki üç dört.", 0, start_s=0.0, end_s=2.0)  # spoken_at = -0.6
+        clock[0] = 4.5
+        buf.add_segment("beş altı yedi", 0, start_s=2.5, end_s=4.5)  # spoken_at = 1.9
+        # At t=4.5, sentence age = 4.5 - (-0.6) = 5.1 >= 4.8 (sentence_clean_flush_s) -> flushes sentence only
+        res = buf.poll_flush()
+        if not isinstance(res, server.FlushResult):
+            errors.append(f"[python:contract] Expected FlushResult, got {type(res).__name__}")
+        else:
+            c, spk, hist, span_s, ends = res
+            if c != "Bir iki üç dört." or spk != 0 or not ends or span_s <= 0:
+                errors.append(f"[python:contract] Unexpected 5-tuple unpack values: {(c, spk, hist, span_s, ends)!r}")
+            if res.spoken_at is None or abs(res.spoken_at - (-0.6)) > 1e-6:
+                errors.append(f"[python:contract] Expected sentence spoken_at=-0.6, got {res.spoken_at!r}")
+            # Remaining pending_text age MUST be 4.5 - 1.9 = 2.6s (NOT 0.0s!)
+            rem_age = buf.get_time_elapsed()
+            if abs(rem_age - 2.6) > 1e-6:
+                errors.append(f"[python:contract] Partial flush reset remaining age: got {rem_age:.6f}s, expected 2.6s")
+            # Negative clock test: buf.flush() backward-compatible 3-tuple still works
+            legacy = buf.flush(force_all=True)
+            if not isinstance(legacy, tuple) or len(legacy) != 3 or legacy[0] != "beş altı yedi":
+                errors.append(f"[python:contract] Legacy flush() 3-tuple mismatch: {legacy!r}")
+
+    # Verify ProcessingTask.spoken_at field & enqueue signature
+    pt = server.ProcessingTask(text="hi", session_id="000000", speaker_id=0)
+    if not hasattr(pt, "spoken_at") or pt.spoken_at is not None:
+        errors.append(f"[python:contract] ProcessingTask.spoken_at default should be None, got {getattr(pt, 'spoken_at', '<missing>')!r}")
+    enq_params = inspect.signature(server.TranslationProcessor.enqueue).parameters
+    if "spoken_at" not in enq_params:
+        errors.append("[python:contract] TranslationProcessor.enqueue missing spoken_at parameter")
 
     return errors
 
@@ -827,6 +1001,7 @@ def main() -> int:
     # 1. Python (server.py)
     py_suite = run_python_suite(fixture)
     py_errors = validate_suite_result(fixture, py_suite, "python")
+    py_errors.extend(run_python_contract_checks())
     all_errors.extend(py_errors)
     if not py_errors:
         print(f"[PASS] Python (server.py): all {len(fixture['cases'])} cases + minimum_content checks passed.")

@@ -8,42 +8,211 @@
       "watchdog_step_s": 0.25,
       "end_t": 14.0,
       "events": [
-        { "t": 0.5, "type": "interim", "text": "Kâinatta görünen", "speaker": 0, "start_s": 0.0, "end_s": 0.5 },
-        { "t": 1.0, "type": "interim", "text": "Kâinatta görünen bu muntazam", "speaker": 0, "start_s": 0.0, "end_s": 1.0 },
-        { "t": 1.5, "type": "interim", "text": "Kâinatta görünen bu muntazam faaliyet", "speaker": 0, "start_s": 0.0, "end_s": 1.5 },
-        { "t": 2.0, "type": "final", "text": "Kâinatta görünen bu muntazam faaliyet,", "speaker": 0, "start_s": 0.0, "end_s": 2.0 },
-
-        { "t": 2.5, "type": "interim", "text": "her şeyin bir", "speaker": 0, "start_s": 2.0, "end_s": 2.5 },
-        { "t": 3.0, "type": "interim", "text": "her şeyin bir mizan ve ölçü", "speaker": 0, "start_s": 2.0, "end_s": 3.0 },
-        { "t": 3.5, "type": "interim", "text": "her şeyin bir mizan ve ölçü ile", "speaker": 0, "start_s": 2.0, "end_s": 3.5 },
-        { "t": 4.0, "type": "final", "text": "her şeyin bir mizan ve ölçü ile yaratılması,", "speaker": 0, "start_s": 2.0, "end_s": 4.0 },
-
-        { "t": 4.5, "type": "interim", "text": "hiçbir zerrenin", "speaker": 0, "start_s": 4.0, "end_s": 4.5 },
-        { "t": 5.0, "type": "interim", "text": "hiçbir zerrenin başıboş bırakılmaması", "speaker": 0, "start_s": 4.0, "end_s": 5.0 },
-        { "t": 5.5, "type": "interim", "text": "hiçbir zerrenin başıboş bırakılmaması ve her", "speaker": 0, "start_s": 4.0, "end_s": 5.5 },
-        { "t": 6.0, "type": "final", "text": "hiçbir zerrenin başıboş bırakılmaması ve her mahlukun", "speaker": 0, "start_s": 4.0, "end_s": 6.0 },
-
-        { "t": 6.5, "type": "interim", "text": "en lüzumlu ihtiyaçlarının", "speaker": 0, "start_s": 6.0, "end_s": 6.5 },
-        { "t": 7.0, "type": "interim", "text": "en lüzumlu ihtiyaçlarının en münasip", "speaker": 0, "start_s": 6.0, "end_s": 7.0 },
-        { "t": 7.5, "type": "interim", "text": "en lüzumlu ihtiyaçlarının en münasip vakitte", "speaker": 0, "start_s": 6.0, "end_s": 7.5 },
-        { "t": 8.0, "type": "final", "text": "en lüzumlu ihtiyaçlarının en münasip vakitte verilmesi,", "speaker": 0, "start_s": 6.0, "end_s": 8.0 },
-
-        { "t": 8.5, "type": "interim", "text": "bizlere açıkça", "speaker": 0, "start_s": 8.0, "end_s": 8.5 },
-        { "t": 9.0, "type": "interim", "text": "bizlere açıkça gösteriyor ki", "speaker": 0, "start_s": 8.0, "end_s": 9.0 },
-        { "t": 9.5, "type": "interim", "text": "bizlere açıkça gösteriyor ki bu", "speaker": 0, "start_s": 8.0, "end_s": 9.5 },
-        { "t": 10.0, "type": "final", "text": "bizlere açıkça gösteriyor ki bu kâinatın", "speaker": 0, "start_s": 8.0, "end_s": 10.0 },
-
-        { "t": 10.5, "type": "interim", "text": "bir tek", "speaker": 0, "start_s": 10.0, "end_s": 10.5 },
-        { "t": 11.0, "type": "interim", "text": "bir tek Sâni-i", "speaker": 0, "start_s": 10.0, "end_s": 11.0 },
-        { "t": 11.5, "type": "interim", "text": "bir tek Sâni-i Hakîm'i", "speaker": 0, "start_s": 10.0, "end_s": 11.5 },
-        { "t": 12.0, "type": "final", "text": "bir tek Sâni-i Hakîm'i vardır.", "speaker": 0, "start_s": 10.0, "end_s": 12.0 }
+        {
+          "t": 0.5,
+          "type": "interim",
+          "text": "Kâinatta görünen",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 0.5
+        },
+        {
+          "t": 1.0,
+          "type": "interim",
+          "text": "Kâinatta görünen bu muntazam",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 1.0
+        },
+        {
+          "t": 1.5,
+          "type": "interim",
+          "text": "Kâinatta görünen bu muntazam faaliyet",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 1.5
+        },
+        {
+          "t": 2.0,
+          "type": "final",
+          "text": "Kâinatta görünen bu muntazam faaliyet,",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 2.0
+        },
+        {
+          "t": 2.5,
+          "type": "interim",
+          "text": "her şeyin bir",
+          "speaker": 0,
+          "start_s": 2.0,
+          "end_s": 2.5
+        },
+        {
+          "t": 3.0,
+          "type": "interim",
+          "text": "her şeyin bir mizan ve ölçü",
+          "speaker": 0,
+          "start_s": 2.0,
+          "end_s": 3.0
+        },
+        {
+          "t": 3.5,
+          "type": "interim",
+          "text": "her şeyin bir mizan ve ölçü ile",
+          "speaker": 0,
+          "start_s": 2.0,
+          "end_s": 3.5
+        },
+        {
+          "t": 4.0,
+          "type": "final",
+          "text": "her şeyin bir mizan ve ölçü ile yaratılması,",
+          "speaker": 0,
+          "start_s": 2.0,
+          "end_s": 4.0
+        },
+        {
+          "t": 4.5,
+          "type": "interim",
+          "text": "hiçbir zerrenin",
+          "speaker": 0,
+          "start_s": 4.0,
+          "end_s": 4.5
+        },
+        {
+          "t": 5.0,
+          "type": "interim",
+          "text": "hiçbir zerrenin başıboş bırakılmaması",
+          "speaker": 0,
+          "start_s": 4.0,
+          "end_s": 5.0
+        },
+        {
+          "t": 5.5,
+          "type": "interim",
+          "text": "hiçbir zerrenin başıboş bırakılmaması ve her",
+          "speaker": 0,
+          "start_s": 4.0,
+          "end_s": 5.5
+        },
+        {
+          "t": 6.0,
+          "type": "final",
+          "text": "hiçbir zerrenin başıboş bırakılmaması ve her mahlukun",
+          "speaker": 0,
+          "start_s": 4.0,
+          "end_s": 6.0
+        },
+        {
+          "t": 6.5,
+          "type": "interim",
+          "text": "en lüzumlu ihtiyaçlarının",
+          "speaker": 0,
+          "start_s": 6.0,
+          "end_s": 6.5
+        },
+        {
+          "t": 7.0,
+          "type": "interim",
+          "text": "en lüzumlu ihtiyaçlarının en münasip",
+          "speaker": 0,
+          "start_s": 6.0,
+          "end_s": 7.0
+        },
+        {
+          "t": 7.5,
+          "type": "interim",
+          "text": "en lüzumlu ihtiyaçlarının en münasip vakitte",
+          "speaker": 0,
+          "start_s": 6.0,
+          "end_s": 7.5
+        },
+        {
+          "t": 8.0,
+          "type": "final",
+          "text": "en lüzumlu ihtiyaçlarının en münasip vakitte verilmesi,",
+          "speaker": 0,
+          "start_s": 6.0,
+          "end_s": 8.0
+        },
+        {
+          "t": 8.5,
+          "type": "interim",
+          "text": "bizlere açıkça",
+          "speaker": 0,
+          "start_s": 8.0,
+          "end_s": 8.5
+        },
+        {
+          "t": 9.0,
+          "type": "interim",
+          "text": "bizlere açıkça gösteriyor ki",
+          "speaker": 0,
+          "start_s": 8.0,
+          "end_s": 9.0
+        },
+        {
+          "t": 9.5,
+          "type": "interim",
+          "text": "bizlere açıkça gösteriyor ki bu",
+          "speaker": 0,
+          "start_s": 8.0,
+          "end_s": 9.5
+        },
+        {
+          "t": 10.0,
+          "type": "final",
+          "text": "bizlere açıkça gösteriyor ki bu kâinatın",
+          "speaker": 0,
+          "start_s": 8.0,
+          "end_s": 10.0
+        },
+        {
+          "t": 10.5,
+          "type": "interim",
+          "text": "bir tek",
+          "speaker": 0,
+          "start_s": 10.0,
+          "end_s": 10.5
+        },
+        {
+          "t": 11.0,
+          "type": "interim",
+          "text": "bir tek Sâni-i",
+          "speaker": 0,
+          "start_s": 10.0,
+          "end_s": 11.0
+        },
+        {
+          "t": 11.5,
+          "type": "interim",
+          "text": "bir tek Sâni-i Hakîm'i",
+          "speaker": 0,
+          "start_s": 10.0,
+          "end_s": 11.5
+        },
+        {
+          "t": 12.0,
+          "type": "final",
+          "text": "bir tek Sâni-i Hakîm'i vardır.",
+          "speaker": 0,
+          "start_s": 10.0,
+          "end_s": 12.0
+        }
       ],
       "expected_full_text": "Kâinatta görünen bu muntazam faaliyet, her şeyin bir mizan ve ölçü ile yaratılması, hiçbir zerrenin başıboş bırakılmaması ve her mahlukun en lüzumlu ihtiyaçlarının en münasip vakitte verilmesi, bizlere açıkça gösteriyor ki bu kâinatın bir tek Sâni-i Hakîm'i vardır.",
       "invariants": {
         "min_first_flush_t": 7.0,
         "max_flushes": 2,
-        "forbid_split_before_tokens": ["ve"],
-        "intermediate_must_end_with_any": [",", ";", ":"],
+        "forbid_split_before_tokens": [
+          "ve"
+        ],
+        "intermediate_must_end_with_any": [
+          ",",
+          ";",
+          ":"
+        ],
         "final_ends_sentence": true,
         "final_min_t": 12.0,
         "final_max_t": 14.0,
@@ -56,55 +225,382 @@
       "watchdog_step_s": 0.25,
       "end_t": 27.0,
       "events": [
-        { "t": 0.0, "type": "final", "text": "Öğrenciler dersten ve namazdan sonra avluda toplandılar", "speaker": 0, "start_s": 0.0, "end_s": 2.5 },
-        { "t": 0.5, "type": "interim", "text": "hem", "speaker": 0, "start_s": 2.5, "end_s": 2.6 },
-        { "t": 1.0, "type": "interim", "text": "hem risaleleri", "speaker": 0, "start_s": 2.5, "end_s": 2.7 },
-        { "t": 1.5, "type": "interim", "text": "hem risaleleri okudular", "speaker": 0, "start_s": 2.5, "end_s": 2.8 },
-        { "t": 2.0, "type": "interim", "text": "hem risaleleri okudular hem", "speaker": 0, "start_s": 2.5, "end_s": 2.9 },
-        { "t": 2.5, "type": "interim", "text": "hem risaleleri okudular hem bu sebep", "speaker": 0, "start_s": 2.5, "end_s": 3.0 },
-        { "t": 3.0, "type": "final", "text": "hem risaleleri okudular hem bu sebep dolayısıyla", "speaker": 0, "start_s": 3.0, "end_s": 5.5 },
-        { "t": 3.5, "type": "interim", "text": "akşam", "speaker": 0, "start_s": 5.5, "end_s": 5.6 },
-        { "t": 4.0, "type": "interim", "text": "akşam vaktinde", "speaker": 0, "start_s": 5.5, "end_s": 5.7 },
-        { "t": 4.5, "type": "interim", "text": "akşam vaktinde tekrar", "speaker": 0, "start_s": 5.5, "end_s": 5.8 },
-        { "t": 5.0, "type": "interim", "text": "akşam vaktinde tekrar bir araya", "speaker": 0, "start_s": 5.5, "end_s": 5.9 },
-        { "t": 5.5, "type": "interim", "text": "akşam vaktinde tekrar bir araya gelip", "speaker": 0, "start_s": 5.5, "end_s": 6.0 },
-        { "t": 6.0, "type": "final", "text": "akşam vaktinde tekrar bir araya gelip meseleyi", "speaker": 0, "start_s": 6.0, "end_s": 8.5 },
-        { "t": 6.5, "type": "interim", "text": "uzun", "speaker": 0, "start_s": 8.5, "end_s": 8.6 },
-        { "t": 7.0, "type": "interim", "text": "uzun uzun", "speaker": 0, "start_s": 8.5, "end_s": 8.7 },
-        { "t": 7.5, "type": "interim", "text": "uzun uzun müzakere", "speaker": 0, "start_s": 8.5, "end_s": 8.8 },
-        { "t": 8.0, "type": "interim", "text": "uzun uzun müzakere etmeye", "speaker": 0, "start_s": 8.5, "end_s": 8.9 },
-        { "t": 8.5, "type": "interim", "text": "uzun uzun müzakere etmeye devam", "speaker": 0, "start_s": 8.5, "end_s": 9.0 },
-        { "t": 9.0, "type": "final", "text": "uzun uzun müzakere etmeye devam ettiler", "speaker": 0, "start_s": 9.0, "end_s": 10.5 },
-        { "t": 9.5, "type": "interim", "text": "ve", "speaker": 0, "start_s": 10.5, "end_s": 10.6 },
-        { "t": 10.0, "type": "interim", "text": "ve dağıl", "speaker": 0, "start_s": 10.5, "end_s": 10.7 },
-        { "t": 10.5, "type": "interim", "text": "ve dağıldı", "speaker": 0, "start_s": 10.5, "end_s": 10.8 },
-        { "t": 11.0, "type": "final", "text": "ve dağıldılar.", "speaker": 0, "start_s": 10.5, "end_s": 11.0 },
-
-        { "t": 13.0, "type": "final", "text": "İnsan bu dünyada sadece zahiri sebeplere bakarak", "speaker": 0, "start_s": 13.0, "end_s": 15.0 },
-        { "t": 13.5, "type": "interim", "text": "hakiki", "speaker": 0, "start_s": 15.0, "end_s": 15.1 },
-        { "t": 14.0, "type": "interim", "text": "hakiki tesiri", "speaker": 0, "start_s": 15.0, "end_s": 15.2 },
-        { "t": 14.5, "type": "interim", "text": "hakiki tesiri onlara", "speaker": 0, "start_s": 15.0, "end_s": 15.3 },
-        { "t": 15.0, "type": "interim", "text": "hakiki tesiri onlara vermeye", "speaker": 0, "start_s": 15.0, "end_s": 15.4 },
-        { "t": 15.5, "type": "final", "text": "hakiki tesiri onlara vermeye çok çabuk meylediyor", "speaker": 0, "start_s": 15.5, "end_s": 17.5 },
-        { "t": 16.0, "type": "interim", "text": "çünkü", "speaker": 0, "start_s": 17.5, "end_s": 17.6 },
-        { "t": 16.5, "type": "interim", "text": "çünkü nefis", "speaker": 0, "start_s": 17.5, "end_s": 17.7 },
-        { "t": 17.0, "type": "interim", "text": "çünkü nefis daima", "speaker": 0, "start_s": 17.5, "end_s": 17.8 },
-        { "t": 17.5, "type": "interim", "text": "çünkü nefis daima gözle", "speaker": 0, "start_s": 17.5, "end_s": 17.9 },
-        { "t": 18.0, "type": "final", "text": "çünkü nefis daima gözle görünen perdelere takılıp", "speaker": 0, "start_s": 18.0, "end_s": 20.0 },
-        { "t": 18.5, "type": "interim", "text": "hakiki", "speaker": 0, "start_s": 20.0, "end_s": 20.1 },
-        { "t": 19.0, "type": "interim", "text": "hakiki faili", "speaker": 0, "start_s": 20.0, "end_s": 20.2 },
-        { "t": 19.5, "type": "interim", "text": "hakiki faili ve", "speaker": 0, "start_s": 20.0, "end_s": 20.3 },
-        { "t": 20.0, "type": "interim", "text": "hakiki faili ve yaratıcı", "speaker": 0, "start_s": 20.0, "end_s": 20.4 },
-        { "t": 20.5, "type": "final", "text": "hakiki faili ve yaratıcı kudreti çabucak unutuyor", "speaker": 0, "start_s": 20.5, "end_s": 22.5 },
-        { "t": 21.0, "type": "interim", "text": "ve", "speaker": 0, "start_s": 22.5, "end_s": 23.0 },
-        { "t": 21.5, "type": "interim", "text": "ve", "speaker": 0, "start_s": 22.5, "end_s": 23.2 },
-        { "t": 22.0, "type": "interim", "text": "ve gafil", "speaker": 0, "start_s": 22.5, "end_s": 23.5 },
-        { "t": 22.5, "type": "interim", "text": "ve gafil", "speaker": 0, "start_s": 22.5, "end_s": 23.7 },
-        { "t": 23.0, "type": "interim", "text": "ve gafil kalıyor", "speaker": 0, "start_s": 22.5, "end_s": 24.0 },
-        { "t": 23.5, "type": "interim", "text": "ve gafil kalıyor", "speaker": 0, "start_s": 22.5, "end_s": 24.2 },
-        { "t": 24.0, "type": "interim", "text": "ve gafil kalıyor", "speaker": 0, "start_s": 22.5, "end_s": 24.5 },
-        { "t": 24.5, "type": "interim", "text": "ve gafil kalıyor", "speaker": 0, "start_s": 22.5, "end_s": 24.8 },
-        { "t": 25.0, "type": "final", "text": "ve gafil kalıyor.", "speaker": 0, "start_s": 24.5, "end_s": 25.0 }
+        {
+          "t": 0.5,
+          "type": "interim",
+          "text": "Öğrenciler",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 0.5
+        },
+        {
+          "t": 1.0,
+          "type": "interim",
+          "text": "Öğrenciler dersten",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 1.0
+        },
+        {
+          "t": 1.5,
+          "type": "interim",
+          "text": "Öğrenciler dersten ve namazdan",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 1.5
+        },
+        {
+          "t": 2.0,
+          "type": "interim",
+          "text": "Öğrenciler dersten ve namazdan sonra",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 2.0
+        },
+        {
+          "t": 2.5,
+          "type": "final",
+          "text": "Öğrenciler dersten ve namazdan sonra avluda toplandılar",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 2.5
+        },
+        {
+          "t": 3.0,
+          "type": "interim",
+          "text": "hem",
+          "speaker": 0,
+          "start_s": 3.0,
+          "end_s": 3.5
+        },
+        {
+          "t": 3.5,
+          "type": "interim",
+          "text": "hem risaleleri",
+          "speaker": 0,
+          "start_s": 3.0,
+          "end_s": 4.0
+        },
+        {
+          "t": 4.0,
+          "type": "interim",
+          "text": "hem risaleleri okudular",
+          "speaker": 0,
+          "start_s": 3.0,
+          "end_s": 4.5
+        },
+        {
+          "t": 4.5,
+          "type": "interim",
+          "text": "hem risaleleri okudular hem",
+          "speaker": 0,
+          "start_s": 3.0,
+          "end_s": 5.0
+        },
+        {
+          "t": 5.0,
+          "type": "interim",
+          "text": "hem risaleleri okudular hem bu sebep",
+          "speaker": 0,
+          "start_s": 3.0,
+          "end_s": 5.2
+        },
+        {
+          "t": 5.5,
+          "type": "final",
+          "text": "hem risaleleri okudular hem bu sebep dolayısıyla",
+          "speaker": 0,
+          "start_s": 3.0,
+          "end_s": 5.5
+        },
+        {
+          "t": 6.0,
+          "type": "interim",
+          "text": "akşam",
+          "speaker": 0,
+          "start_s": 6.0,
+          "end_s": 6.5
+        },
+        {
+          "t": 6.5,
+          "type": "interim",
+          "text": "akşam vaktinde",
+          "speaker": 0,
+          "start_s": 6.0,
+          "end_s": 7.0
+        },
+        {
+          "t": 7.0,
+          "type": "interim",
+          "text": "akşam vaktinde tekrar",
+          "speaker": 0,
+          "start_s": 6.0,
+          "end_s": 7.5
+        },
+        {
+          "t": 7.5,
+          "type": "interim",
+          "text": "akşam vaktinde tekrar bir araya",
+          "speaker": 0,
+          "start_s": 6.0,
+          "end_s": 8.0
+        },
+        {
+          "t": 8.0,
+          "type": "interim",
+          "text": "akşam vaktinde tekrar bir araya gelip",
+          "speaker": 0,
+          "start_s": 6.0,
+          "end_s": 8.2
+        },
+        {
+          "t": 8.5,
+          "type": "final",
+          "text": "akşam vaktinde tekrar bir araya gelip meseleyi",
+          "speaker": 0,
+          "start_s": 6.0,
+          "end_s": 8.5
+        },
+        {
+          "t": 9.0,
+          "type": "interim",
+          "text": "uzun",
+          "speaker": 0,
+          "start_s": 9.0,
+          "end_s": 9.3
+        },
+        {
+          "t": 9.5,
+          "type": "interim",
+          "text": "uzun uzun müzakere",
+          "speaker": 0,
+          "start_s": 9.0,
+          "end_s": 9.7
+        },
+        {
+          "t": 10.0,
+          "type": "interim",
+          "text": "uzun uzun müzakere etmeye devam",
+          "speaker": 0,
+          "start_s": 9.0,
+          "end_s": 10.1
+        },
+        {
+          "t": 10.5,
+          "type": "final",
+          "text": "uzun uzun müzakere etmeye devam ettiler",
+          "speaker": 0,
+          "start_s": 9.0,
+          "end_s": 10.5
+        },
+        {
+          "t": 11.0,
+          "type": "final",
+          "text": "ve dağıldılar.",
+          "speaker": 0,
+          "start_s": 10.5,
+          "end_s": 11.0
+        },
+        {
+          "t": 13.0,
+          "type": "final",
+          "text": "İnsan bu dünyada sadece zahiri sebeplere bakarak",
+          "speaker": 0,
+          "start_s": 13.0,
+          "end_s": 15.0
+        },
+        {
+          "t": 13.5,
+          "type": "interim",
+          "text": "hakiki",
+          "speaker": 0,
+          "start_s": 15.0,
+          "end_s": 15.1
+        },
+        {
+          "t": 14.0,
+          "type": "interim",
+          "text": "hakiki tesiri",
+          "speaker": 0,
+          "start_s": 15.0,
+          "end_s": 15.2
+        },
+        {
+          "t": 14.5,
+          "type": "interim",
+          "text": "hakiki tesiri onlara",
+          "speaker": 0,
+          "start_s": 15.0,
+          "end_s": 15.3
+        },
+        {
+          "t": 15.0,
+          "type": "interim",
+          "text": "hakiki tesiri onlara vermeye",
+          "speaker": 0,
+          "start_s": 15.0,
+          "end_s": 15.4
+        },
+        {
+          "t": 15.5,
+          "type": "final",
+          "text": "hakiki tesiri onlara vermeye çok çabuk meylediyor",
+          "speaker": 0,
+          "start_s": 15.5,
+          "end_s": 17.5
+        },
+        {
+          "t": 16.0,
+          "type": "interim",
+          "text": "çünkü",
+          "speaker": 0,
+          "start_s": 17.5,
+          "end_s": 17.6
+        },
+        {
+          "t": 16.5,
+          "type": "interim",
+          "text": "çünkü nefis",
+          "speaker": 0,
+          "start_s": 17.5,
+          "end_s": 17.7
+        },
+        {
+          "t": 17.0,
+          "type": "interim",
+          "text": "çünkü nefis daima",
+          "speaker": 0,
+          "start_s": 17.5,
+          "end_s": 17.8
+        },
+        {
+          "t": 17.5,
+          "type": "interim",
+          "text": "çünkü nefis daima gözle",
+          "speaker": 0,
+          "start_s": 17.5,
+          "end_s": 17.9
+        },
+        {
+          "t": 18.0,
+          "type": "final",
+          "text": "çünkü nefis daima gözle görünen perdelere takılıp",
+          "speaker": 0,
+          "start_s": 18.0,
+          "end_s": 20.0
+        },
+        {
+          "t": 18.5,
+          "type": "interim",
+          "text": "hakiki",
+          "speaker": 0,
+          "start_s": 20.0,
+          "end_s": 20.1
+        },
+        {
+          "t": 19.0,
+          "type": "interim",
+          "text": "hakiki faili",
+          "speaker": 0,
+          "start_s": 20.0,
+          "end_s": 20.2
+        },
+        {
+          "t": 19.5,
+          "type": "interim",
+          "text": "hakiki faili ve",
+          "speaker": 0,
+          "start_s": 20.0,
+          "end_s": 20.3
+        },
+        {
+          "t": 20.0,
+          "type": "interim",
+          "text": "hakiki faili ve yaratıcı",
+          "speaker": 0,
+          "start_s": 20.0,
+          "end_s": 20.4
+        },
+        {
+          "t": 20.5,
+          "type": "final",
+          "text": "hakiki faili ve yaratıcı kudreti çabucak unutuyor",
+          "speaker": 0,
+          "start_s": 20.5,
+          "end_s": 22.5
+        },
+        {
+          "t": 21.0,
+          "type": "interim",
+          "text": "ve",
+          "speaker": 0,
+          "start_s": 22.5,
+          "end_s": 23.0
+        },
+        {
+          "t": 21.5,
+          "type": "interim",
+          "text": "ve",
+          "speaker": 0,
+          "start_s": 22.5,
+          "end_s": 23.2
+        },
+        {
+          "t": 22.0,
+          "type": "interim",
+          "text": "ve gafil",
+          "speaker": 0,
+          "start_s": 22.5,
+          "end_s": 23.5
+        },
+        {
+          "t": 22.5,
+          "type": "interim",
+          "text": "ve gafil",
+          "speaker": 0,
+          "start_s": 22.5,
+          "end_s": 23.7
+        },
+        {
+          "t": 23.0,
+          "type": "interim",
+          "text": "ve gafil kalıyor",
+          "speaker": 0,
+          "start_s": 22.5,
+          "end_s": 24.0
+        },
+        {
+          "t": 23.5,
+          "type": "interim",
+          "text": "ve gafil kalıyor",
+          "speaker": 0,
+          "start_s": 22.5,
+          "end_s": 24.2
+        },
+        {
+          "t": 24.0,
+          "type": "interim",
+          "text": "ve gafil kalıyor",
+          "speaker": 0,
+          "start_s": 22.5,
+          "end_s": 24.5
+        },
+        {
+          "t": 24.5,
+          "type": "interim",
+          "text": "ve gafil kalıyor",
+          "speaker": 0,
+          "start_s": 22.5,
+          "end_s": 24.8
+        },
+        {
+          "t": 25.0,
+          "type": "final",
+          "text": "ve gafil kalıyor.",
+          "speaker": 0,
+          "start_s": 24.5,
+          "end_s": 25.0
+        }
       ],
       "expected_flushes": [
         {
@@ -136,57 +632,406 @@
       "watchdog_step_s": 0.25,
       "end_t": 27.5,
       "events": [
-        { "t": 0.0, "type": "final", "text": "Kâinattaki bütün varlıklar büyük bir intizam içinde", "speaker": 0, "start_s": 0.0, "end_s": 2.0 },
-        { "t": 0.5, "type": "interim", "text": "birbirine", "speaker": 0, "start_s": 2.0, "end_s": 2.1 },
-        { "t": 1.0, "type": "interim", "text": "birbirine yardım", "speaker": 0, "start_s": 2.0, "end_s": 2.2 },
-        { "t": 1.5, "type": "interim", "text": "birbirine yardım ederek", "speaker": 0, "start_s": 2.0, "end_s": 2.3 },
-        { "t": 2.0, "type": "interim", "text": "birbirine yardım ederek vazifelerini", "speaker": 0, "start_s": 2.0, "end_s": 2.4 },
-        { "t": 2.5, "type": "final", "text": "birbirine yardım ederek vazifelerini eksiksiz yerine getiriyor", "speaker": 0, "start_s": 2.5, "end_s": 4.5 },
-        { "t": 3.0, "type": "interim", "text": "fakat", "speaker": 0, "start_s": 4.5, "end_s": 4.6 },
-        { "t": 3.5, "type": "interim", "text": "fakat gaflet", "speaker": 0, "start_s": 4.5, "end_s": 4.7 },
-        { "t": 4.0, "type": "interim", "text": "fakat gaflet perdesi", "speaker": 0, "start_s": 4.5, "end_s": 4.8 },
-        { "t": 4.5, "type": "interim", "text": "fakat gaflet perdesi altındaki", "speaker": 0, "start_s": 4.5, "end_s": 4.9 },
-        { "t": 5.0, "type": "final", "text": "fakat gaflet perdesi altındaki gözler bu büyük", "speaker": 0, "start_s": 5.0, "end_s": 7.0 },
-        { "t": 5.5, "type": "interim", "text": "hikmeti", "speaker": 0, "start_s": 7.0, "end_s": 7.1 },
-        { "t": 6.0, "type": "interim", "text": "hikmeti ve", "speaker": 0, "start_s": 7.0, "end_s": 7.2 },
-        { "t": 6.5, "type": "interim", "text": "hikmeti ve rahmeti", "speaker": 0, "start_s": 7.0, "end_s": 7.3 },
-        { "t": 7.0, "type": "interim", "text": "hikmeti ve rahmeti hemen", "speaker": 0, "start_s": 7.0, "end_s": 7.4 },
-        { "t": 7.5, "type": "final", "text": "hikmeti ve rahmeti hemen fark edemiyor", "speaker": 0, "start_s": 7.5, "end_s": 9.5 },
-        { "t": 8.0, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 10.0 },
-        { "t": 8.5, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 10.2 },
-        { "t": 9.0, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 10.5 },
-        { "t": 9.5, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 10.8 },
-        { "t": 10.0, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 11.0 },
-        { "t": 10.5, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 11.2 },
-        { "t": 11.0, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 11.5 },
-        { "t": 11.5, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 11.8 },
-        { "t": 12.0, "type": "final", "text": "maalesef.", "speaker": 0, "start_s": 11.5, "end_s": 12.0 },
-
-        { "t": 14.0, "type": "final", "text": "Bir sanatkâr eserini yaparken her ince detayı", "speaker": 0, "start_s": 14.0, "end_s": 16.0 },
-        { "t": 14.5, "type": "interim", "text": "büyük", "speaker": 0, "start_s": 16.0, "end_s": 16.1 },
-        { "t": 15.0, "type": "interim", "text": "büyük bir", "speaker": 0, "start_s": 16.0, "end_s": 16.2 },
-        { "t": 15.5, "type": "interim", "text": "büyük bir dikkat", "speaker": 0, "start_s": 16.0, "end_s": 16.3 },
-        { "t": 16.0, "type": "interim", "text": "büyük bir dikkat ve özenle", "speaker": 0, "start_s": 16.0, "end_s": 16.4 },
-        { "t": 16.5, "type": "final", "text": "büyük bir dikkat ve özenle güzelce işliyor", "speaker": 0, "start_s": 16.5, "end_s": 18.5 },
-        { "t": 17.0, "type": "interim", "text": "ama", "speaker": 0, "start_s": 18.5, "end_s": 18.6 },
-        { "t": 17.5, "type": "interim", "text": "ama dikkatsiz", "speaker": 0, "start_s": 18.5, "end_s": 18.7 },
-        { "t": 18.0, "type": "interim", "text": "ama dikkatsiz bir", "speaker": 0, "start_s": 18.5, "end_s": 18.8 },
-        { "t": 18.5, "type": "interim", "text": "ama dikkatsiz bir seyirci", "speaker": 0, "start_s": 18.5, "end_s": 18.9 },
-        { "t": 19.0, "type": "final", "text": "ama dikkatsiz bir seyirci sadece dış görünüşe", "speaker": 0, "start_s": 19.0, "end_s": 21.0 },
-        { "t": 19.5, "type": "interim", "text": "bakıp", "speaker": 0, "start_s": 21.0, "end_s": 21.1 },
-        { "t": 20.0, "type": "interim", "text": "bakıp o derin", "speaker": 0, "start_s": 21.0, "end_s": 21.2 },
-        { "t": 20.5, "type": "interim", "text": "bakıp o derin sanatı", "speaker": 0, "start_s": 21.0, "end_s": 21.3 },
-        { "t": 21.0, "type": "interim", "text": "bakıp o derin sanatı görmeden", "speaker": 0, "start_s": 21.0, "end_s": 21.4 },
-        { "t": 21.5, "type": "final", "text": "bakıp o derin sanatı görmeden geçiyor", "speaker": 0, "start_s": 21.5, "end_s": 23.5 },
-        { "t": 22.0, "type": "interim", "text": "her", "speaker": 0, "start_s": 23.5, "end_s": 24.0 },
-        { "t": 22.5, "type": "interim", "text": "her", "speaker": 0, "start_s": 23.5, "end_s": 24.2 },
-        { "t": 23.0, "type": "interim", "text": "her zaman", "speaker": 0, "start_s": 23.5, "end_s": 24.5 },
-        { "t": 23.5, "type": "interim", "text": "her zaman", "speaker": 0, "start_s": 23.5, "end_s": 24.7 },
-        { "t": 24.0, "type": "interim", "text": "her zaman", "speaker": 0, "start_s": 23.5, "end_s": 25.0 },
-        { "t": 24.5, "type": "interim", "text": "her zaman", "speaker": 0, "start_s": 23.5, "end_s": 25.2 },
-        { "t": 25.0, "type": "interim", "text": "her zaman", "speaker": 0, "start_s": 23.5, "end_s": 25.5 },
-        { "t": 25.5, "type": "interim", "text": "her zaman", "speaker": 0, "start_s": 23.5, "end_s": 25.8 },
-        { "t": 26.0, "type": "final", "text": "her zaman.", "speaker": 0, "start_s": 25.5, "end_s": 26.0 }
+        {
+          "t": 0.0,
+          "type": "final",
+          "text": "Kâinattaki bütün varlıklar büyük bir intizam içinde",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 2.0
+        },
+        {
+          "t": 0.5,
+          "type": "interim",
+          "text": "birbirine",
+          "speaker": 0,
+          "start_s": 2.0,
+          "end_s": 2.1
+        },
+        {
+          "t": 1.0,
+          "type": "interim",
+          "text": "birbirine yardım",
+          "speaker": 0,
+          "start_s": 2.0,
+          "end_s": 2.2
+        },
+        {
+          "t": 1.5,
+          "type": "interim",
+          "text": "birbirine yardım ederek",
+          "speaker": 0,
+          "start_s": 2.0,
+          "end_s": 2.3
+        },
+        {
+          "t": 2.0,
+          "type": "interim",
+          "text": "birbirine yardım ederek vazifelerini",
+          "speaker": 0,
+          "start_s": 2.0,
+          "end_s": 2.4
+        },
+        {
+          "t": 2.5,
+          "type": "final",
+          "text": "birbirine yardım ederek vazifelerini eksiksiz yerine getiriyor",
+          "speaker": 0,
+          "start_s": 2.5,
+          "end_s": 4.5
+        },
+        {
+          "t": 3.0,
+          "type": "interim",
+          "text": "fakat",
+          "speaker": 0,
+          "start_s": 4.5,
+          "end_s": 4.6
+        },
+        {
+          "t": 3.5,
+          "type": "interim",
+          "text": "fakat gaflet",
+          "speaker": 0,
+          "start_s": 4.5,
+          "end_s": 4.7
+        },
+        {
+          "t": 4.0,
+          "type": "interim",
+          "text": "fakat gaflet perdesi",
+          "speaker": 0,
+          "start_s": 4.5,
+          "end_s": 4.8
+        },
+        {
+          "t": 4.5,
+          "type": "interim",
+          "text": "fakat gaflet perdesi altındaki",
+          "speaker": 0,
+          "start_s": 4.5,
+          "end_s": 4.9
+        },
+        {
+          "t": 5.0,
+          "type": "final",
+          "text": "fakat gaflet perdesi altındaki gözler bu büyük",
+          "speaker": 0,
+          "start_s": 5.0,
+          "end_s": 7.0
+        },
+        {
+          "t": 5.5,
+          "type": "interim",
+          "text": "hikmeti",
+          "speaker": 0,
+          "start_s": 7.0,
+          "end_s": 7.1
+        },
+        {
+          "t": 6.0,
+          "type": "interim",
+          "text": "hikmeti ve",
+          "speaker": 0,
+          "start_s": 7.0,
+          "end_s": 7.2
+        },
+        {
+          "t": 6.5,
+          "type": "interim",
+          "text": "hikmeti ve rahmeti",
+          "speaker": 0,
+          "start_s": 7.0,
+          "end_s": 7.3
+        },
+        {
+          "t": 7.0,
+          "type": "interim",
+          "text": "hikmeti ve rahmeti hemen",
+          "speaker": 0,
+          "start_s": 7.0,
+          "end_s": 7.4
+        },
+        {
+          "t": 7.5,
+          "type": "final",
+          "text": "hikmeti ve rahmeti hemen fark edemiyor",
+          "speaker": 0,
+          "start_s": 7.5,
+          "end_s": 9.5
+        },
+        {
+          "t": 8.0,
+          "type": "interim",
+          "text": "maalesef",
+          "speaker": 0,
+          "start_s": 9.5,
+          "end_s": 10.0
+        },
+        {
+          "t": 8.5,
+          "type": "interim",
+          "text": "maalesef",
+          "speaker": 0,
+          "start_s": 9.5,
+          "end_s": 10.2
+        },
+        {
+          "t": 9.0,
+          "type": "interim",
+          "text": "maalesef",
+          "speaker": 0,
+          "start_s": 9.5,
+          "end_s": 10.5
+        },
+        {
+          "t": 9.5,
+          "type": "interim",
+          "text": "maalesef",
+          "speaker": 0,
+          "start_s": 9.5,
+          "end_s": 10.8
+        },
+        {
+          "t": 10.0,
+          "type": "interim",
+          "text": "maalesef",
+          "speaker": 0,
+          "start_s": 9.5,
+          "end_s": 11.0
+        },
+        {
+          "t": 10.5,
+          "type": "interim",
+          "text": "maalesef",
+          "speaker": 0,
+          "start_s": 9.5,
+          "end_s": 11.2
+        },
+        {
+          "t": 11.0,
+          "type": "interim",
+          "text": "maalesef",
+          "speaker": 0,
+          "start_s": 9.5,
+          "end_s": 11.5
+        },
+        {
+          "t": 11.5,
+          "type": "interim",
+          "text": "maalesef",
+          "speaker": 0,
+          "start_s": 9.5,
+          "end_s": 11.8
+        },
+        {
+          "t": 12.0,
+          "type": "final",
+          "text": "maalesef.",
+          "speaker": 0,
+          "start_s": 11.5,
+          "end_s": 12.0
+        },
+        {
+          "t": 14.0,
+          "type": "final",
+          "text": "Bir sanatkâr eserini yaparken her ince detayı",
+          "speaker": 0,
+          "start_s": 14.0,
+          "end_s": 16.0
+        },
+        {
+          "t": 14.5,
+          "type": "interim",
+          "text": "büyük",
+          "speaker": 0,
+          "start_s": 16.0,
+          "end_s": 16.1
+        },
+        {
+          "t": 15.0,
+          "type": "interim",
+          "text": "büyük bir",
+          "speaker": 0,
+          "start_s": 16.0,
+          "end_s": 16.2
+        },
+        {
+          "t": 15.5,
+          "type": "interim",
+          "text": "büyük bir dikkat",
+          "speaker": 0,
+          "start_s": 16.0,
+          "end_s": 16.3
+        },
+        {
+          "t": 16.0,
+          "type": "interim",
+          "text": "büyük bir dikkat ve özenle",
+          "speaker": 0,
+          "start_s": 16.0,
+          "end_s": 16.4
+        },
+        {
+          "t": 16.5,
+          "type": "final",
+          "text": "büyük bir dikkat ve özenle güzelce işliyor",
+          "speaker": 0,
+          "start_s": 16.5,
+          "end_s": 18.5
+        },
+        {
+          "t": 17.0,
+          "type": "interim",
+          "text": "ama",
+          "speaker": 0,
+          "start_s": 18.5,
+          "end_s": 18.6
+        },
+        {
+          "t": 17.5,
+          "type": "interim",
+          "text": "ama dikkatsiz",
+          "speaker": 0,
+          "start_s": 18.5,
+          "end_s": 18.7
+        },
+        {
+          "t": 18.0,
+          "type": "interim",
+          "text": "ama dikkatsiz bir",
+          "speaker": 0,
+          "start_s": 18.5,
+          "end_s": 18.8
+        },
+        {
+          "t": 18.5,
+          "type": "interim",
+          "text": "ama dikkatsiz bir seyirci",
+          "speaker": 0,
+          "start_s": 18.5,
+          "end_s": 18.9
+        },
+        {
+          "t": 19.0,
+          "type": "final",
+          "text": "ama dikkatsiz bir seyirci sadece dış görünüşe",
+          "speaker": 0,
+          "start_s": 19.0,
+          "end_s": 21.0
+        },
+        {
+          "t": 19.5,
+          "type": "interim",
+          "text": "bakıp",
+          "speaker": 0,
+          "start_s": 21.0,
+          "end_s": 21.1
+        },
+        {
+          "t": 20.0,
+          "type": "interim",
+          "text": "bakıp o derin",
+          "speaker": 0,
+          "start_s": 21.0,
+          "end_s": 21.2
+        },
+        {
+          "t": 20.5,
+          "type": "interim",
+          "text": "bakıp o derin sanatı",
+          "speaker": 0,
+          "start_s": 21.0,
+          "end_s": 21.3
+        },
+        {
+          "t": 21.0,
+          "type": "interim",
+          "text": "bakıp o derin sanatı görmeden",
+          "speaker": 0,
+          "start_s": 21.0,
+          "end_s": 21.4
+        },
+        {
+          "t": 21.5,
+          "type": "final",
+          "text": "bakıp o derin sanatı görmeden geçiyor",
+          "speaker": 0,
+          "start_s": 21.5,
+          "end_s": 23.5
+        },
+        {
+          "t": 22.0,
+          "type": "interim",
+          "text": "her",
+          "speaker": 0,
+          "start_s": 23.5,
+          "end_s": 24.0
+        },
+        {
+          "t": 22.5,
+          "type": "interim",
+          "text": "her",
+          "speaker": 0,
+          "start_s": 23.5,
+          "end_s": 24.2
+        },
+        {
+          "t": 23.0,
+          "type": "interim",
+          "text": "her zaman",
+          "speaker": 0,
+          "start_s": 23.5,
+          "end_s": 24.5
+        },
+        {
+          "t": 23.5,
+          "type": "interim",
+          "text": "her zaman",
+          "speaker": 0,
+          "start_s": 23.5,
+          "end_s": 24.7
+        },
+        {
+          "t": 24.0,
+          "type": "interim",
+          "text": "her zaman",
+          "speaker": 0,
+          "start_s": 23.5,
+          "end_s": 25.0
+        },
+        {
+          "t": 24.5,
+          "type": "interim",
+          "text": "her zaman",
+          "speaker": 0,
+          "start_s": 23.5,
+          "end_s": 25.2
+        },
+        {
+          "t": 25.0,
+          "type": "interim",
+          "text": "her zaman",
+          "speaker": 0,
+          "start_s": 23.5,
+          "end_s": 25.5
+        },
+        {
+          "t": 25.5,
+          "type": "interim",
+          "text": "her zaman",
+          "speaker": 0,
+          "start_s": 23.5,
+          "end_s": 25.8
+        },
+        {
+          "t": 26.0,
+          "type": "final",
+          "text": "her zaman.",
+          "speaker": 0,
+          "start_s": 25.5,
+          "end_s": 26.0
+        }
       ],
       "expected_flushes": [
         {
@@ -225,13 +1070,54 @@
       "watchdog_step_s": 0.25,
       "end_t": 12.0,
       "events": [
-        { "t": 0.0, "type": "final", "text": "Risale-i Nur'un 19. Mektup kısmında Hz. Muhammed'in", "speaker": 0, "start_s": 0.0, "end_s": 1.5 },
-        { "t": 0.75, "type": "interim", "text": "mucizeleri", "speaker": 0, "start_s": 1.5, "end_s": 2.2 },
-        { "t": 1.5, "type": "final", "text": "mucizeleri anlatılır.", "speaker": 0, "start_s": 1.5, "end_s": 3.0 },
-
-        { "t": 6.0, "type": "final", "text": "Bu konu 20. yüzyılda Prof. Dr. Ahmet", "speaker": 0, "start_s": 6.0, "end_s": 7.5 },
-        { "t": 6.75, "type": "interim", "text": "Bey tarafından", "speaker": 0, "start_s": 7.5, "end_s": 8.2 },
-        { "t": 7.5, "type": "final", "text": "Bey tarafından incelendi.", "speaker": 0, "start_s": 7.5, "end_s": 9.0 }
+        {
+          "t": 0.0,
+          "type": "final",
+          "text": "Risale-i Nur'un 19. Mektup kısmında Hz. Muhammed'in",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 1.5
+        },
+        {
+          "t": 0.75,
+          "type": "interim",
+          "text": "mucizeleri",
+          "speaker": 0,
+          "start_s": 1.5,
+          "end_s": 2.2
+        },
+        {
+          "t": 1.5,
+          "type": "final",
+          "text": "mucizeleri anlatılır.",
+          "speaker": 0,
+          "start_s": 1.5,
+          "end_s": 3.0
+        },
+        {
+          "t": 6.0,
+          "type": "final",
+          "text": "Bu konu 20. yüzyılda Prof. Dr. Ahmet",
+          "speaker": 0,
+          "start_s": 6.0,
+          "end_s": 7.5
+        },
+        {
+          "t": 6.75,
+          "type": "interim",
+          "text": "Bey tarafından",
+          "speaker": 0,
+          "start_s": 7.5,
+          "end_s": 8.2
+        },
+        {
+          "t": 7.5,
+          "type": "final",
+          "text": "Bey tarafından incelendi.",
+          "speaker": 0,
+          "start_s": 7.5,
+          "end_s": 9.0
+        }
       ],
       "expected_flushes": [
         {
@@ -260,13 +1146,54 @@
       "watchdog_step_s": 0.25,
       "end_t": 11.5,
       "events": [
-        { "t": 0.0, "type": "final", "text": "Hakikatine muhaliftir.", "speaker": 0, "start_s": 0.0, "end_s": 1.0 },
-        { "t": 0.5, "type": "interim", "text": "Çünkü bu mesele", "speaker": 0, "start_s": 1.1, "end_s": 1.6 },
-        { "t": 1.0, "type": "interim", "text": "Çünkü bu mesele insanın fıtratına", "speaker": 0, "start_s": 1.1, "end_s": 2.1 },
-        { "t": 1.5, "type": "interim", "text": "Çünkü bu mesele insanın fıtratına ve aklına", "speaker": 0, "start_s": 1.1, "end_s": 2.6 },
-        { "t": 1.75, "type": "final", "text": "Çünkü bu mesele insanın fıtratına ve aklına açıkça zıttır.", "speaker": 0, "start_s": 1.1, "end_s": 3.5 },
-
-        { "t": 6.0, "type": "final", "text": "münasip düşmüyor.", "speaker": 0, "start_s": 6.0, "end_s": 7.0 }
+        {
+          "t": 0.0,
+          "type": "final",
+          "text": "Hakikatine muhaliftir.",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 1.0
+        },
+        {
+          "t": 0.5,
+          "type": "interim",
+          "text": "Çünkü bu mesele",
+          "speaker": 0,
+          "start_s": 1.1,
+          "end_s": 1.6
+        },
+        {
+          "t": 1.0,
+          "type": "interim",
+          "text": "Çünkü bu mesele insanın fıtratına",
+          "speaker": 0,
+          "start_s": 1.1,
+          "end_s": 2.1
+        },
+        {
+          "t": 1.5,
+          "type": "interim",
+          "text": "Çünkü bu mesele insanın fıtratına ve aklına",
+          "speaker": 0,
+          "start_s": 1.1,
+          "end_s": 2.6
+        },
+        {
+          "t": 1.75,
+          "type": "final",
+          "text": "Çünkü bu mesele insanın fıtratına ve aklına açıkça zıttır.",
+          "speaker": 0,
+          "start_s": 1.1,
+          "end_s": 3.5
+        },
+        {
+          "t": 6.0,
+          "type": "final",
+          "text": "münasip düşmüyor.",
+          "speaker": 0,
+          "start_s": 6.0,
+          "end_s": 7.0
+        }
       ],
       "expected_flushes": [
         {
@@ -328,6 +1255,1234 @@
           "src_end_s": 13.0,
           "min_speaker_gap_s": 3.0,
           "max_speaker_gap_s": 3.5
+        }
+      ]
+    },
+    {
+      "id": "round3_repro_a_slow_runon",
+      "description": "Round-3 repro A: 8-word sentence + 4-word prefix + 40-word unpunctuated run-on at 1.4 words/s with interims every 0.5s. Max wait (flush_t - src_start_s) must stay <= 13.0s.",
+      "watchdog_step_s": 0.25,
+      "end_t": 50.0,
+      "events": [
+        {
+          "t": 0.5,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 1.0,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 1.5,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 2.0,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 2.5,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 3.0,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 3.5,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 4.0,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 4.5,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 5.0,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 5.5,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 5.714286,
+          "type": "final",
+          "text": "kelime kelime kelime kelime kelime kelime kelime geldi.",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 5.714286
+        },
+        {
+          "t": 6.214286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 6.714286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 7.214286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 7.714286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 8.214286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 8.571429,
+          "type": "final",
+          "text": "kelime kelime kelime kelime",
+          "speaker": 0,
+          "start_s": 5.714286,
+          "end_s": 8.571429
+        },
+        {
+          "t": 9.071429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 9.571429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 10.071429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 10.571429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 11.071429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 11.571429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 12.071429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 12.571429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 12.857143,
+          "type": "final",
+          "text": "kelime kelime kelime kelime kelime kelime",
+          "speaker": 0,
+          "start_s": 8.571429,
+          "end_s": 12.857143
+        },
+        {
+          "t": 13.357143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 13.857143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 14.357143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 14.857143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 15.357143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 15.857143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 16.357143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 16.857143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 17.142857,
+          "type": "final",
+          "text": "kelime kelime kelime kelime kelime kelime",
+          "speaker": 0,
+          "start_s": 12.857143,
+          "end_s": 17.142857
+        },
+        {
+          "t": 17.642857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 18.142857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 18.642857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 19.142857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 19.642857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 20.142857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 20.642857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 21.142857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 21.428571,
+          "type": "final",
+          "text": "kelime kelime kelime kelime kelime kelime",
+          "speaker": 0,
+          "start_s": 17.142857,
+          "end_s": 21.428571
+        },
+        {
+          "t": 21.928571,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 22.428571,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 22.928571,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 23.428571,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 23.928571,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 24.428571,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 24.928571,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 25.428571,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 25.714286,
+          "type": "final",
+          "text": "kelime kelime kelime kelime kelime kelime",
+          "speaker": 0,
+          "start_s": 21.428571,
+          "end_s": 25.714286
+        },
+        {
+          "t": 26.214286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 26.714286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 27.214286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 27.714286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 28.214286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 28.714286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 29.214286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 29.714286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 30.0,
+          "type": "final",
+          "text": "kelime kelime kelime kelime kelime kelime",
+          "speaker": 0,
+          "start_s": 25.714286,
+          "end_s": 30.0
+        },
+        {
+          "t": 30.5,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 31.0,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 31.5,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 32.0,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 32.5,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 33.0,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 33.5,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 34.0,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 34.285714,
+          "type": "final",
+          "text": "kelime kelime kelime kelime kelime kelime",
+          "speaker": 0,
+          "start_s": 30.0,
+          "end_s": 34.285714
+        },
+        {
+          "t": 34.785714,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 35.285714,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 35.785714,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 36.285714,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 36.785714,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 37.285714,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 37.785714,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 37.857143,
+          "type": "final",
+          "text": "kelime kelime kelime kelime vardır.",
+          "speaker": 0,
+          "start_s": 34.285714,
+          "end_s": 37.857143
+        }
+      ],
+      "expected_full_text": "kelime kelime kelime kelime kelime kelime kelime geldi. kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime vardır.",
+      "invariants": {
+        "max_wait_s": 13.0,
+        "final_ends_sentence": true,
+        "speaker": 0
+      }
+    },
+    {
+      "id": "round3_repro_b_evet_short_sentence_merge",
+      "description": "Round-3 repro B: 'Evet.' + 40-word unpunctuated run-on at 1.4 words/s with interims every 0.5s. Max wait must stay <= 13.0s and the first emitted chunk must merge 'Evet. ' with the following pending text (src_start_s == 0.0, spoken_at == -0.6, ends_sentence == false).",
+      "watchdog_step_s": 0.25,
+      "end_t": 42.0,
+      "events": [
+        {
+          "t": 0.5,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 0.714286,
+          "type": "final",
+          "text": "Evet.",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 0.714286
+        },
+        {
+          "t": 1.214286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 1.714286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 2.214286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 2.714286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 3.214286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 3.714286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 4.214286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 4.714286,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 5.0,
+          "type": "final",
+          "text": "kelime kelime kelime kelime kelime kelime",
+          "speaker": 0,
+          "start_s": 0.714286,
+          "end_s": 5.0
+        },
+        {
+          "t": 5.5,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 6.0,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 6.5,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 7.0,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 7.5,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 8.0,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 8.5,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 9.0,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 9.285714,
+          "type": "final",
+          "text": "kelime kelime kelime kelime kelime kelime",
+          "speaker": 0,
+          "start_s": 5.0,
+          "end_s": 9.285714
+        },
+        {
+          "t": 9.785714,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 10.285714,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 10.785714,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 11.285714,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 11.785714,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 12.285714,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 12.785714,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 13.285714,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 13.571429,
+          "type": "final",
+          "text": "kelime kelime kelime kelime kelime kelime",
+          "speaker": 0,
+          "start_s": 9.285714,
+          "end_s": 13.571429
+        },
+        {
+          "t": 14.071429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 14.571429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 15.071429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 15.571429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 16.071429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 16.571429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 17.071429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 17.571429,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 17.857143,
+          "type": "final",
+          "text": "kelime kelime kelime kelime kelime kelime",
+          "speaker": 0,
+          "start_s": 13.571429,
+          "end_s": 17.857143
+        },
+        {
+          "t": 18.357143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 18.857143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 19.357143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 19.857143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 20.357143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 20.857143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 21.357143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 21.857143,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 22.142857,
+          "type": "final",
+          "text": "kelime kelime kelime kelime kelime kelime",
+          "speaker": 0,
+          "start_s": 17.857143,
+          "end_s": 22.142857
+        },
+        {
+          "t": 22.642857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 23.142857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 23.642857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 24.142857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 24.642857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 25.142857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 25.642857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 26.142857,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 26.428571,
+          "type": "final",
+          "text": "kelime kelime kelime kelime kelime kelime",
+          "speaker": 0,
+          "start_s": 22.142857,
+          "end_s": 26.428571
+        },
+        {
+          "t": 26.928571,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 27.428571,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 27.928571,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 28.428571,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 28.928571,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 29.428571,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 29.928571,
+          "type": "interim",
+          "text": "kelime",
+          "speaker": 0
+        },
+        {
+          "t": 30.0,
+          "type": "final",
+          "text": "kelime kelime kelime kelime vardır.",
+          "speaker": 0,
+          "start_s": 26.428571,
+          "end_s": 30.0
+        }
+      ],
+      "expected_full_text": "Evet. kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime kelime vardır.",
+      "invariants": {
+        "max_wait_s": 13.0,
+        "first_flush_starts_with": "Evet. ",
+        "first_flush_min_words": 4,
+        "first_flush_src_start_s": 0.0,
+        "first_flush_spoken_at_s": -0.6,
+        "first_flush_ends_sentence": false,
+        "final_ends_sentence": true,
+        "speaker": 0
+      }
+    },
+    {
+      "id": "round3_covid_19_sentence_split",
+      "description": "Round-3 #6: non-standalone numeric token 'COVID-19.' MUST split cleanly into two sentences in both Python and JS, while standalone ordinals ('19.', '20.') and abbreviations stay intact.",
+      "watchdog_step_s": 0.25,
+      "end_t": 10.0,
+      "events": [
+        {
+          "t": 4.0,
+          "type": "final",
+          "text": "Doctors carefully studied the long term effects of COVID-19. Next sentence starts here without ending",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 4.0
+        }
+      ],
+      "expected_flushes": [
+        {
+          "text": "Doctors carefully studied the long term effects of COVID-19.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 4.0,
+          "max_t": 4.5,
+          "src_start_s": 0.0,
+          "spoken_at": -0.6
+        },
+        {
+          "text": "Next sentence starts here without ending",
+          "ends_sentence": false,
+          "speaker": 0,
+          "min_t": 6.5,
+          "max_t": 7.0,
+          "src_end_s": 4.0
+        }
+      ],
+      "split_sentence_checks": [
+        {
+          "input": "COVID-19. Next sentence.",
+          "expected_split": [
+            "COVID-19.",
+            "Next sentence."
+          ],
+          "expected_queue": [
+            "COVID-19.",
+            "Next sentence."
+          ],
+          "expected_pending": ""
+        },
+        {
+          "input": "Risale-i Nur'un 19. Mektup kısmında Hz. Muhammed'in mucizeleri anlatılır.",
+          "expected_split": [
+            "Risale-i Nur'un 19. Mektup kısmında Hz. Muhammed'in mucizeleri anlatılır.",
+            ""
+          ],
+          "expected_queue": [
+            "Risale-i Nur'un 19. Mektup kısmında Hz. Muhammed'in mucizeleri anlatılır."
+          ],
+          "expected_pending": ""
+        },
+        {
+          "input": "Bu konu 20. yüzyılda Prof. Dr. Ahmet Bey tarafından incelendi.",
+          "expected_split": [
+            "Bu konu 20. yüzyılda Prof. Dr. Ahmet Bey tarafından incelendi.",
+            ""
+          ],
+          "expected_queue": [
+            "Bu konu 20. yüzyılda Prof. Dr. Ahmet Bey tarafından incelendi."
+          ],
+          "expected_pending": ""
+        }
+      ]
+    },
+    {
+      "id": "round3_partial_flush_age_and_pause_speech_dur",
+      "description": "Verifies sentences_plus_clause merge ('Evet.' + 9-word left clause using min_left=max(1,10-sent_words)), active speech_dur_s excluding a 2.0s pause (3.571s vs 4.857s span), and carried-forward spoken_at on remaining pending_text without resetting to now.",
+      "watchdog_step_s": 0.25,
+      "end_t": 20.0,
+      "events": [
+        {
+          "t": 1.0,
+          "type": "final",
+          "text": "Evet.",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 1.0
+        },
+        {
+          "t": 1.5,
+          "type": "interim",
+          "text": "bir",
+          "speaker": 0
+        },
+        {
+          "t": 2.0,
+          "type": "interim",
+          "text": "bir iki",
+          "speaker": 0
+        },
+        {
+          "t": 2.5,
+          "type": "interim",
+          "text": "bir iki üç",
+          "speaker": 0
+        },
+        {
+          "t": 3.0,
+          "type": "final",
+          "text": "bir iki üç dört beş altı",
+          "speaker": 0,
+          "start_s": 1.0,
+          "end_s": 3.0
+        },
+        {
+          "t": 4.5,
+          "type": "interim",
+          "text": "yedi",
+          "speaker": 0
+        },
+        {
+          "t": 5.5,
+          "type": "interim",
+          "text": "yedi sekiz",
+          "speaker": 0
+        },
+        {
+          "t": 6.5,
+          "type": "interim",
+          "text": "yedi sekiz dokuz",
+          "speaker": 0
+        },
+        {
+          "t": 7.0,
+          "type": "final",
+          "text": "yedi sekiz dokuz, on onbir oniki onüç ondört",
+          "speaker": 0,
+          "start_s": 5.0,
+          "end_s": 7.0
+        },
+        {
+          "t": 7.5,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 8.0,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 8.5,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 9.0,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 9.5,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 10.0,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 10.5,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 11.0,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 11.5,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 12.0,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 12.5,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 13.0,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 13.5,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 14.0,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 14.5,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 15.0,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 15.5,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 16.0,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 16.5,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 17.0,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 17.5,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        },
+        {
+          "t": 18.0,
+          "type": "interim",
+          "text": "devam",
+          "speaker": 0
+        }
+      ],
+      "expected_flushes": [
+        {
+          "text": "Evet. bir iki üç dört beş altı yedi sekiz dokuz,",
+          "ends_sentence": false,
+          "speaker": 0,
+          "min_t": 9.9,
+          "max_t": 10.25,
+          "src_start_s": 0.0,
+          "src_end_s": 4.857,
+          "speech_dur_s": 3.571,
+          "spoken_at": -0.6
+        },
+        {
+          "text": "on onbir oniki onüç ondört",
+          "ends_sentence": false,
+          "speaker": 0,
+          "min_t": 17.25,
+          "max_t": 17.75,
+          "src_start_s": 4.857,
+          "src_end_s": 7.0,
+          "speech_dur_s": 1.429,
+          "spoken_at": 4.257143,
+          "min_speaker_gap_s": 0.0,
+          "max_speaker_gap_s": 0.001
         }
       ]
     }

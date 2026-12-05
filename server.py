@@ -16,6 +16,7 @@ import time
 import base64
 import hashlib
 import logging
+import math
 import re
 import secrets
 import struct
@@ -99,22 +100,20 @@ OPENAI_VOICE_IDS = {"alloy", "echo", "fable", "onyx", "nova", "shimmer", "ash", 
 SESSION_ID_RE = re.compile(r"^\d{6}$")
 ELEVENLABS_VOICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # Sentence splitter: ASCII terminators require whitespace/end (avoids splitting 3.14),
-# skips ordinals (\d+\. followed by whitespace, e.g. "19. Mektup") and common abbreviations
-# (Hz., Dr., Prof., vb., vs., a.s.m., a.s., r.a., s.a.v., Mr., Mrs., Ms., St.);
+# skips standalone pure-digit ordinals (^[0-9]+\.$ followed by whitespace, e.g. "19. Mektup")
+# and common abbreviations (Hz., Dr., Prof., vb., vs., a.s.m., a.s., r.a., s.a.v., Mr., Mrs., Ms., St.);
 # CJK/Arabic/Devanagari terminators split immediately without requiring whitespace.
-_ABBREV_LOOKBEHIND = (
-    r"(?<!\b(?:[Hh][Zz]|[Dd][Rr]|[Vv][Bb]|[Vv][Ss]|[Mm][Rr]|[Mm][Ss]|[Ss][Tt]))"
-    r"(?<!\b(?:[Mm][Rr][Ss]|[Aa]\.[Ss]|[Rr]\.[Aa]))"
-    r"(?<!\b[Pp][Rr][Oo][Ff])"
-    r"(?<!\b(?:[Aa]\.[Ss]\.[Mm]|[Ss]\.[Aa]\.[Vv]))"
+# Non-standalone numeric suffixes like "COVID-19. Next sentence." DO split cleanly.
+_SENTENCE_END_CANDIDATE_RE = re.compile(
+    r'([.!?]+["\'”’)\]]*(?=\s|$)|[。？！؟।]+["\'”’)\]]*)'
 )
-_SENTENCE_TERM = (
-    rf"(?:[!?]+(?=\s|$)|{_ABBREV_LOOKBEHIND}(?:(?<!\d)\.(?=\s|$)|\.(?=$)|\.{{2,}}(?=\s|$))|[。？！؟।]+)"
-)
-_SENTENCE_SPLIT_RE = re.compile(
-    rf"((?:[^.!?。？！؟।]|(?!{_SENTENCE_TERM})[.!?])+?{_SENTENCE_TERM})\s*",
-    re.DOTALL,
-)
+_NON_SPLIT_ABBREVS = frozenset({
+    "hz.", "dr.", "prof.", "vb.", "vs.",
+    "a.s.m.", "a.s.", "r.a.", "s.a.v.",
+    "mr.", "mrs.", "ms.", "st.",
+})
+_LEADING_WRAP_RE = re.compile(r'^["\'“‘(\[]+')
+_STANDALONE_ORDINAL_RE = re.compile(r"^[0-9]+\.$")
 _NO_SPACE_SCRIPT_RE = re.compile(
     r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u0e00-\u0e7f\u0e80-\u0eff\u1780-\u17ff\u1000-\u109f]"
 )
@@ -127,17 +126,38 @@ MIN_NO_SPACE_CHARS = 1
 
 
 def _split_next_sentence(text: str) -> Optional[Tuple[str, str]]:
-    """Extract the next complete sentence without splitting on ordinals or abbreviations."""
-    if not text:
+    """Extract the next complete sentence without splitting on standalone ordinals or abbreviations."""
+    if not isinstance(text, str):
         return None
-    match = _SENTENCE_SPLIT_RE.match(text)
-    if not match:
+    trimmed = text.strip()
+    if not trimmed:
         return None
-    sentence = match.group(1).strip()
-    remainder = text[match.end():].strip()
-    if not sentence:
-        return None
-    return sentence, remainder
+
+    for m in _SENTENCE_END_CANDIDATE_RE.finditer(trimmed):
+        match_str = m.group(0)
+        end_idx = m.end()
+        followed_by_space = end_idx < len(trimmed) and trimmed[end_idx].isspace()
+
+        # Only single-period terminators can be ordinals or abbreviations
+        if match_str.startswith(".") and not match_str.startswith(".."):
+            before_end = m.start() + 1
+            token_start = before_end - 1
+            while token_start > 0 and not trimmed[token_start - 1].isspace():
+                token_start -= 1
+            raw_token = trimmed[token_start:before_end]
+            clean_token = _LEADING_WRAP_RE.sub("", raw_token)
+            lower_token = clean_token.lower()
+
+            if lower_token in _NON_SPLIT_ABBREVS:
+                continue
+            if followed_by_space and match_str == "." and _STANDALONE_ORDINAL_RE.match(clean_token):
+                continue
+
+        sentence = trimmed[:end_idx].strip()
+        remainder = trimmed[end_idx:].strip()
+        if sentence:
+            return sentence, remainder
+    return None
 
 # ============== Rate Limiting & Per-IP Connection Tracking ==============
 
@@ -573,6 +593,7 @@ class ProcessingTask:
     src_start_s: Optional[float] = None
     src_end_s: Optional[float] = None
     speaker_gap_s: float = 0.0
+    spoken_at: Optional[float] = None
 
 
 _MP3_BITRATES_V1_L3 = (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
@@ -774,6 +795,7 @@ class TranslationProcessor:
         src_start_s: Optional[float] = None,
         src_end_s: Optional[float] = None,
         speaker_gap_s: float = 0.0,
+        spoken_at: Optional[float] = None,
     ) -> None:
         if not self.is_running:
             return
@@ -787,6 +809,7 @@ class TranslationProcessor:
             src_start_s=src_start_s,
             src_end_s=src_end_s,
             speaker_gap_s=speaker_gap_s,
+            spoken_at=spoken_at,
         )
         if self.queue.full():
             try:
@@ -914,9 +937,15 @@ class TranslationProcessor:
                     sub_start = round(task.src_start_s + span_total * frac_start, 3)
                     sub_end = round(task.src_start_s + span_total * frac_end, 3)
                 else:
+                    span_total = max(0.0, task.source_span_s)
                     sub_start = task.src_start_s if is_first else None
                     sub_end = task.src_end_s if is_last else None
 
+                sub_spoken_at = (
+                    round(task.spoken_at + span_total * frac_start, 6)
+                    if task.spoken_at is not None
+                    else None
+                )
                 sub_ends = task.ends_sentence if is_last else True
                 sub_task = ProcessingTask(
                     text=task.text if is_first else "",
@@ -928,6 +957,7 @@ class TranslationProcessor:
                     src_start_s=sub_start,
                     src_end_s=sub_end,
                     speaker_gap_s=task.speaker_gap_s if is_first else 0.0,
+                    spoken_at=sub_spoken_at,
                 )
                 sub_tts = asyncio.create_task(
                     generate_speech(
@@ -1341,12 +1371,69 @@ def check_api_keys(user_keys: dict) -> bool:
 
 # ============== Translation Buffer ==============
 
+STT_LATENCY_S = 0.6
+
 _CLAUSE_PUNCT_RE = re.compile(r"[,;:،；：](?=\s|$)")
 _CLAUSE_CONJ_RE = re.compile(
     r"\s+(?=(?:ama\s|fakat\s|ancak\s|lakin\s|çünkü\s|zira\s|halbuki\s|but\s|because\s|however\s|therefore\s))",
     re.IGNORECASE,
 )
 _ENDS_SENTENCE_RE = re.compile(r"[.!?。？！؟।][\"'”’)\]]*$")
+
+
+class FlushResult(tuple):
+    """5-tuple (content, speaker_id, history, source_span_s, ends_sentence) carrying timing metadata."""
+
+    def __new__(
+        cls,
+        content: str,
+        speaker_id: int,
+        history: list,
+        source_span_s: float,
+        ends_sentence: bool,
+        *,
+        src_start_s: Optional[float] = None,
+        src_end_s: Optional[float] = None,
+        speaker_gap_s: float = 0.0,
+        speech_dur_s: Optional[float] = None,
+        spoken_at: Optional[float] = None,
+    ) -> "FlushResult":
+        obj = super().__new__(cls, (content, speaker_id, history, source_span_s, ends_sentence))
+        obj.src_start_s = src_start_s
+        obj.src_end_s = src_end_s
+        obj.speaker_gap_s = speaker_gap_s
+        obj.speech_dur_s = speech_dur_s
+        obj.spoken_at = spoken_at
+        return obj
+
+    @property
+    def content(self) -> str:
+        return self[0]
+
+    @property
+    def speaker_id(self) -> int:
+        return self[1]
+
+    @property
+    def history(self) -> list:
+        return self[2]
+
+    @property
+    def source_span_s(self) -> float:
+        return self[3]
+
+    @property
+    def ends_sentence(self) -> bool:
+        return self[4]
+
+    def __repr__(self) -> str:
+        return (
+            f"FlushResult(content={self[0]!r}, speaker_id={self[1]!r}, "
+            f"source_span_s={self[3]!r}, ends_sentence={self[4]!r}, "
+            f"src_start_s={self.src_start_s!r}, src_end_s={self.src_end_s!r}, "
+            f"speaker_gap_s={self.speaker_gap_s!r}, speech_dur_s={self.speech_dur_s!r}, "
+            f"spoken_at={self.spoken_at!r})"
+        )
 
 
 def _split_at_clause_boundary(text: str, min_left_words: int = 10, min_right_words: int = 4) -> Optional[Tuple[str, str]]:
@@ -1394,17 +1481,13 @@ class TranslationBuffer:
     ):
         self.pending_text = ""
         self.sentence_queue: List[str] = []
-        self._sentence_spans: List[Tuple[Optional[float], Optional[float], float]] = []
+        self._sentence_spans: List[Tuple[Optional[float], Optional[float], float, Optional[float]]] = []
         self._pending_start_s: Optional[float] = None
         self._pending_end_s: Optional[float] = None
         self._pending_speech_dur_s: float = 0.0
+        self._pending_spoken_at: Optional[float] = None
+        self._pending_spoken_end: Optional[float] = None
         self._last_emitted_src_end_s: Optional[float] = None
-        self.last_emit_meta: Dict[str, Optional[float]] = {
-            "src_start_s": None,
-            "src_end_s": None,
-            "speaker_gap_s": 0.0,
-            "speech_dur_s": None,
-        }
         self.last_flush_time: Optional[float] = None
         self.last_activity_time: Optional[float] = None
         self._last_emitted_at: Optional[float] = None
@@ -1438,52 +1521,110 @@ class TranslationBuffer:
         if not text:
             return
         now = time.monotonic()
-        was_empty = not self.has_pending()
         self.pending_text = f"{self.pending_text} {text}".strip() if self.pending_text else text
         self.current_speaker = speaker_id
-        if isinstance(start_s, (int, float)):
+        has_start = (
+            isinstance(start_s, (int, float))
+            and not isinstance(start_s, bool)
+            and math.isfinite(start_s)
+        )
+        has_end = (
+            isinstance(end_s, (int, float))
+            and not isinstance(end_s, bool)
+            and math.isfinite(end_s)
+        )
+        if has_start:
             s_val = float(start_s)
-            e_val = float(end_s) if isinstance(end_s, (int, float)) and end_s >= s_val else s_val
+            e_val = float(end_s) if (has_end and float(end_s) >= s_val) else s_val
+            seg_dur = e_val - s_val
             if self._pending_start_s is None or s_val < self._pending_start_s:
                 self._pending_start_s = s_val
             if self._pending_end_s is None or e_val > self._pending_end_s:
                 self._pending_end_s = e_val
-            self._pending_speech_dur_s += max(0.0, e_val - s_val)
-        if was_empty:
-            self.last_flush_time = now
+            self._pending_speech_dur_s += seg_dur
+        else:
+            seg_dur = 0.0
+
+        # Do NOT clamp spoken_at to >= 0 (mocked clocks start at 0.0)
+        seg_spoken_at = now - seg_dur - STT_LATENCY_S
+        seg_spoken_end = now - STT_LATENCY_S
+        if self._pending_spoken_at is None or seg_spoken_at < self._pending_spoken_at:
+            self._pending_spoken_at = seg_spoken_at
+        if self._pending_spoken_end is None or seg_spoken_end > self._pending_spoken_end:
+            self._pending_spoken_end = seg_spoken_end
+
         self.last_activity_time = now
         self._extract_sentences()
+        self.last_flush_time = self._oldest_spoken_at()
 
-    def _split_pending_span(self, left_text: str, right_text: str) -> Tuple[Optional[float], Optional[float], float]:
-        """Split current pending speech timestamps proportionally between left_text and right_text."""
+    def _split_pending_span(
+        self, left_text: str, right_text: str
+    ) -> Tuple[Optional[float], Optional[float], float, Optional[float]]:
+        """Split current pending speech timestamps & spoken_at proportionally between left_text and right_text."""
         if not right_text:
-            span = (self._pending_start_s, self._pending_end_s, self._pending_speech_dur_s)
+            span = (
+                self._pending_start_s,
+                self._pending_end_s,
+                self._pending_speech_dur_s,
+                self._pending_spoken_at,
+            )
             self._pending_start_s = None
             self._pending_end_s = None
             self._pending_speech_dur_s = 0.0
+            self._pending_spoken_at = None
+            self._pending_spoken_end = None
             return span
-        if self._pending_start_s is None or self._pending_end_s is None:
-            return (None, None, 0.0)
+
         w_left = max(1, _effective_word_units(left_text))
         w_right = max(1, _effective_word_units(right_text))
         share = w_left / (w_left + w_right)
-        split_t = self._pending_start_s + (self._pending_end_s - self._pending_start_s) * share
-        left_speech = self._pending_speech_dur_s * share
-        rem_speech = max(0.0, self._pending_speech_dur_s - left_speech)
-        span = (self._pending_start_s, split_t, left_speech)
-        self._pending_start_s = split_t
-        self._pending_speech_dur_s = rem_speech
-        return span
+
+        if self._pending_start_s is not None and self._pending_end_s is not None:
+            split_t = self._pending_start_s + (self._pending_end_s - self._pending_start_s) * share
+            left_speech = self._pending_speech_dur_s * share
+            rem_speech = max(0.0, self._pending_speech_dur_s - left_speech)
+            out_start: Optional[float] = self._pending_start_s
+            out_end: Optional[float] = split_t
+            out_speech = left_speech
+            self._pending_start_s = split_t
+            self._pending_speech_dur_s = rem_speech
+        else:
+            out_start, out_end, out_speech = None, None, 0.0
+
+        if self._pending_spoken_at is not None:
+            end_ref = (
+                self._pending_spoken_end
+                if self._pending_spoken_end is not None
+                else self._pending_spoken_at
+            )
+            split_spoken = self._pending_spoken_at + max(0.0, end_ref - self._pending_spoken_at) * share
+            out_spoken: Optional[float] = self._pending_spoken_at
+            self._pending_spoken_at = split_spoken
+        else:
+            out_spoken = None
+
+        return (out_start, out_end, out_speech, out_spoken)
 
     @staticmethod
     def _combine_spans(
-        spans: List[Tuple[Optional[float], Optional[float], float]]
-    ) -> Tuple[Optional[float], Optional[float], Optional[float]]:
-        starts = [s for s, _, _ in spans if s is not None]
-        ends = [e for _, e, _ in spans if e is not None]
+        spans: List[Tuple[Optional[float], Optional[float], float, Optional[float]]]
+    ) -> Tuple[Optional[float], Optional[float], Optional[float], Optional[float]]:
+        starts = [s for s, _, _, _ in spans if s is not None]
+        ends = [e for _, e, _, _ in spans if e is not None]
+        spoken_times = [sa for _, _, _, sa in spans if sa is not None]
+        spoken_at = min(spoken_times) if spoken_times else None
         if not starts or not ends:
-            return None, None, None
-        return min(starts), max(ends), sum(d for _, _, d in spans)
+            return None, None, None, spoken_at
+        return min(starts), max(ends), sum(d for _, _, d, _ in spans), spoken_at
+
+    def _oldest_spoken_at(self) -> Optional[float]:
+        """Return the spoken_at timestamp of the oldest unsent word across sentence_queue and pending_text."""
+        candidates = [sa for _, _, _, sa in self._sentence_spans if sa is not None]
+        if self.pending_text.strip() and self._pending_spoken_at is not None:
+            candidates.append(self._pending_spoken_at)
+        if candidates:
+            return min(candidates)
+        return self.last_flush_time
 
     def _extract_sentences(self) -> None:
         while self.pending_text:
@@ -1498,10 +1639,13 @@ class TranslationBuffer:
             self.pending_text = remainder
 
     def _age(self, now: Optional[float] = None) -> float:
-        if not self.has_pending() or self.last_flush_time is None:
+        if not self.has_pending():
+            return 0.0
+        oldest = self._oldest_spoken_at()
+        if oldest is None:
             return 0.0
         t = time.monotonic() if now is None else now
-        return max(0.0, t - self.last_flush_time)
+        return max(0.0, t - oldest)
 
     def _silence(self, now: Optional[float] = None) -> float:
         if not self.has_pending() or self.last_activity_time is None:
@@ -1510,12 +1654,12 @@ class TranslationBuffer:
         return max(0.0, t - self.last_activity_time)
 
     def is_timed_out(self) -> bool:
-        if not self.has_pending() or self.last_flush_time is None:
+        if not self.has_pending():
             return False
-        return (time.monotonic() - self.last_flush_time) >= self.timeout_seconds
+        return self._age() >= self.timeout_seconds
 
     def _decide_flush_mode(self) -> Optional[str]:
-        """Return 'sentences', 'clause', 'all', or None based on sentence completeness, true silence, and age."""
+        """Return 'sentences', 'sentences_plus_clause', 'clause', 'all', or None."""
         if not self.has_pending():
             return None
         now = time.monotonic()
@@ -1524,14 +1668,26 @@ class TranslationBuffer:
         sent_words = sum(_effective_word_units(s) for s in self.sentence_queue)
         pend_words = _effective_word_units(self.pending_text) if self.pending_text.strip() else 0
 
-        # 1. Complete sentence(s) available: NEVER chop pending_text!
+        # 1. Complete sentence(s) available
         if self.sentence_queue:
-            # Keep tiny 1-2 word sentences in sentence_queue to merge with the next sentence/clause,
-            # flushing them solo only after true silence or hard timeout.
+            # Keep tiny 1-2 word sentences in sentence_queue to merge with the next sentence/clause.
             if sent_words < 3:
-                if (pend_words == 0 and silence >= self.pending_true_silence_s) or age >= self.timeout_seconds:
-                    return "sentences"
+                if pend_words == 0:
+                    if silence >= self.pending_true_silence_s or age >= self.timeout_seconds:
+                        return "sentences"
+                    return None
+                # Treat held short sentence(s) + pending_text as ONE combined block
+                total_words = sent_words + pend_words
+                if silence >= self.pending_true_silence_s and total_words >= 4:
+                    return "all"
+                if total_words >= self.clause_split_words or age >= self.clause_split_age_s:
+                    min_left = max(1, 10 - sent_words)
+                    if _split_at_clause_boundary(self.pending_text, min_left_words=min_left) is not None:
+                        return "sentences_plus_clause"
+                if total_words >= self.hard_max_words or age >= self.timeout_seconds:
+                    return "all"
                 return None
+
             if sent_words >= self.batch_threshold or (len(self.sentence_queue) >= 2 and sent_words >= 6):
                 return "sentences"
             if sent_words >= self.min_sentence_flush_words and (
@@ -1576,9 +1732,7 @@ class TranslationBuffer:
         return _effective_word_units(content) if content else 0
 
     def get_time_elapsed(self) -> float:
-        if self.last_flush_time is None:
-            return 0.0
-        return time.monotonic() - self.last_flush_time
+        return self._age()
 
     def _finalize_emit(
         self,
@@ -1586,7 +1740,8 @@ class TranslationBuffer:
         src_start_s: Optional[float] = None,
         src_end_s: Optional[float] = None,
         speech_dur_s: Optional[float] = None,
-    ) -> Tuple[str, int, list, float, bool]:
+        spoken_at: Optional[float] = None,
+    ) -> FlushResult:
         now = time.monotonic()
         history = self.history.copy()
         speaker_id = self.current_speaker
@@ -1596,7 +1751,7 @@ class TranslationBuffer:
             if len(self.history) > 6:
                 self.history.pop(0)
 
-        if src_start_s is not None and self._last_emitted_src_end_s is not None:
+        if content and src_start_s is not None and self._last_emitted_src_end_s is not None:
             speaker_gap_s = max(0.0, src_start_s - self._last_emitted_src_end_s)
         else:
             speaker_gap_s = 0.0
@@ -1607,30 +1762,40 @@ class TranslationBuffer:
         if speech_dur_s is not None and speech_dur_s > 0.05:
             source_span_s = max(0.5, speech_dur_s)
         else:
+            fallback_start = (
+                spoken_at
+                if spoken_at is not None
+                else (self.last_flush_time if self.last_flush_time is not None else now)
+            )
             anchor = self._last_emitted_at if self._last_emitted_at is not None else max(
-                self._session_started_at, (self.last_flush_time or now) - 1.5
+                self._session_started_at, fallback_start - 1.5
             )
             source_span_s = max(1.0, now - anchor)
 
         if content:
             self._last_emitted_at = now
 
-        self.last_emit_meta = {
-            "src_start_s": round(src_start_s, 3) if src_start_s is not None else None,
-            "src_end_s": round(src_end_s, 3) if src_end_s is not None else None,
-            "speaker_gap_s": round(speaker_gap_s, 3),
-            "speech_dur_s": round(speech_dur_s, 3) if speech_dur_s is not None else None,
-        }
-
         ends_sentence = bool(_ENDS_SENTENCE_RE.search(content)) if content else True
         if self.has_pending():
-            self.last_flush_time = now
+            # Carry remaining text's true spoken_at forward — never reset to now
+            self.last_flush_time = self._oldest_spoken_at()
         else:
             self.last_flush_time = None
             self.last_activity_time = None
-        return content, speaker_id, history, source_span_s, ends_sentence
+        return FlushResult(
+            content,
+            speaker_id,
+            history,
+            source_span_s,
+            ends_sentence,
+            src_start_s=round(src_start_s, 3) if src_start_s is not None else None,
+            src_end_s=round(src_end_s, 3) if src_end_s is not None else None,
+            speaker_gap_s=round(speaker_gap_s, 3),
+            speech_dur_s=round(speech_dur_s, 3) if speech_dur_s is not None else None,
+            spoken_at=round(spoken_at, 6) if spoken_at is not None else None,
+        )
 
-    def poll_flush(self) -> Optional[Tuple[str, int, list, float, bool]]:
+    def poll_flush(self) -> Optional[FlushResult]:
         """Evaluate flush criteria and emit cleanly if ready; returns None when buffer should keep accumulating."""
         mode = self._decide_flush_mode()
         if mode is None:
@@ -1640,27 +1805,49 @@ class TranslationBuffer:
             spans = self._sentence_spans
             self.sentence_queue = []
             self._sentence_spans = []
-            src_start_s, src_end_s, speech_dur_s = self._combine_spans(spans)
-            return self._finalize_emit(content, src_start_s, src_end_s, speech_dur_s)
+            src_start_s, src_end_s, speech_dur_s, spoken_at = self._combine_spans(spans)
+            return self._finalize_emit(content, src_start_s, src_end_s, speech_dur_s, spoken_at)
+        if mode == "sentences_plus_clause":
+            sent_words = sum(_effective_word_units(s) for s in self.sentence_queue)
+            min_left = max(1, 10 - sent_words)
+            split = _split_at_clause_boundary(self.pending_text, min_left_words=min_left)
+            if split is not None:
+                left, right = split
+                left_span = self._split_pending_span(left, right)
+                parts = list(self.sentence_queue)
+                parts.append(left)
+                spans = list(self._sentence_spans)
+                spans.append(left_span)
+                self.sentence_queue = []
+                self._sentence_spans = []
+                self.pending_text = right
+                content = " ".join(parts).strip()
+                src_start_s, src_end_s, speech_dur_s, spoken_at = self._combine_spans(spans)
+                return self._finalize_emit(content, src_start_s, src_end_s, speech_dur_s, spoken_at)
         if mode == "clause":
             split = _split_at_clause_boundary(self.pending_text)
             if split is not None:
                 left, right = split
-                src_start_s, src_end_s, speech_dur_s = self._split_pending_span(left, right)
+                src_start_s, src_end_s, speech_dur_s, spoken_at = self._split_pending_span(left, right)
                 self.pending_text = right
                 effective_dur = speech_dur_s if (src_start_s is not None and src_end_s is not None) else None
-                return self._finalize_emit(left, src_start_s, src_end_s, effective_dur)
+                return self._finalize_emit(left, src_start_s, src_end_s, effective_dur, spoken_at)
         return self.flush_with_meta(force_all=True)
 
-    def flush_with_meta(self, force_all: bool = False) -> Tuple[str, int, list, float, bool]:
-        """Flush buffered text along with elapsed source_span_s and ends_sentence metadata."""
-        spans: List[Tuple[Optional[float], Optional[float], float]] = []
+    def flush_with_meta(self, force_all: bool = False) -> FlushResult:
+        """Flush buffered text along with elapsed source_span_s, ends_sentence, and timing metadata."""
+        spans: List[Tuple[Optional[float], Optional[float], float, Optional[float]]] = []
         if force_all:
             parts = list(self.sentence_queue)
             spans.extend(self._sentence_spans)
             if self.pending_text.strip():
                 parts.append(self.pending_text.strip())
-                spans.append((self._pending_start_s, self._pending_end_s, self._pending_speech_dur_s))
+                spans.append((
+                    self._pending_start_s,
+                    self._pending_end_s,
+                    self._pending_speech_dur_s,
+                    self._pending_spoken_at,
+                ))
             content = " ".join(parts).strip()
             self.sentence_queue = []
             self._sentence_spans = []
@@ -1668,6 +1855,8 @@ class TranslationBuffer:
             self._pending_start_s = None
             self._pending_end_s = None
             self._pending_speech_dur_s = 0.0
+            self._pending_spoken_at = None
+            self._pending_spoken_end = None
         elif self.sentence_queue:
             content = " ".join(self.sentence_queue).strip()
             spans.extend(self._sentence_spans)
@@ -1675,15 +1864,22 @@ class TranslationBuffer:
             self._sentence_spans = []
         elif self.pending_text.strip():
             content = self.pending_text.strip()
-            spans.append((self._pending_start_s, self._pending_end_s, self._pending_speech_dur_s))
+            spans.append((
+                self._pending_start_s,
+                self._pending_end_s,
+                self._pending_speech_dur_s,
+                self._pending_spoken_at,
+            ))
             self.pending_text = ""
             self._pending_start_s = None
             self._pending_end_s = None
             self._pending_speech_dur_s = 0.0
+            self._pending_spoken_at = None
+            self._pending_spoken_end = None
         else:
             content = ""
-        src_start_s, src_end_s, speech_dur_s = self._combine_spans(spans)
-        return self._finalize_emit(content, src_start_s, src_end_s, speech_dur_s)
+        src_start_s, src_end_s, speech_dur_s, spoken_at = self._combine_spans(spans)
+        return self._finalize_emit(content, src_start_s, src_end_s, speech_dur_s, spoken_at)
 
     def flush(self, force_all: bool = False) -> Tuple[str, int, list]:
         """Backward-compatible flush returning (content, speaker_id, history)."""
@@ -2469,7 +2665,7 @@ async def _deepgram_keepalive_loop(stt_connection: Any, interval: float = 6.0) -
 
 async def _buffer_watchdog_loop(
     transcript_buffer: TranslationBuffer,
-    on_flush: Callable[[str, int, list, float, bool], Coroutine[Any, Any, None]],
+    on_flush: Callable[[FlushResult], Coroutine[Any, Any, None]],
     interval: float = 0.25,
 ) -> None:
     """Periodically poll the buffer for clean sentence, true-silence, clause-split, or ceiling flushes."""
@@ -2477,10 +2673,8 @@ async def _buffer_watchdog_loop(
         try:
             await asyncio.sleep(interval)
             flushed = transcript_buffer.poll_flush()
-            if flushed:
-                content, spk_id, history, span_s, ends_sentence = flushed
-                if content:
-                    await on_flush(content, spk_id, history, span_s, ends_sentence)
+            if flushed and flushed.content:
+                await on_flush(flushed)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -3089,24 +3283,18 @@ async def personal_translation_ws(websocket: WebSocket):
         transcript_buffer = TranslationBuffer()
         current_speaker = 0
 
-        async def enqueue_segment(
-            text: str,
-            speaker_id: int,
-            history: list,
-            source_span_s: float = 4.0,
-            ends_sentence: bool = True,
-        ) -> None:
-            if session is not None:
-                meta = transcript_buffer.last_emit_meta
+        async def enqueue_segment(flushed: FlushResult) -> None:
+            if session is not None and flushed.content:
                 await session.processor.enqueue(
-                    text,
-                    speaker_id,
-                    history,
-                    source_span_s=source_span_s,
-                    ends_sentence=ends_sentence,
-                    src_start_s=meta.get("src_start_s"),
-                    src_end_s=meta.get("src_end_s"),
-                    speaker_gap_s=meta.get("speaker_gap_s") or 0.0,
+                    flushed.content,
+                    flushed.speaker_id,
+                    flushed.history,
+                    source_span_s=flushed.source_span_s,
+                    ends_sentence=flushed.ends_sentence,
+                    src_start_s=flushed.src_start_s,
+                    src_end_s=flushed.src_end_s,
+                    speaker_gap_s=flushed.speaker_gap_s,
+                    spoken_at=flushed.spoken_at,
                 )
 
         async def on_transcript(self, result, **kwargs):
@@ -3135,9 +3323,9 @@ async def personal_translation_ws(websocket: WebSocket):
 
             if is_final:
                 if speaker_id != current_speaker and transcript_buffer.has_pending():
-                    content, old_speaker, history, span_s, ends_sentence = transcript_buffer.flush_with_meta(force_all=True)
-                    if content:
-                        await enqueue_segment(content, old_speaker, history, span_s, ends_sentence)
+                    prev_flushed = transcript_buffer.flush_with_meta(force_all=True)
+                    if prev_flushed.content:
+                        await enqueue_segment(prev_flushed)
 
                 current_speaker = speaker_id
                 src_start_s, src_end_s = extract_speech_timestamps(result, alt)
@@ -3145,9 +3333,8 @@ async def personal_translation_ws(websocket: WebSocket):
 
                 flushed = transcript_buffer.poll_flush()
                 if flushed:
-                    content, flush_speaker, history, span_s, ends_sentence = flushed
-                    if content:
-                        await enqueue_segment(content, flush_speaker, history, span_s, ends_sentence)
+                    if flushed.content:
+                        await enqueue_segment(flushed)
                 else:
                     buffer_content = transcript_buffer.get_buffer_content()
                     try:
@@ -3348,24 +3535,18 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             stt_dead_event.set()
             await send_stt_error(message)
 
-        async def enqueue_segment(
-            text: str,
-            speaker_id: int,
-            history: list,
-            source_span_s: float = 4.0,
-            ends_sentence: bool = True,
-        ) -> None:
-            if session is not None:
-                meta = transcript_buffer.last_emit_meta if transcript_buffer is not None else {}
+        async def enqueue_segment(flushed: FlushResult) -> None:
+            if session is not None and flushed.content:
                 await session.processor.enqueue(
-                    text,
-                    speaker_id,
-                    history,
-                    source_span_s=source_span_s,
-                    ends_sentence=ends_sentence,
-                    src_start_s=meta.get("src_start_s"),
-                    src_end_s=meta.get("src_end_s"),
-                    speaker_gap_s=meta.get("speaker_gap_s") or 0.0,
+                    flushed.content,
+                    flushed.speaker_id,
+                    flushed.history,
+                    source_span_s=flushed.source_span_s,
+                    ends_sentence=flushed.ends_sentence,
+                    src_start_s=flushed.src_start_s,
+                    src_end_s=flushed.src_end_s,
+                    speaker_gap_s=flushed.speaker_gap_s,
+                    spoken_at=flushed.spoken_at,
                 )
 
         async def on_transcript(self, result, **kwargs):
@@ -3403,9 +3584,9 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 if confirmed:
                     pending_speaker_candidate = None
                     if transcript_buffer.has_pending():
-                        content, old_speaker, history, span_s, ends_sentence = transcript_buffer.flush_with_meta(force_all=True)
-                        if content:
-                            await enqueue_segment(content, old_speaker, history, span_s, ends_sentence)
+                        prev_flushed = transcript_buffer.flush_with_meta(force_all=True)
+                        if prev_flushed.content:
+                            await enqueue_segment(prev_flushed)
                     current_speaker = speaker_id
                 else:
                     pending_speaker_candidate = speaker_id
@@ -3429,10 +3610,8 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                     pass
 
             flushed = transcript_buffer.poll_flush()
-            if flushed:
-                content, spk_id, history, span_s, ends_sentence = flushed
-                if content:
-                    await enqueue_segment(content, spk_id, history, span_s, ends_sentence)
+            if flushed and flushed.content:
+                await enqueue_segment(flushed)
 
         async def on_stt_error(*args, **kwargs):
             await _report_stt_failure(f"Speech recognition error ({providers.STT_PROVIDER}).")
@@ -3588,18 +3767,18 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
 
         # Flush any trailing buffered text so connected listeners receive the final sentence
         if was_owner and transcript_buffer is not None and transcript_buffer.has_pending() and session.listener_ws_set:
-            content, spk_id, history, span_s, ends_sentence = transcript_buffer.flush_with_meta(force_all=True)
-            if content:
-                meta = transcript_buffer.last_emit_meta
+            trailing = transcript_buffer.flush_with_meta(force_all=True)
+            if trailing.content:
                 await session.processor.enqueue(
-                    content,
-                    spk_id,
-                    history,
-                    source_span_s=span_s,
-                    ends_sentence=ends_sentence,
-                    src_start_s=meta.get("src_start_s"),
-                    src_end_s=meta.get("src_end_s"),
-                    speaker_gap_s=meta.get("speaker_gap_s") or 0.0,
+                    trailing.content,
+                    trailing.speaker_id,
+                    trailing.history,
+                    source_span_s=trailing.source_span_s,
+                    ends_sentence=trailing.ends_sentence,
+                    src_start_s=trailing.src_start_s,
+                    src_end_s=trailing.src_end_s,
+                    speaker_gap_s=trailing.speaker_gap_s,
+                    spoken_at=trailing.spoken_at,
                 )
 
         if was_owner:

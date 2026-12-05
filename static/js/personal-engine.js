@@ -297,7 +297,7 @@ export function splitNextSentence(text) {
             if (NON_SPLIT_ABBREVS.has(lowerToken)) {
                 continue;
             }
-            if (followedBySpace && /^\d+\.$/.test(cleanToken)) {
+            if (followedBySpace && matchStr === '.' && /^\d+\.$/.test(cleanToken)) {
                 continue;
             }
         }
@@ -424,9 +424,15 @@ export function resolveVoiceForService(service, voiceId, targetLang = 'en') {
 
 // ============== TranslationBuffer ==============
 
+export const STT_LATENCY_MS = 600;
+
 const CLAUSE_PUNCT_RE = /[,;:،；：](?=\s|$)/g;
 const CLAUSE_CONJ_RE = /\s+(?=(?:ama\s|fakat\s|ancak\s|lakin\s|çünkü\s|zira\s|halbuki\s|but\s|because\s|however\s|therefore\s))/gi;
 const ENDS_SENTENCE_RE = /[.!?。？！؟।]["'”’)\]]*$/;
+
+function round3(value) {
+    return Math.round(value * 1000) / 1000;
+}
 
 function splitAtClauseBoundary(text, minLeftWords = 10, minRightWords = 4) {
     const words = text.split(/\s+/).filter(Boolean);
@@ -477,14 +483,18 @@ export class TranslationBuffer {
     } = {}) {
         this.pendingText = '';
         this.sentenceQueue = [];
+        this._sentenceSpans = [];
+        this._pendingStartSec = null;
+        this._pendingEndSec = null;
+        this._pendingSpeechDurSec = 0;
+        this._pendingSpokenAtMs = null;
+        this._pendingSpokenEndMs = null;
+        this._prevEmittedEndSec = null;
         this.lastFlushTime = null;
         this.lastActivityTime = null;
         this._now = typeof nowFn === 'function' ? nowFn : nowMs;
         this._sessionStartedAt = this._now();
         this._lastEmittedAt = null;
-        this._bufStartSec = null;
-        this._bufEndSec = null;
-        this._prevEmittedEndSec = null;
         this.history = [];
         this.timeoutMs = timeoutMs;
         this.batchThreshold = batchThreshold;
@@ -512,20 +522,127 @@ export class TranslationBuffer {
         if (!cleaned) return;
 
         const now = this._now();
-        const wasEmpty = !this.hasPending();
         this.pendingText = this.pendingText ? `${this.pendingText} ${cleaned}`.trim() : cleaned;
         this.currentSpeaker = speakerId;
-        if (typeof startSec === 'number' && Number.isFinite(startSec)) {
-            this._bufStartSec = this._bufStartSec === null ? startSec : Math.min(this._bufStartSec, startSec);
+        const hasStart = typeof startSec === 'number' && Number.isFinite(startSec);
+        const hasEnd = typeof endSec === 'number' && Number.isFinite(endSec);
+        let segDurSec = 0;
+        if (hasStart) {
+            const sVal = startSec;
+            const eVal = (hasEnd && endSec >= sVal) ? endSec : sVal;
+            segDurSec = eVal - sVal;
+            if (this._pendingStartSec === null || sVal < this._pendingStartSec) {
+                this._pendingStartSec = sVal;
+            }
+            if (this._pendingEndSec === null || eVal > this._pendingEndSec) {
+                this._pendingEndSec = eVal;
+            }
+            this._pendingSpeechDurSec += segDurSec;
         }
-        if (typeof endSec === 'number' && Number.isFinite(endSec)) {
-            this._bufEndSec = this._bufEndSec === null ? endSec : Math.max(this._bufEndSec, endSec);
+
+        // Do NOT clamp spokenAtMs to >= 0 (mocked clocks start at 0)
+        const segSpokenAtMs = now - segDurSec * 1000 - STT_LATENCY_MS;
+        const segSpokenEndMs = now - STT_LATENCY_MS;
+        if (this._pendingSpokenAtMs === null || segSpokenAtMs < this._pendingSpokenAtMs) {
+            this._pendingSpokenAtMs = segSpokenAtMs;
         }
-        if (wasEmpty) {
-            this.lastFlushTime = now;
+        if (this._pendingSpokenEndMs === null || segSpokenEndMs > this._pendingSpokenEndMs) {
+            this._pendingSpokenEndMs = segSpokenEndMs;
         }
+
         this.lastActivityTime = now;
         this._extractSentences();
+        this.lastFlushTime = this._oldestSpokenAtMs();
+    }
+
+    _splitPendingSpan(leftText, rightText) {
+        if (!rightText) {
+            const span = {
+                startSec: this._pendingStartSec,
+                endSec: this._pendingEndSec,
+                speechDurSec: this._pendingSpeechDurSec,
+                spokenAtMs: this._pendingSpokenAtMs,
+            };
+            this._pendingStartSec = null;
+            this._pendingEndSec = null;
+            this._pendingSpeechDurSec = 0;
+            this._pendingSpokenAtMs = null;
+            this._pendingSpokenEndMs = null;
+            return span;
+        }
+
+        const wLeft = Math.max(1, effectiveWordUnits(leftText));
+        const wRight = Math.max(1, effectiveWordUnits(rightText));
+        const share = wLeft / (wLeft + wRight);
+
+        let outStart = null;
+        let outEnd = null;
+        let outSpeech = 0;
+        if (this._pendingStartSec !== null && this._pendingEndSec !== null) {
+            const splitSec = this._pendingStartSec + (this._pendingEndSec - this._pendingStartSec) * share;
+            const leftSpeech = this._pendingSpeechDurSec * share;
+            const remSpeech = Math.max(0, this._pendingSpeechDurSec - leftSpeech);
+            outStart = this._pendingStartSec;
+            outEnd = splitSec;
+            outSpeech = leftSpeech;
+            this._pendingStartSec = splitSec;
+            this._pendingSpeechDurSec = remSpeech;
+        }
+
+        let outSpoken = null;
+        if (this._pendingSpokenAtMs !== null) {
+            const endRef = this._pendingSpokenEndMs !== null
+                ? this._pendingSpokenEndMs
+                : this._pendingSpokenAtMs;
+            const splitSpoken = this._pendingSpokenAtMs + Math.max(0, endRef - this._pendingSpokenAtMs) * share;
+            outSpoken = this._pendingSpokenAtMs;
+            this._pendingSpokenAtMs = splitSpoken;
+        }
+
+        return {
+            startSec: outStart,
+            endSec: outEnd,
+            speechDurSec: outSpeech,
+            spokenAtMs: outSpoken,
+        };
+    }
+
+    static _combineSpans(spans) {
+        let minStart = null;
+        let maxEnd = null;
+        let totalSpeech = 0;
+        let minSpoken = null;
+        for (const sp of spans) {
+            if (sp.startSec !== null && (minStart === null || sp.startSec < minStart)) {
+                minStart = sp.startSec;
+            }
+            if (sp.endSec !== null && (maxEnd === null || sp.endSec > maxEnd)) {
+                maxEnd = sp.endSec;
+            }
+            totalSpeech += sp.speechDurSec || 0;
+            if (sp.spokenAtMs !== null && (minSpoken === null || sp.spokenAtMs < minSpoken)) {
+                minSpoken = sp.spokenAtMs;
+            }
+        }
+        if (minStart === null || maxEnd === null) {
+            return { startSec: null, endSec: null, speechDurSec: null, spokenAtMs: minSpoken };
+        }
+        return { startSec: minStart, endSec: maxEnd, speechDurSec: totalSpeech, spokenAtMs: minSpoken };
+    }
+
+    _oldestSpokenAtMs() {
+        let oldest = null;
+        for (const sp of this._sentenceSpans) {
+            if (sp.spokenAtMs !== null && (oldest === null || sp.spokenAtMs < oldest)) {
+                oldest = sp.spokenAtMs;
+            }
+        }
+        if (this.pendingText.trim() && this._pendingSpokenAtMs !== null) {
+            if (oldest === null || this._pendingSpokenAtMs < oldest) {
+                oldest = this._pendingSpokenAtMs;
+            }
+        }
+        return oldest !== null ? oldest : this.lastFlushTime;
     }
 
     _extractSentences() {
@@ -533,31 +650,70 @@ export class TranslationBuffer {
             const split = splitNextSentence(this.pendingText);
             if (!split) break;
             const [sentence, rest] = split;
+            const span = this._splitPendingSpan(sentence, rest);
             if (sentence) {
                 this.sentenceQueue.push(sentence);
+                this._sentenceSpans.push({
+                    text: sentence,
+                    startSec: span.startSec,
+                    endSec: span.endSec,
+                    speechDurSec: span.speechDurSec,
+                    spokenAtMs: span.spokenAtMs,
+                });
             }
             this.pendingText = rest;
         }
     }
 
+    _ageMs(now = null) {
+        if (!this.hasPending()) return 0;
+        const oldest = this._oldestSpokenAtMs();
+        if (oldest === null) return 0;
+        const t = now === null ? this._now() : now;
+        return Math.max(0, t - oldest);
+    }
+
+    _silenceMs(now = null) {
+        if (!this.hasPending() || this.lastActivityTime === null) return 0;
+        const t = now === null ? this._now() : now;
+        return Math.max(0, t - this.lastActivityTime);
+    }
+
     isTimedOut() {
-        if (!this.hasPending() || this.lastFlushTime === null) return false;
-        return (this._now() - this.lastFlushTime) >= this.timeoutMs;
+        if (!this.hasPending()) return false;
+        return this._ageMs() >= this.timeoutMs;
     }
 
     _decideFlushMode() {
         if (!this.hasPending()) return null;
         const now = this._now();
-        const ageMs = this.lastFlushTime !== null ? Math.max(0, now - this.lastFlushTime) : 0;
-        const silenceMs = this.lastActivityTime !== null ? Math.max(0, now - this.lastActivityTime) : 0;
+        const ageMs = this._ageMs(now);
+        const silenceMs = this._silenceMs(now);
         const sentWords = this.sentenceQueue.reduce((sum, s) => sum + effectiveWordUnits(s), 0);
         const pendWords = this.pendingText.trim() ? effectiveWordUnits(this.pendingText) : 0;
 
         if (this.sentenceQueue.length > 0) {
-            // Never flush a tiny 1-2 word sentence alone while speech continues; merge with next sentence/clause
+            // Keep tiny 1-2 word sentences in sentenceQueue to merge with the next sentence/clause
             if (sentWords < 3) {
-                if (ageMs >= this.timeoutMs || (pendWords === 0 && silenceMs >= this.pendingTrueSilenceMs)) {
-                    return 'sentences';
+                if (pendWords === 0) {
+                    if (silenceMs >= this.pendingTrueSilenceMs || ageMs >= this.timeoutMs) {
+                        return 'sentences';
+                    }
+                    return null;
+                }
+                // Treat held short sentence(s) + pendingText as ONE combined block
+                const totalWords = sentWords + pendWords;
+                if (silenceMs >= this.pendingTrueSilenceMs && totalWords >= 4) {
+                    return 'all';
+                }
+                if (totalWords >= this.clauseSplitWords || ageMs >= this.clauseSplitAgeMs) {
+                    const minLeft = Math.max(1, 10 - sentWords);
+                    if (splitAtClauseBoundary(this.pendingText, minLeft) !== null) {
+                        return 'sentences_plus_clause';
+                    }
+                }
+                if (totalWords >= this.hardMaxWords || ageMs >= this.timeoutMs) {
+                    return 'all';
                 }
                 return null;
             }
@@ -610,11 +766,10 @@ export class TranslationBuffer {
     }
 
     getTimeElapsedMs() {
-        if (this.lastFlushTime === null) return 0;
-        return Math.max(0, this._now() - this.lastFlushTime);
+        return this._ageMs();
     }
 
-    _finalizeEmit(content) {
+    _finalizeEmit(content, srcStartSec = null, srcEndSec = null, speechDurSec = null, spokenAtMs = null) {
         const now = this._now();
         const history = [...this.history];
         const speakerId = this.currentSpeaker;
@@ -626,47 +781,33 @@ export class TranslationBuffer {
             }
         }
 
-        const anchor = this._lastEmittedAt !== null
-            ? this._lastEmittedAt
-            : Math.max(this._sessionStartedAt, (this.lastFlushTime ?? now) - 1500);
-        const sourceSpanSec = Math.max(1.0, (now - anchor) / 1000);
-        if (content) {
-            this._lastEmittedAt = now;
-        }
-
-        const stillPending = this.hasPending();
-        let srcStartSec = this._bufStartSec;
-        let srcEndSec = this._bufEndSec;
-
-        if (content && stillPending && srcStartSec !== null && srcEndSec !== null) {
-            const emittedWords = effectiveWordUnits(content);
-            const remWords = effectiveWordUnits(this.getBufferContent());
-            const totalWords = emittedWords + remWords;
-            if (totalWords > 0 && remWords > 0) {
-                const frac = Math.max(0.1, Math.min(0.9, emittedWords / totalWords));
-                const splitSec = srcStartSec + (srcEndSec - srcStartSec) * frac;
-                srcEndSec = splitSec;
-                this._bufStartSec = splitSec;
-            }
-        } else if (!stillPending) {
-            this._bufStartSec = null;
-            this._bufEndSec = null;
-        }
-
         const speakerGapSec = (content && this._prevEmittedEndSec !== null && srcStartSec !== null)
             ? Math.max(0, srcStartSec - this._prevEmittedEndSec)
             : 0;
-        const speechDurSec = (srcStartSec !== null && srcEndSec !== null)
-            ? Math.max(0.4, srcEndSec - srcStartSec)
-            : sourceSpanSec;
 
         if (content && srcEndSec !== null) {
             this._prevEmittedEndSec = srcEndSec;
         }
 
+        let sourceSpanSec;
+        if (speechDurSec !== null && speechDurSec > 0.05) {
+            sourceSpanSec = Math.max(0.5, speechDurSec);
+        } else {
+            const fallbackStart = spokenAtMs !== null ? spokenAtMs : (this.lastFlushTime ?? now);
+            const anchor = this._lastEmittedAt !== null
+                ? this._lastEmittedAt
+                : Math.max(this._sessionStartedAt, fallbackStart - 1500);
+            sourceSpanSec = Math.max(1.0, (now - anchor) / 1000);
+        }
+
+        if (content) {
+            this._lastEmittedAt = now;
+        }
+
         const endsSentence = content ? ENDS_SENTENCE_RE.test(content) : true;
-        if (stillPending) {
-            this.lastFlushTime = now;
+        if (this.hasPending()) {
+            // Carry remaining text's true spokenAtMs forward — never reset to now
+            this.lastFlushTime = this._oldestSpokenAtMs();
         } else {
             this.lastFlushTime = null;
             this.lastActivityTime = null;
@@ -676,10 +817,11 @@ export class TranslationBuffer {
             speakerId,
             history,
             sourceSpanSec,
-            speechDurSec,
-            srcStartSec,
-            srcEndSec,
-            speakerGapSec,
+            speechDurSec: speechDurSec !== null ? round3(speechDurSec) : null,
+            srcStartSec: srcStartSec !== null ? round3(srcStartSec) : null,
+            srcEndSec: srcEndSec !== null ? round3(srcEndSec) : null,
+            speakerGapSec: round3(speakerGapSec),
+            spokenAtMs: spokenAtMs !== null ? round3(spokenAtMs) : null,
             endsSentence,
         };
     }
@@ -689,15 +831,57 @@ export class TranslationBuffer {
         if (!mode) return null;
         if (mode === 'sentences') {
             const content = this.sentenceQueue.join(' ').trim();
+            const spans = this._sentenceSpans;
             this.sentenceQueue = [];
-            return this._finalizeEmit(content);
+            this._sentenceSpans = [];
+            const combined = TranslationBuffer._combineSpans(spans);
+            return this._finalizeEmit(
+                content,
+                combined.startSec,
+                combined.endSec,
+                combined.speechDurSec,
+                combined.spokenAtMs,
+            );
+        }
+        if (mode === 'sentences_plus_clause') {
+            const sentWords = this.sentenceQueue.reduce((sum, s) => sum + effectiveWordUnits(s), 0);
+            const minLeft = Math.max(1, 10 - sentWords);
+            const split = splitAtClauseBoundary(this.pendingText, minLeft);
+            if (split) {
+                const [left, right] = split;
+                const leftSpan = this._splitPendingSpan(left, right);
+                const parts = [...this.sentenceQueue, left];
+                const spans = [...this._sentenceSpans, leftSpan];
+                this.sentenceQueue = [];
+                this._sentenceSpans = [];
+                this.pendingText = right;
+                const content = parts.join(' ').trim();
+                const combined = TranslationBuffer._combineSpans(spans);
+                return this._finalizeEmit(
+                    content,
+                    combined.startSec,
+                    combined.endSec,
+                    combined.speechDurSec,
+                    combined.spokenAtMs,
+                );
+            }
         }
         if (mode === 'clause') {
             const split = splitAtClauseBoundary(this.pendingText);
             if (split) {
                 const [left, right] = split;
+                const leftSpan = this._splitPendingSpan(left, right);
                 this.pendingText = right;
-                return this._finalizeEmit(left);
+                const effectiveDur = (leftSpan.startSec !== null && leftSpan.endSec !== null)
+                    ? leftSpan.speechDurSec
+                    : null;
+                return this._finalizeEmit(
+                    left,
+                    leftSpan.startSec,
+                    leftSpan.endSec,
+                    effectiveDur,
+                    leftSpan.spokenAtMs,
+                );
             }
         }
         return this.flush({ forceAll: true });
@@ -705,22 +889,56 @@ export class TranslationBuffer {
 
     flush({ forceAll = false } = {}) {
         let content = '';
+        const spans = [];
         if (forceAll) {
             const parts = [...this.sentenceQueue];
+            spans.push(...this._sentenceSpans);
             if (this.pendingText.trim()) {
                 parts.push(this.pendingText.trim());
+                spans.push({
+                    startSec: this._pendingStartSec,
+                    endSec: this._pendingEndSec,
+                    speechDurSec: this._pendingSpeechDurSec,
+                    spokenAtMs: this._pendingSpokenAtMs,
+                });
             }
             content = parts.join(' ').trim();
             this.sentenceQueue = [];
+            this._sentenceSpans = [];
             this.pendingText = '';
+            this._pendingStartSec = null;
+            this._pendingEndSec = null;
+            this._pendingSpeechDurSec = 0;
+            this._pendingSpokenAtMs = null;
+            this._pendingSpokenEndMs = null;
         } else if (this.sentenceQueue.length > 0) {
             content = this.sentenceQueue.join(' ').trim();
+            spans.push(...this._sentenceSpans);
             this.sentenceQueue = [];
+            this._sentenceSpans = [];
         } else if (this.pendingText.trim()) {
             content = this.pendingText.trim();
+            spans.push({
+                startSec: this._pendingStartSec,
+                endSec: this._pendingEndSec,
+                speechDurSec: this._pendingSpeechDurSec,
+                spokenAtMs: this._pendingSpokenAtMs,
+            });
             this.pendingText = '';
+            this._pendingStartSec = null;
+            this._pendingEndSec = null;
+            this._pendingSpeechDurSec = 0;
+            this._pendingSpokenAtMs = null;
+            this._pendingSpokenEndMs = null;
         }
-        return this._finalizeEmit(content);
+        const combined = TranslationBuffer._combineSpans(spans);
+        return this._finalizeEmit(
+            content,
+            combined.startSec,
+            combined.endSec,
+            combined.speechDurSec,
+            combined.spokenAtMs,
+        );
     }
 }
 
@@ -2297,6 +2515,7 @@ export class PersonalTranslatorSession {
                 srcStartSec: itemOrText.srcStartSec ?? null,
                 srcEndSec: itemOrText.srcEndSec ?? null,
                 speakerGapSec: itemOrText.speakerGapSec ?? 0,
+                spokenAtMs: itemOrText.spokenAtMs ?? null,
                 endsSentence: itemOrText.endsSentence ?? true,
             };
         } else {
@@ -2309,6 +2528,7 @@ export class PersonalTranslatorSession {
                 srcStartSec: null,
                 srcEndSec: null,
                 speakerGapSec: 0,
+                spokenAtMs: null,
                 endsSentence,
             };
         }
@@ -2342,6 +2562,7 @@ export class PersonalTranslatorSession {
         srcStartSec,
         srcEndSec,
         speakerGapSec,
+        spokenAtMs,
         endsSentence,
     }) {
         const signal = this._abortController?.signal || null;
@@ -2388,6 +2609,8 @@ export class PersonalTranslatorSession {
         const hasTimestamps = typeof srcStartSec === 'number' && Number.isFinite(srcStartSec)
             && typeof srcEndSec === 'number' && Number.isFinite(srcEndSec);
         const spanDur = hasTimestamps ? Math.max(0, srcEndSec - srcStartSec) : 0;
+        const spanForSpokenMs = hasTimestamps ? spanDur * 1000 : Math.max(0, sourceSpanSec) * 1000;
+        const hasSpokenAt = typeof spokenAtMs === 'number' && Number.isFinite(spokenAtMs);
         const effSpeechDur = typeof speechDurSec === 'number' && Number.isFinite(speechDurSec)
             ? speechDurSec
             : sourceSpanSec;
@@ -2405,6 +2628,7 @@ export class PersonalTranslatorSession {
             const partSrcEnd = hasTimestamps
                 ? (isLast ? srcEndSec : srcStartSec + spanDur * (cumFrac + frac))
                 : null;
+            const partSpokenAtMs = hasSpokenAt ? round3(spokenAtMs + spanForSpokenMs * cumFrac) : null;
             cumFrac += frac;
 
             const partSpeechDur = Math.max(0.4, effSpeechDur * frac);
@@ -2456,6 +2680,7 @@ export class PersonalTranslatorSession {
                 srcStartSec: partSrcStart,
                 srcEndSec: partSrcEnd,
                 speakerGapSec: partSpeakerGap,
+                spokenAtMs: partSpokenAtMs,
                 endsSentence: partEndsSentence,
                 shouldSynthesize,
                 tStart,
@@ -2497,6 +2722,7 @@ export class PersonalTranslatorSession {
                     srcStartSec: entry.srcStartSec,
                     srcEndSec: entry.srcEndSec,
                     speakerGapSec: entry.speakerGapSec,
+                    spokenAtMs: entry.spokenAtMs,
                     audioBlob: entry.shouldSynthesize ? audioBlob : null,
                     metrics: {
                         translateMs: entry.translateMs,
