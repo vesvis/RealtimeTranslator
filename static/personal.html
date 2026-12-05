@@ -394,6 +394,7 @@
             LANGUAGES,
             PersonalTranslatorSession,
             fetchVoices,
+            computeTargetDelaySec,
         } from '/static/js/personal-engine.js';
 
         const MAX_AUDIO_QUEUE = 24;
@@ -757,7 +758,7 @@
                 minChunksBeforeStart: 2,
                 initialBufferSec: 10.5,
                 maxStartupHoldMs: 12000,
-                targetDelaySec: 16.0,
+                targetDelaySec: computeTargetDelaySec(),
                 minPlaybackRate: 1.0,
                 maxPlaybackRate: 1.07,
                 maxExtraSentenceBreathMs: 500,
@@ -794,6 +795,7 @@
                 srcStartSec: timing.srcStartSec,
                 srcEndSec: timing.srcEndSec,
                 speakerGapSec: timing.speakerGapSec,
+                localSpokenAtMs: timing.localSpokenAtMs,
             });
         }
 
@@ -1016,12 +1018,13 @@
                         if (modeState === 'connecting') beginRecording();
                         updateInterimTranscript(text, Boolean(isInterim), Boolean(isBuffering));
                     },
-                    onResult: ({ original, translation, audioBlob, endsSentence, srcStartSec, srcEndSec, speakerGapSec }) => {
+                    onResult: ({ original, translation, audioBlob, endsSentence, srcStartSec, srcEndSec, speakerGapSec, spokenAtMs }) => {
                         if (session !== activeSession) return;
                         enqueueAudio(audioBlob, translation, original, endsSentence, {
                             srcStartSec,
                             srcEndSec,
                             speakerGapSec,
+                            localSpokenAtMs: spokenAtMs,
                         });
                     },
                     onWarning: (message) => {

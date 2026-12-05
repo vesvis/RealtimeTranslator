@@ -578,6 +578,24 @@ def build_system_prompt(source_lang: str, target_lang: str, user_instructions: s
     )
 
 
+# ============== Timeline Delay Constants ==============
+
+DEFAULT_BUFFER_CEILING_S = 13.0
+PROCESSING_ALLOWANCE_S = 5.0
+
+
+def compute_target_delay_s(ceiling_s: float = DEFAULT_BUFFER_CEILING_S) -> float:
+    """Derive target playback timeline delay D = ceiling + processing allowance."""
+    return round(max(0.0, float(ceiling_s)) + PROCESSING_ALLOWANCE_S, 3)
+
+
+def _compute_spoken_age_ms(spoken_at: Optional[float]) -> Optional[int]:
+    """Compute elapsed ms since monotonic `spoken_at` at the exact moment a frame is sent."""
+    if spoken_at is None or not math.isfinite(spoken_at):
+        return None
+    return max(0, round((time.monotonic() - spoken_at) * 1000))
+
+
 # ============== Session & Speaker Helpers ==============
 
 
@@ -906,6 +924,7 @@ class TranslationProcessor:
                     "text": translation,
                     "original": text,
                     "speaker": speaker_name,
+                    "spoken_age_ms": _compute_spoken_age_ms(task.spoken_at),
                 })
             except Exception:
                 pass
@@ -1028,6 +1047,7 @@ class TranslationProcessor:
                     "src_start_s": task.src_start_s,
                     "src_end_s": task.src_end_s,
                     "speaker_gap_s": task.speaker_gap_s,
+                    "spoken_age_ms": _compute_spoken_age_ms(task.spoken_at),
                 }
             else:
                 payload = {
@@ -1039,6 +1059,7 @@ class TranslationProcessor:
                     "src_start_s": task.src_start_s,
                     "src_end_s": task.src_end_s,
                     "speaker_gap_s": task.speaker_gap_s,
+                    "spoken_age_ms": _compute_spoken_age_ms(task.spoken_at),
                 }
             for ws in list(session.listener_ws_set):
                 try:
@@ -1059,6 +1080,7 @@ class TranslationProcessor:
                     "speaker_gap_s": task.speaker_gap_s,
                 },
                 audio_data,
+                spoken_at=task.spoken_at,
             )
 
 
@@ -1134,6 +1156,13 @@ class Session:
                 pass
 
     def to_dict(self) -> dict:
+        raw_ceiling = self.config.get("buffer_ceiling_s") if isinstance(self.config, dict) else None
+        try:
+            ceiling_s = float(raw_ceiling) if raw_ceiling is not None else DEFAULT_BUFFER_CEILING_S
+        except (TypeError, ValueError):
+            ceiling_s = DEFAULT_BUFFER_CEILING_S
+        if not math.isfinite(ceiling_s) or ceiling_s < 0:
+            ceiling_s = DEFAULT_BUFFER_CEILING_S
         return {
             "id": self.id,
             "name": self.name,
@@ -1143,6 +1172,9 @@ class Session:
             "target_lang_name": self.target_lang_name,
             "is_live": self.is_live,
             "listener_count": len(self.listener_ws_set),
+            "buffer_ceiling_s": ceiling_s,
+            "processing_allowance_s": PROCESSING_ALLOWANCE_S,
+            "target_delay_s": compute_target_delay_s(ceiling_s),
             "created_at": self.created_at.isoformat(),
         }
 
@@ -1467,7 +1499,7 @@ class TranslationBuffer:
 
     def __init__(
         self,
-        timeout_seconds: float = 13.0,
+        timeout_seconds: float = DEFAULT_BUFFER_CEILING_S,
         batch_threshold: int = 12,
         *,
         min_sentence_flush_words: int = 6,
@@ -2221,15 +2253,22 @@ async def broadcast_audio_to_listeners(
     metadata: dict,
     audio_data: Optional[bytes],
     mime_type: str = "audio/mpeg",
+    *,
+    spoken_at: Optional[float] = None,
 ) -> None:
     """Broadcast audio as an atomic binary WS frame (or JSON captions fallback when audio is absent)."""
     if not session or not session.listener_ws_set:
         return
+    meta = dict(metadata)
+    if spoken_at is not None:
+        meta["spoken_age_ms"] = _compute_spoken_age_ms(spoken_at)
+    elif "spoken_age_ms" not in meta:
+        meta["spoken_age_ms"] = None
     if audio_data:
-        frame = pack_audio_frame({**metadata, "type": "audio", "mime": mime_type}, audio_data)
+        frame = pack_audio_frame({**meta, "type": "audio", "mime": mime_type}, audio_data)
         await _broadcast_raw_to_listeners(session, lambda ws: ws.send_bytes(frame))
     else:
-        await broadcast_to_listeners(session, {**metadata, "type": "audio", "data": None})
+        await broadcast_to_listeners(session, {**meta, "type": "audio", "data": None})
 
 
 async def notify_host_status(session: Session) -> None:
@@ -3004,7 +3043,13 @@ async def get_session_info(request: Request, session_id: str):
 @app.get("/api/config")
 async def get_public_config():
     """Public, non-secret settings the web pages need."""
-    return {"host_login_required": HOST_LOGIN_REQUIRED, **providers.describe()}
+    return {
+        "host_login_required": HOST_LOGIN_REQUIRED,
+        "buffer_ceiling_s": DEFAULT_BUFFER_CEILING_S,
+        "processing_allowance_s": PROCESSING_ALLOWANCE_S,
+        "target_delay_s": compute_target_delay_s(),
+        **providers.describe(),
+    }
 
 
 @app.post("/api/keys/test")
@@ -3698,6 +3743,7 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 "translation_model": providers.TRANSLATION_MODEL,
                 "tts_speed": tts_speed,
                 "main_speaker_name": "Speaker",
+                "buffer_ceiling_s": transcript_buffer.timeout_seconds,
             }
             if user_context:
                 session.config["user_context"] = user_context

@@ -135,7 +135,7 @@
             minChunksBeforeStart: 2,
             initialBufferSec: 10.5,
             maxStartupHoldMs: 12000,
-            targetDelaySec: 16.0,
+            targetDelaySec: window.AudioUtils.computeTargetDelaySec(),
             minPlaybackRate: 1.0,
             maxPlaybackRate: 1.07,
             maxExtraSentenceBreathMs: 500,
@@ -482,10 +482,12 @@
         };
 
         websocket.onmessage = (event) => {
+            const receiveTimeMs = window.AudioUtils.nowMs();
+
             if (event.data instanceof ArrayBuffer) {
                 const frame = parseBinaryAudioFrame(event.data);
                 if (frame && frame.meta && (frame.meta.type === 'audio' || frame.meta.type === 'audio_meta')) {
-                    handleIncomingAudio(frame.blob, frame.meta.text, frame.meta.original || '', frame.meta.speaker_name, frame.meta.ends_sentence, frame.meta);
+                    handleIncomingAudio(frame.blob, frame.meta.text, frame.meta.original || '', frame.meta.speaker_name, frame.meta.ends_sentence, frame.meta, receiveTimeMs);
                 }
                 return;
             }
@@ -493,7 +495,7 @@
                 event.data.arrayBuffer().then((buf) => {
                     const frame = parseBinaryAudioFrame(buf);
                     if (frame && frame.meta && (frame.meta.type === 'audio' || frame.meta.type === 'audio_meta')) {
-                        handleIncomingAudio(frame.blob, frame.meta.text, frame.meta.original || '', frame.meta.speaker_name, frame.meta.ends_sentence, frame.meta);
+                        handleIncomingAudio(frame.blob, frame.meta.text, frame.meta.original || '', frame.meta.speaker_name, frame.meta.ends_sentence, frame.meta, receiveTimeMs);
                     }
                 }).catch(() => {});
                 return;
@@ -513,7 +515,7 @@
             if (data.type === 'session_info' && data.session) {
                 updateSessionInfo(data.session);
             } else if (data.type === 'audio' || data.type === 'audio_meta') {
-                handleIncomingAudio(data.data, data.text, data.original || '', data.speaker_name, data.ends_sentence, data);
+                handleIncomingAudio(data.data, data.text, data.original || '', data.speaker_name, data.ends_sentence, data, receiveTimeMs);
             } else if (data.type === 'status') {
                 isSessionLive = Boolean(data.is_live);
                 if (!isSessionLive) {
@@ -597,6 +599,14 @@
             el.languagePairDisplay.textContent = `Listening in ${tgt}`;
         }
         isSessionLive = Boolean(session.is_live);
+        if (
+            player
+            && typeof session.target_delay_s === 'number'
+            && Number.isFinite(session.target_delay_s)
+            && session.target_delay_s > 0
+        ) {
+            player.setTargetDelaySec(session.target_delay_s);
+        }
         if (isSessionLive) {
             hideBanners();
             setStatus('live', 'Live');
@@ -631,7 +641,7 @@
         }
     }
 
-    function handleIncomingAudio(audioPayload, text, original, speakerName, endsSentence, timingMeta = null) {
+    function handleIncomingAudio(audioPayload, text, original, speakerName, endsSentence, timingMeta = null, receiveTimeMs = null) {
         if (isSessionLive) setStatus('live', 'Live');
 
         if (captionsOnly || !audioPayload || !player) {
@@ -644,6 +654,14 @@
         const srcStartSec = timingMeta ? timingMeta.src_start_s : undefined;
         const srcEndSec = timingMeta ? timingMeta.src_end_s : undefined;
         const speakerGapSec = timingMeta ? timingMeta.speaker_gap_s : undefined;
+        const rxMs = typeof receiveTimeMs === 'number' && Number.isFinite(receiveTimeMs)
+            ? receiveTimeMs
+            : window.AudioUtils.nowMs();
+        const localSpokenAtMs = (
+            timingMeta
+            && typeof timingMeta.spoken_age_ms === 'number'
+            && Number.isFinite(timingMeta.spoken_age_ms)
+        ) ? (rxMs - timingMeta.spoken_age_ms) : null;
 
         if (!audioUnlocked) {
             updateTeleprompter(text, original, speakerName);
@@ -658,6 +676,7 @@
                     srcStartSec: it.srcStartSec,
                     srcEndSec: it.srcEndSec,
                     speakerGapSec: it.speakerGapSec,
+                    localSpokenAtMs: it.localSpokenAtMs,
                 }));
             }
             player.enqueue(audioPayload, {
@@ -668,6 +687,7 @@
                 srcStartSec,
                 srcEndSec,
                 speakerGapSec,
+                localSpokenAtMs,
             });
             el.audioUnlockBanner.classList.remove('hidden');
             return;
@@ -681,6 +701,7 @@
             srcStartSec,
             srcEndSec,
             speakerGapSec,
+            localSpokenAtMs,
         });
     }
 

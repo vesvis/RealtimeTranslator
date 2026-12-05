@@ -1082,6 +1082,8 @@
             PersonalTranslatorSession,
             fetchVoices,
             DEFAULT_TRANSLATION_MODEL,
+            DEFAULT_BUFFER_CEILING_MS,
+            computeTargetDelaySec,
         } from '/static/js/personal-engine.js';
         import {
             GEMINI_LIVE_TRANSLATE_MODEL,
@@ -1584,13 +1586,14 @@
         // ---------- Live Playback Queue for My Pipeline (AdaptiveAudioPlayer matching Host & Personal) ----------
         function ensurePipelineLivePlayer() {
             if (state.pipelineLivePlayer) return state.pipelineLivePlayer;
+            const initialCeilingMs = Number(el.bufferTimeoutSelect?.value) || DEFAULT_BUFFER_CEILING_MS;
             state.pipelineLivePlayer = new window.AudioUtils.AdaptiveAudioPlayer({
                 primaryAudioEl: el.pipelineLiveAudio,
                 maxQueueSize: 24,
                 minChunksBeforeStart: 2,
                 initialBufferSec: 10.5,
                 maxStartupHoldMs: 12000,
-                targetDelaySec: 16.0,
+                targetDelaySec: computeTargetDelaySec(initialCeilingMs),
                 minPlaybackRate: 1.0,
                 maxPlaybackRate: 1.07,
                 maxExtraSentenceBreathMs: 500,
@@ -1617,6 +1620,7 @@
                 srcStartSec: timing.srcStartSec,
                 srcEndSec: timing.srcEndSec,
                 speakerGapSec: timing.speakerGapSec,
+                localSpokenAtMs: timing.localSpokenAtMs,
             });
         }
 
@@ -2173,7 +2177,8 @@
             if (runPipeline) {
                 setPill(el.pipelineStatusPill, el.pipelineStatusText, 'warn', 'Connecting...');
                 const model = (el.translationModelInput.value || DEFAULT_TRANSLATION_MODEL).trim();
-                const bufferTimeoutMs = Number(el.bufferTimeoutSelect.value) || 13000;
+                const bufferTimeoutMs = Number(el.bufferTimeoutSelect.value) || DEFAULT_BUFFER_CEILING_MS;
+                ensurePipelineLivePlayer().setTargetDelaySec(computeTargetDelaySec(bufferTimeoutMs));
                 const ttsService = el.ttsServiceSelect.value || 'openai';
                 const voiceId = el.voiceSelect.value || '';
 
@@ -2204,7 +2209,7 @@
                         el.pipelineInterim.textContent = text || 'Listening...';
                         updatePipelineMetrics();
                     },
-                    onResult: ({ original, translation, audioBlob, endsSentence, srcStartSec, srcEndSec, speakerGapSec, metrics }) => {
+                    onResult: ({ original, translation, audioBlob, endsSentence, srcStartSec, srcEndSec, speakerGapSec, spokenAtMs, metrics }) => {
                         if (state.pFirstTranscriptAt === null) {
                             state.pFirstTranscriptAt = performance.now();
                         }
@@ -2247,6 +2252,7 @@
                             srcStartSec,
                             srcEndSec,
                             speakerGapSec,
+                            localSpokenAtMs: spokenAtMs,
                         });
                     },
                     onWarning: (msg) => {

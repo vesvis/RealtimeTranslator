@@ -381,7 +381,27 @@
             }
             return FALLBACK_LANGUAGES.slice();
         }
+
+        /**
+         * Monotonic clock in milliseconds (matches personal-engine.js nowMs()).
+         */
+        static nowMs() {
+            const perf = (global && global.performance) || (typeof performance !== 'undefined' ? performance : null);
+            return perf && typeof perf.now === 'function' ? perf.now() : Date.now();
+        }
+
+        /**
+         * Derive target playback timeline delay D (seconds) from buffer ceiling + processing allowance.
+         */
+        static computeTargetDelaySec(ceilingSec = AudioUtils.DEFAULT_BUFFER_CEILING_S) {
+            const n = Number(ceilingSec);
+            const safeSec = Number.isFinite(n) ? Math.max(0, n) : AudioUtils.DEFAULT_BUFFER_CEILING_S;
+            return Math.round((safeSec + AudioUtils.PROCESSING_ALLOWANCE_S) * 1000) / 1000;
+        }
     }
+
+    AudioUtils.DEFAULT_BUFFER_CEILING_S = 13.0;
+    AudioUtils.PROCESSING_ALLOWANCE_S = 5.0;
 
     // ============== Adaptive Gapless Pitch-Preserved Playout Engine ==============
 
@@ -521,12 +541,14 @@
     /**
      * AdaptiveAudioPlayer:
      * - Decodes & trims dead MP3 leading/trailing padding into crisp natural breaths
-     * - Holds a startup playout cushion (default 2 chunks / 10.5s, capped at 12s wait) so speech flows continuously
-     * - Schedules playout against a unified source-timestamp timeline (targetDelaySec = 16s) when srcStartSec is provided
+     * - Schedules playout against a fixed monotonic spoken-at timeline (localSpokenAtMs + D,
+     *   where D = ceiling + processing allowance) whenever spoken timestamps are present,
+     *   replacing startup cushion and avoiding origin drift across mutes/reconnects
+     * - Never inserts artificial pauses mid-sentence (skipped wait is absorbed at the next sentence boundary)
+     * - Falls back to startup playout cushion + elastic inter-sentence breaths when timestamps are absent or D === 0
      * - Preloads the next chunk in a standby HTMLAudioElement for near-0ms gapless transitions
-     * - Plays at pure 1.0x during normal/low buffer (zero WSOLA metallic artifacts!) and uses elastic natural
-     *   inter-sentence breaths (plus real speaker-pause widening) without distorting voice quality;
-     *   gently nudges up to 1.07x only for catch-up when queuedAhead exceeds 15s (ramping 15s -> 22s).
+     * - Plays at pure 1.0x when on schedule (zero WSOLA slowdown) and nudges gently up to maxPlaybackRate
+     *   only when genuinely running > 2s behind the timeline slot (ramping 2s -> 8s behind)
      */
     class AdaptiveAudioPlayer {
         constructor({
@@ -535,7 +557,7 @@
             minChunksBeforeStart = 2,
             initialBufferSec = 10.5,
             maxStartupHoldMs = 12000,
-            targetDelaySec = 16.0,
+            targetDelaySec = AudioUtils.computeTargetDelaySec(AudioUtils.DEFAULT_BUFFER_CEILING_S),
             minPlaybackRate = 1.0,
             maxPlaybackRate = 1.07,
             rebufferIdleMs = 12000,
@@ -543,6 +565,7 @@
             maxExtraSentenceBreathMs = 500,
             breathLowBufferSec = 3.5,
             breathFullBufferSec = 9.0,
+            nowFn = null,
             onItemStart = null,
             onItemEnd = null,
             onQueueChange = null,
@@ -558,7 +581,10 @@
             this._minChunksBeforeStart = minChunksBeforeStart;
             this._initialBufferSec = initialBufferSec;
             this._maxStartupHoldMs = maxStartupHoldMs;
-            this._targetDelaySec = targetDelaySec;
+            const parsedDelay = _toFiniteNumber(targetDelaySec);
+            this._targetDelaySec = parsedDelay !== null
+                ? Math.max(0, parsedDelay)
+                : AudioUtils.computeTargetDelaySec(AudioUtils.DEFAULT_BUFFER_CEILING_S);
             this._minPlaybackRate = minPlaybackRate;
             this._maxPlaybackRate = maxPlaybackRate;
             this._rebufferIdleMs = rebufferIdleMs;
@@ -566,6 +592,7 @@
             this._maxExtraSentenceBreathMs = maxExtraSentenceBreathMs;
             this._breathLowBufferSec = breathLowBufferSec;
             this._breathFullBufferSec = breathFullBufferSec;
+            this._now = typeof nowFn === 'function' ? nowFn : () => AudioUtils.nowMs();
 
             this._onItemStart = onItemStart;
             this._onItemEnd = onItemEnd;
@@ -581,6 +608,8 @@
 
             this._isPlaying = false;
             this._currentItem = null;
+            this._lastFinishedItem = null;
+            this._hasPlayedAny = false;
             this._unlocked = false;
             this._muted = false;
             this._volume = 1.0;
@@ -589,10 +618,24 @@
             this._isRebuffering = false;
             this._cushionTimer = null;
             this._breathTimer = null;
-            this._lastPlayedEndedAt = 0;
-            this._timelineOriginMs = null;
+            this._lastPlayedEndedAt = null;
 
             this._bindAudioEvents();
+        }
+
+        setTargetDelaySec(sec) {
+            const parsed = _toFiniteNumber(sec);
+            if (parsed === null || parsed < 0) return;
+            const prev = this._targetDelaySec;
+            this._targetDelaySec = parsed;
+            if (prev !== parsed && !this._isPlaying && this._breathTimer !== null && this._queue.length > 0) {
+                const head = this._queue[0];
+                const wasTimeline = prev > 0 && Number.isFinite(head?.localSpokenAtMs);
+                if (wasTimeline || this._isTimelineItem(head)) {
+                    this._clearBreathTimer();
+                    this._maybeStartPlayback();
+                }
+            }
         }
 
         _createStandbyAudio(primaryEl) {
@@ -686,11 +729,17 @@
         }
 
         enqueue(audioPayload, meta = {}) {
+            const enqueueNowMs = this._now();
             const seq = this._pendingSeq++;
             const endsSentence = meta.endsSentence !== undefined ? Boolean(meta.endsSentence) : true;
             const srcStartSec = _toFiniteNumber(meta.srcStartSec);
             const srcEndSec = _toFiniteNumber(meta.srcEndSec);
             const speakerGapSec = _toFiniteNumber(meta.speakerGapSec);
+            const explicitLocalSpokenAtMs = _toFiniteNumber(meta.localSpokenAtMs);
+            const spokenAgeMs = _toFiniteNumber(meta.spokenAgeMs);
+            const localSpokenAtMs = explicitLocalSpokenAtMs !== null
+                ? explicitLocalSpokenAtMs
+                : (spokenAgeMs !== null ? enqueueNowMs - spokenAgeMs : null);
             this._prepareItem(audioPayload, endsSentence).then((prepared) => {
                 if (seq < this._nextInsertSeq) return; // Discarded by stop() while decoding
                 this._staging.set(seq, {
@@ -699,6 +748,7 @@
                     srcStartSec,
                     srcEndSec,
                     speakerGapSec,
+                    localSpokenAtMs,
                     audioPayload,
                     blob: prepared.blob,
                     durationSec: prepared.durationSec,
@@ -751,6 +801,9 @@
 
                 if (this._queue.length >= this._maxQueueSize) {
                     const dropped = this._queue.shift();
+                    if (!this._isPlaying && this._breathTimer !== null) {
+                        this._clearBreathTimer();
+                    }
                     if (dropped && this._preloadedItem === dropped) {
                         this._clearStandbyPreload();
                     }
@@ -769,24 +822,64 @@
             }
         }
 
+        _isTimelineItem(item) {
+            return this._targetDelaySec > 0 && Number.isFinite(item?.localSpokenAtMs);
+        }
+
+        _computeTimelineWaitMs(item, finishedItem = null, nowMs = this._now()) {
+            if (!this._isTimelineItem(item)) return null;
+            // Mid-sentence guard: zero artificial pause mid-sentence; skipped wait is absorbed
+            // automatically at the next sentence boundary via the next item's own slot.
+            if (finishedItem && !finishedItem.endsSentence) {
+                return 0;
+            }
+            const dMs = this._targetDelaySec * 1000;
+            const slotMs = item.localSpokenAtMs + dMs;
+            const minBreathMs = 0; // Trimmed WAV already carries ~130ms sentence trail + ~20ms lead
+            const desiredStartMs = Math.max(slotMs, nowMs + minBreathMs);
+            const rawWaitMs = Math.max(0, desiredStartMs - nowMs);
+            const sanityCapMs = (this._targetDelaySec + 10.0) * 1000;
+            return Math.min(rawWaitMs, sanityCapMs);
+        }
+
         _maybeStartPlayback() {
             if (this._isPlaying || this._breathTimer !== null || !this._unlocked || this._queue.length === 0) return;
 
-            const now = Date.now();
+            const now = this._now();
             const head = this._queue[0];
-            const timelineActive = this._targetDelaySec > 0
-                && this._timelineOriginMs !== null
-                && Number.isFinite(head?.srcStartSec);
 
-            // Re-arm startup cushion after long idle, or brief re-buffer after a >= 1.5s underrun when timeline mode isn't active
-            if (!this._needsCushion && !this._isRebuffering && this._lastPlayedEndedAt > 0) {
+            // Fixed-delay timeline replaces startup cushion and gap re-buffering when timestamps exist
+            if (this._isTimelineItem(head)) {
+                this._clearCushionTimer();
+                this._needsCushion = false;
+                this._isRebuffering = false;
+                const waitMs = this._computeTimelineWaitMs(head, this._lastFinishedItem, now);
+                if (waitMs >= 15) {
+                    if (!this._hasPlayedAny) {
+                        this._onBufferingChange?.(true);
+                    }
+                    this._preloadNext();
+                    this._clearBreathTimer();
+                    this._breathTimer = setTimeout(() => {
+                        this._breathTimer = null;
+                        this._onBufferingChange?.(false);
+                        this._playNext();
+                    }, waitMs);
+                    return;
+                }
+                this._onBufferingChange?.(false);
+                this._playNext();
+                return;
+            }
+
+            // Legacy path (when timestamps are absent or targetDelaySec === 0):
+            // Re-arm startup cushion after long idle, or brief re-buffer after a >= 1.5s underrun
+            if (!this._needsCushion && !this._isRebuffering && this._lastPlayedEndedAt !== null) {
                 const idleMs = now - this._lastPlayedEndedAt;
                 if (idleMs >= this._rebufferIdleMs && this._initialBufferSec > 0 && this._maxStartupHoldMs > 0) {
                     this._needsCushion = true;
-                    this._timelineOriginMs = null;
                 } else if (
-                    !timelineActive
-                    && this._rebufferAfterGapMs > 0
+                    this._rebufferAfterGapMs > 0
                     && idleMs >= this._rebufferAfterGapMs
                     && this._initialBufferSec > 0
                     && this._maxStartupHoldMs > 0
@@ -827,28 +920,6 @@
                 this._onBufferingChange?.(false);
             }
 
-            // If timeline mode is active after a pause drained the queue, honor remaining timeline schedule (capped safely)
-            if (timelineActive && this._lastPlayedEndedAt > 0) {
-                const timelineTargetMs = this._timelineOriginMs + head.srcStartSec * 1000;
-                const rawWaitMs = timelineTargetMs - now;
-                if (rawWaitMs >= 25) {
-                    const hasSpeakerPause = Number.isFinite(head.speakerGapSec) && head.speakerGapSec >= 1.5;
-                    const maxWaitMs = hasSpeakerPause
-                        ? Math.min(8000, Math.round(head.speakerGapSec * 1000))
-                        : 1200;
-                    const waitMs = Math.min(rawWaitMs, maxWaitMs);
-                    if (waitMs >= 25) {
-                        this._preloadNext();
-                        this._clearBreathTimer();
-                        this._breathTimer = setTimeout(() => {
-                            this._breathTimer = null;
-                            this._playNext();
-                        }, waitMs);
-                        return;
-                    }
-                }
-            }
-
             this._playNext();
         }
 
@@ -866,7 +937,25 @@
             }
         }
 
-        _computePlaybackRate(currentDurationSec) {
+        _computePlaybackRate(currentItemOrDurationSec) {
+            const isItem = currentItemOrDurationSec && typeof currentItemOrDurationSec === 'object';
+            const item = isItem ? currentItemOrDurationSec : null;
+            const currentDurationSec = isItem ? (item.durationSec || 4.0) : (Number(currentItemOrDurationSec) || 4.0);
+
+            if (item && this._isTimelineItem(item)) {
+                // Compare against the item's timeline slot so an on-time D-second buffer never speeds up spuriously
+                const behindMs = this._now() - (item.localSpokenAtMs + this._targetDelaySec * 1000);
+                let rate = 1.0;
+                if (this._maxPlaybackRate > 1.0 && behindMs > 2000) {
+                    if (behindMs >= 8000) {
+                        rate = this._maxPlaybackRate;
+                    } else {
+                        rate = 1.0 + (this._maxPlaybackRate - 1.0) * ((behindMs - 2000) / 6000);
+                    }
+                }
+                return Math.round(rate * 1000) / 1000;
+            }
+
             const queuedAhead = currentDurationSec + this._queue.reduce((acc, it) => acc + (it.durationSec || 4.0), 0);
             let rate = 1.0;
             if (this._minPlaybackRate < 1.0) {
@@ -897,9 +986,12 @@
             return Math.round(this._maxExtraSentenceBreathMs * ((this._breathFullBufferSec - ahead) / span));
         }
 
-        _computeInterItemWaitMs(finishedItem, nextItem, nowMs = Date.now()) {
+        _computeInterItemWaitMs(finishedItem, nextItem, nowMs = this._now()) {
+            if (this._isTimelineItem(nextItem)) {
+                return this._computeTimelineWaitMs(nextItem, finishedItem, nowMs);
+            }
             const hasSpeakerPause = Number.isFinite(nextItem?.speakerGapSec) && nextItem.speakerGapSec >= 1.5;
-            // Never insert an artificial timeline pause in the middle of a split sentence unless the speaker paused
+            // Never insert an artificial pause in the middle of a split sentence unless the speaker paused
             if (finishedItem && !finishedItem.endsSentence && !hasSpeakerPause) {
                 return 0;
             }
@@ -911,20 +1003,6 @@
                     const gapBreathMs = Math.min(2500, Math.round(nextItem.speakerGapSec * 550));
                     breathMs = Math.max(breathMs, gapBreathMs);
                 }
-            }
-
-            if (
-                this._targetDelaySec > 0
-                && this._timelineOriginMs !== null
-                && Number.isFinite(nextItem?.srcStartSec)
-            ) {
-                const timelineTargetMs = this._timelineOriginMs + nextItem.srcStartSec * 1000;
-                const desiredStartMs = Math.max(timelineTargetMs, nowMs + breathMs);
-                const rawWaitMs = Math.max(0, desiredStartMs - nowMs);
-                const maxWaitMs = hasSpeakerPause
-                    ? Math.min(8000, Math.round(nextItem.speakerGapSec * 1000))
-                    : 1200;
-                return Math.min(rawWaitMs, maxWaitMs);
             }
 
             return breathMs;
@@ -996,17 +1074,14 @@
             }
 
             const audioEl = this._els[targetIdx];
-            const rate = this._computePlaybackRate(item.durationSec || 4.0);
+            const rate = this._computePlaybackRate(item);
             _setPreservesPitch(audioEl);
             audioEl.muted = this._muted;
             try { audioEl.volume = this._volume; } catch {}
             try { audioEl.playbackRate = rate; } catch {}
 
-            let anchoredTimelineHere = false;
-            if (this._targetDelaySec > 0 && this._timelineOriginMs === null && Number.isFinite(item.srcStartSec)) {
-                this._timelineOriginMs = Date.now() - item.srcStartSec * 1000;
-                anchoredTimelineHere = true;
-            }
+            const hadPlayedAny = this._hasPlayedAny;
+            this._hasPlayedAny = true;
 
             this._onItemStart?.(item);
             this._preloadNext();
@@ -1018,8 +1093,8 @@
                         this._isPlaying = false;
                         this._unlocked = false;
                         this._currentItem = null;
-                        if (anchoredTimelineHere) {
-                            this._timelineOriginMs = null;
+                        if (!hadPlayedAny) {
+                            this._hasPlayedAny = false;
                         }
                         this._queue.unshift(item);
                         this._notifyQueueChange();
@@ -1035,15 +1110,20 @@
             const finished = this._currentItem;
             this._currentItem = null;
             this._isPlaying = false;
-            const now = Date.now();
+            const now = this._now();
             this._lastPlayedEndedAt = now;
+            this._lastFinishedItem = finished;
             this._onItemEnd?.(finished, { dropped: false });
             this._notifyQueueChange();
 
             if (this._queue.length > 0) {
                 const next = this._queue[0];
-                const waitMs = this._computeInterItemWaitMs(finished, next, now);
-                if (waitMs >= 25) {
+                const isTimeline = this._isTimelineItem(next);
+                const waitMs = isTimeline
+                    ? this._computeTimelineWaitMs(next, finished, now)
+                    : this._computeInterItemWaitMs(finished, next, now);
+                const minTimerMs = isTimeline ? 15 : 25;
+                if (waitMs >= minTimerMs) {
                     this._preloadNext();
                     this._clearBreathTimer();
                     this._breathTimer = setTimeout(() => {
@@ -1063,7 +1143,7 @@
             this._clearBreathTimer();
             this._needsCushion = false;
             this._isRebuffering = false;
-            this._timelineOriginMs = null;
+            this._lastFinishedItem = null;
             this._onBufferingChange?.(false);
             const dropped = [];
             if (this._queue.length > 1) {
@@ -1085,6 +1165,7 @@
         drainQueue() {
             this._clearCushionTimer();
             this._clearBreathTimer();
+            this._onBufferingChange?.(false);
             this._clearStandbyPreload();
             const items = this._queue.splice(0, this._queue.length);
             this._notifyQueueChange();
@@ -1104,8 +1185,9 @@
             if (resetCushion) {
                 this._needsCushion = true;
                 this._isRebuffering = false;
-                this._lastPlayedEndedAt = 0;
-                this._timelineOriginMs = null;
+                this._lastPlayedEndedAt = null;
+                this._lastFinishedItem = null;
+                this._hasPlayedAny = false;
             }
             this._els.forEach((el, idx) => {
                 if (el) {

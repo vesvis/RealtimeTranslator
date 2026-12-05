@@ -425,6 +425,14 @@ export function resolveVoiceForService(service, voiceId, targetLang = 'en') {
 // ============== TranslationBuffer ==============
 
 export const STT_LATENCY_MS = 600;
+export const DEFAULT_BUFFER_CEILING_MS = 13000;
+export const PROCESSING_ALLOWANCE_MS = 5000;
+
+export function computeTargetDelaySec(ceilingMs = DEFAULT_BUFFER_CEILING_MS) {
+    const n = Number(ceilingMs);
+    const safeMs = Number.isFinite(n) ? Math.max(0, n) : DEFAULT_BUFFER_CEILING_MS;
+    return (safeMs + PROCESSING_ALLOWANCE_MS) / 1000;
+}
 
 const CLAUSE_PUNCT_RE = /[,;:،；：](?=\s|$)/g;
 const CLAUSE_CONJ_RE = /\s+(?=(?:ama\s|fakat\s|ancak\s|lakin\s|çünkü\s|zira\s|halbuki\s|but\s|because\s|however\s|therefore\s))/gi;
@@ -469,7 +477,7 @@ function splitAtClauseBoundary(text, minLeftWords = 10, minRightWords = 4) {
 
 export class TranslationBuffer {
     constructor({
-        timeoutMs = 13000,
+        timeoutMs = DEFAULT_BUFFER_CEILING_MS,
         batchThreshold = 12,
         minSentenceFlushWords = 6,
         sentenceAgeFlushMs = 4200,
@@ -2248,7 +2256,7 @@ export class PersonalTranslatorSession {
         elevenlabsModel = DEFAULT_ELEVENLABS_MODEL,
         openaiTtsModel = DEFAULT_OPENAI_TTS_MODEL,
         maxQueueSize = 20,
-        bufferTimeoutMs = 13000,
+        bufferTimeoutMs = DEFAULT_BUFFER_CEILING_MS,
         batchThreshold = 12,
         watchdogIntervalMs = 250,
         onReady = null,
