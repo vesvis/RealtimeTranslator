@@ -90,6 +90,8 @@ MAX_STT_TERM_CHARS = 80
 MAX_SPEAKERS = 10
 MAX_SESSION_NAME_CHARS = 80
 SESSION_QUEUE_MAXSIZE = 20
+TTS_ITEM_DEADLINE_S = 10.0
+TRANSLATION_TIMEOUT_S = 12.0
 SESSION_IDLE_TTL_SECONDS = _int_env("SESSION_IDLE_TTL_SECONDS", 3600)
 SESSION_CODE_COOLDOWN_SECONDS = _int_env("SESSION_CODE_COOLDOWN_SECONDS", 1800)
 MAX_PENDING_SESSIONS_PER_HOST = _int_env("MAX_PENDING_SESSIONS_PER_HOST", 5)
@@ -774,11 +776,18 @@ def _split_tts_sentences(translation: str, min_words: int = 7) -> List[str]:
 class TranslationProcessor:
     """Per-session pipelined processor: sequential translation + concurrent TTS with FIFO delivery."""
 
-    def __init__(self, session_obj: "Session"):
+    def __init__(self, session_obj: "Session", tts_deadline_s: float = TTS_ITEM_DEADLINE_S):
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=SESSION_QUEUE_MAXSIZE)
         self._delivery_queue: asyncio.Queue = asyncio.Queue(maxsize=SESSION_QUEUE_MAXSIZE)
         self.is_running = False
         self.session = session_obj
+        try:
+            parsed_deadline = float(tts_deadline_s)
+        except (TypeError, ValueError):
+            parsed_deadline = TTS_ITEM_DEADLINE_S
+        self.tts_deadline_s = (
+            max(0.0, parsed_deadline) if math.isfinite(parsed_deadline) else TTS_ITEM_DEADLINE_S
+        )
         self._worker_task: Optional[asyncio.Task] = None
         self._delivery_task: Optional[asyncio.Task] = None
         self._in_flight_tts: Set[asyncio.Task] = set()
@@ -859,22 +868,79 @@ class TranslationProcessor:
             pass
 
     async def _delivery_worker(self) -> None:
-        """Delivery lane: awaits concurrent TTS tasks in strict FIFO order and broadcasts."""
-        try:
-            while self.is_running:
-                item = await self._delivery_queue.get()
-                try:
-                    task, translation, speaker_name, tts_task = item
-                    audio_data = await tts_task
-                    await self._deliver_audio(task, translation, speaker_name, audio_data)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as e:
-                    logger.error("Delivery worker error (%s): %s", self.session.id, type(e).__name__)
-                finally:
-                    self._delivery_queue.task_done()
-        except asyncio.CancelledError:
-            pass
+        """Delivery lane: awaits concurrent TTS tasks in strict FIFO order with per-item creation deadlines."""
+        while self.is_running:
+            item = await self._delivery_queue.get()
+            tts_task: Optional[asyncio.Task] = None
+            try:
+                task, translation, speaker_name, tts_task, deadline = item
+                audio_data: Optional[bytes] = None
+                if tts_task.done():
+                    try:
+                        audio_data = tts_task.result()
+                    except asyncio.CancelledError:
+                        if not self.is_running:
+                            raise
+                        audio_data = None
+                    except Exception as e:
+                        logger.warning(
+                            "TTS task failed (%s): %s; delivering captions only",
+                            self.session.id,
+                            type(e).__name__,
+                        )
+                        audio_data = None
+                else:
+                    remaining = max(0.0, deadline - time.monotonic())
+                    try:
+                        audio_data = await asyncio.wait_for(tts_task, timeout=remaining)
+                    except asyncio.TimeoutError:
+                        if not tts_task.done():
+                            tts_task.cancel()
+                        try:
+                            await tts_task
+                        except asyncio.CancelledError:
+                            current = asyncio.current_task()
+                            if not self.is_running or (
+                                current is not None and getattr(current, "cancelling", lambda: 0)() > 0
+                            ):
+                                raise
+                        except Exception:
+                            pass
+                        logger.warning(
+                            "TTS timed out past %.1fs deadline; delivering captions only (session=%s)",
+                            self.tts_deadline_s,
+                            self.session.id,
+                        )
+                        audio_data = None
+                    except asyncio.CancelledError:
+                        if not tts_task.done():
+                            tts_task.cancel()
+                        current = asyncio.current_task()
+                        is_outer_cancel = (
+                            not self.is_running
+                            or current is None
+                            or not hasattr(current, "cancelling")
+                            or current.cancelling() > 0
+                        )
+                        if is_outer_cancel:
+                            raise
+                        audio_data = None
+                    except Exception as e:
+                        logger.warning(
+                            "TTS task failed (%s): %s; delivering captions only",
+                            self.session.id,
+                            type(e).__name__,
+                        )
+                        audio_data = None
+                await self._deliver_audio(task, translation, speaker_name, audio_data)
+            except asyncio.CancelledError:
+                if tts_task is not None and not tts_task.done():
+                    tts_task.cancel()
+                raise
+            except Exception as e:
+                logger.error("Delivery worker error (%s): %s", self.session.id, type(e).__name__)
+            finally:
+                self._delivery_queue.task_done()
 
     async def _notify_warning(self, message: str) -> None:
         session = self.session
@@ -935,7 +1001,7 @@ class TranslationProcessor:
 
         # Launch concurrent per-sentence TTS when chunk contains >= 2 substantial sentences
         tts_parts = _split_tts_sentences(translation, min_words=7)
-        pending_items: List[Tuple[ProcessingTask, str, str, asyncio.Task]] = []
+        pending_items: List[Tuple[ProcessingTask, str, str, asyncio.Task, float]] = []
 
         if len(tts_parts) >= 2:
             weights = [max(1, _effective_word_units(p)) for p in tts_parts]
@@ -987,10 +1053,11 @@ class TranslationProcessor:
                         ends_sentence=sub_ends,
                     )
                 )
+                sub_deadline = time.monotonic() + self.tts_deadline_s
                 running_prev = sub_text
                 self._in_flight_tts.add(sub_tts)
                 sub_tts.add_done_callback(self._in_flight_tts.discard)
-                pending_items.append((sub_task, sub_text, speaker_name, sub_tts))
+                pending_items.append((sub_task, sub_text, speaker_name, sub_tts, sub_deadline))
         else:
             tts_task = asyncio.create_task(
                 generate_speech(
@@ -1001,15 +1068,16 @@ class TranslationProcessor:
                     ends_sentence=task.ends_sentence,
                 )
             )
+            tts_deadline = time.monotonic() + self.tts_deadline_s
             self._in_flight_tts.add(tts_task)
             tts_task.add_done_callback(self._in_flight_tts.discard)
-            pending_items.append((task, translation, speaker_name, tts_task))
+            pending_items.append((task, translation, speaker_name, tts_task, tts_deadline))
 
         for item in pending_items:
             if self._delivery_queue.full():
                 try:
                     old_item = self._delivery_queue.get_nowait()
-                    if old_item and len(old_item) == 4 and not old_item[3].done():
+                    if old_item and len(old_item) >= 4 and not old_item[3].done():
                         old_item[3].cancel()
                     self._delivery_queue.task_done()
                     logger.warning("Session %s delivery queue full; dropped oldest audio segment", session.id)
@@ -1137,7 +1205,7 @@ class Session:
             return self.openai_client
         # Key changed or not initialized yet; create a pooled client with explicit timeout
         old_client = self.openai_client
-        self.openai_client = AsyncOpenAI(api_key=key, timeout=20.0, max_retries=1)
+        self.openai_client = AsyncOpenAI(api_key=key, timeout=TRANSLATION_TIMEOUT_S, max_retries=1)
         self._openai_client_key = key
         if old_client is not None:
             try:
@@ -1982,6 +2050,8 @@ async def translate_text(text: str, session: Session, history: Optional[list] = 
             session.translation_context.pop(0)
 
         return translation
+    except asyncio.CancelledError:
+        raise
     except Exception as e:
         status = getattr(e, "status_code", None)
         logger.warning("Translation error (%s): %s (HTTP %s)", session.id, type(e).__name__, status)
@@ -2032,6 +2102,13 @@ async def generate_openai_audio(
         (session is not None and session.openai_tts_fallback)
         or _rejected_openai_tts_models.get(rej_key, 0.0) > now
     )
+    # Use a voice-only copy with SDK retries disabled so speech uses only our transient retry loop
+    # while leaving Session.get_openai_client() at max_retries=1 for translation.
+    tts_client = (
+        client.with_options(max_retries=0, timeout=TTS_ITEM_DEADLINE_S)
+        if hasattr(client, "with_options") and callable(client.with_options)
+        else client
+    )
 
     async def _call_with_retry(model_name: str) -> bytes:
         # gpt-4o-mini-tts runs a post-hoc DSP time-stretcher whenever speed != 1.0, adding
@@ -2052,7 +2129,7 @@ async def generate_openai_audio(
 
         for attempt in range(len(providers._TTS_RETRY_BACKOFFS) + 1):
             try:
-                response = await client.audio.speech.create(**kwargs)
+                response = await tts_client.audio.speech.create(**kwargs)
                 return response.content
             except asyncio.CancelledError:
                 raise
@@ -2070,6 +2147,8 @@ async def generate_openai_audio(
             return await _call_with_retry(fallback)
         try:
             return await _call_with_retry(primary)
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             status = getattr(e, "status_code", None)
             if primary != fallback and status in (403, 404):
@@ -2100,7 +2179,7 @@ async def generate_deepgram_audio(text: str, voice_id: str, api_key: str) -> Opt
                 params={"model": voice_id, "encoding": "mp3"},
                 headers={"Authorization": f"Token {api_key}", "Content-Type": "application/json"},
                 json={"text": clean_text},
-                timeout=30.0,
+                timeout=TTS_ITEM_DEADLINE_S,
             )
             if r.status_code == 200:
                 return r.content
@@ -2200,6 +2279,8 @@ async def generate_speech(
 
         logger.warning("Unknown TTS service: %s", service)
         return None
+    except asyncio.CancelledError:
+        raise
     except Exception as e:
         logger.warning("TTS error (%s): %s", service, type(e).__name__)
         return None

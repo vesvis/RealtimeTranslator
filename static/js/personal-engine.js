@@ -72,6 +72,8 @@ export const OPENAI_TTS_INSTRUCTIONS =
     'Pacing: Deliberate, unhurried, steady narration cadence; articulate every word calmly without rushing.\n' +
     'Pauses: Smooth connected phrasing with brief, natural breaths at punctuation.';
 export const DEFAULT_TRANSLATION_MODEL = 'gpt-4o-mini';
+export const TTS_ITEM_DEADLINE_MS = 10000;
+export const TRANSLATION_TIMEOUT_MS = 12000;
 
 export const DEFAULT_STYLE_INSTRUCTIONS = `- Preserve the speaker's meaning, tone, and intent accurately.
 - Favor natural, idiomatic phrasing in the target language over stiff word-for-word translation.
@@ -121,6 +123,7 @@ const NO_SPACE_SCRIPT_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaf
 const PUNCT_WS_RE = /[\s.!?。？！؟।,;:'"()[\]{}\-—–]+/g;
 const FILLER_WORDS = new Set(['uh', 'um', 'er', 'ah', 'hm', 'hmm', 'mm', 'ıı', 'ee', 'şey']);
 const TTS_RETRY_BACKOFFS_MS = [600, 1400];
+const TRANSLATION_RETRY_BACKOFF_MS = 500;
 const OPENAI_TTS_CONTINUATION_CUE =
     '\nProsody: This excerpt continues into the next phrase—keep a smooth, level, slightly open cadence at the end rather than a full concluding drop.';
 
@@ -1537,6 +1540,22 @@ class HttpStatusError extends Error {
     }
 }
 
+function isRetryableTranslationStatus(status, errInfo = '') {
+    if (status === 429) {
+        const lower = String(errInfo || '').toLowerCase();
+        if (
+            lower.includes('insufficient_quota')
+            || lower.includes('credit_balance_exhausted')
+            || lower.includes('quota')
+            || lower.includes('billing')
+        ) {
+            return false;
+        }
+        return true;
+    }
+    return status >= 500 && status <= 599;
+}
+
 async function chatOnce({
     apiKey,
     model,
@@ -1546,11 +1565,18 @@ async function chatOnce({
     timeoutMs,
     signal,
     fetchImpl,
+    retryBackoffMs = TRANSLATION_RETRY_BACKOFF_MS,
 }) {
     const q = getModelQuirks(model);
     let lastError = null;
+    let quirkAttempts = 0;
+    let transientRetries = 0;
 
-    for (let attempt = 0; attempt < 4; attempt++) {
+    while (quirkAttempts < 4) {
+        if (signal?.aborted) {
+            throw signal.reason || new Error('Aborted');
+        }
+
         const body = { model, messages };
         if (q.temperature) {
             body.temperature = temperature;
@@ -1566,6 +1592,10 @@ async function chatOnce({
 
         const { signal: reqSignal, cleanup } = createCombinedSignal(signal, timeoutMs);
         let res;
+        let okData = null;
+        let hasOkData = false;
+        let errMsg = '';
+        let errCode = '';
         try {
             res = await fetchImpl(`${OPENAI_BASE_URL}/v1/chat/completions`, {
                 method: 'POST',
@@ -1576,45 +1606,91 @@ async function chatOnce({
                 body: JSON.stringify(body),
                 signal: reqSignal,
             });
+            if (res.ok) {
+                okData = await res.json();
+                hasOkData = true;
+            } else {
+                let rawBody = '';
+                if (typeof res.text === 'function') {
+                    try {
+                        rawBody = String(await res.text() || '');
+                    } catch {
+                        rawBody = '';
+                    }
+                }
+                if (rawBody) {
+                    try {
+                        const errJson = JSON.parse(rawBody);
+                        errMsg = String(errJson?.error?.message || '');
+                        errCode = String(errJson?.error?.code || errJson?.error?.type || '');
+                    } catch {
+                        errMsg = rawBody;
+                    }
+                } else if (typeof res.json === 'function') {
+                    try {
+                        const errJson = await res.json();
+                        errMsg = String(errJson?.error?.message || '');
+                        errCode = String(errJson?.error?.code || errJson?.error?.type || '');
+                    } catch {
+                        errMsg = '';
+                    }
+                }
+            }
+        } catch (err) {
+            cleanup();
+            lastError = err;
+            const retryableErr = !(err instanceof SyntaxError);
+            if (!retryableErr || signal?.aborted || transientRetries >= 1) {
+                throw err;
+            }
+            transientRetries += 1;
+            const waited = await sleepWithAbort(retryBackoffMs, signal);
+            if (!waited) {
+                throw signal?.reason || err;
+            }
+            continue;
         } finally {
             cleanup();
         }
 
-        if (res.ok) {
-            const data = await res.json();
-            const content = data?.choices?.[0]?.message?.content;
+        if (hasOkData) {
+            const content = okData?.choices?.[0]?.message?.content;
             return typeof content === 'string' ? content.trim() : '';
-        }
-
-        let errMsg = '';
-        try {
-            const errJson = await res.json();
-            errMsg = String(errJson?.error?.message || '');
-        } catch {
-            try {
-                errMsg = await res.text();
-            } catch {
-                errMsg = '';
-            }
         }
 
         const err = new HttpStatusError(res.status, errMsg);
         lastError = err;
 
-        if (res.status !== 400) {
+        if (res.status === 400) {
+            quirkAttempts += 1;
+            const lower = errMsg.toLowerCase();
+            if (lower.includes('max_tokens') && q.maxKey === 'max_tokens') {
+                q.maxKey = 'max_completion_tokens';
+                continue;
+            } else if (lower.includes('temperature') && q.temperature) {
+                q.temperature = false;
+                continue;
+            } else if (lower.includes('reasoning') && q.reasoning) {
+                q.reasoning = false;
+                continue;
+            }
             throw err;
         }
 
-        const lower = errMsg.toLowerCase();
-        if (lower.includes('max_tokens') && q.maxKey === 'max_tokens') {
-            q.maxKey = 'max_completion_tokens';
-        } else if (lower.includes('temperature') && q.temperature) {
-            q.temperature = false;
-        } else if (lower.includes('reasoning') && q.reasoning) {
-            q.reasoning = false;
-        } else {
-            throw err;
+        if (
+            !signal?.aborted
+            && transientRetries < 1
+            && isRetryableTranslationStatus(res.status, `${errCode} ${errMsg}`)
+        ) {
+            transientRetries += 1;
+            const waited = await sleepWithAbort(retryBackoffMs, signal);
+            if (!waited) {
+                throw signal?.reason || err;
+            }
+            continue;
         }
+
+        throw err;
     }
 
     throw lastError;
@@ -1633,7 +1709,7 @@ export async function translateSegment({
     basePrompt = DEFAULT_PROMPT,
     temperature = 0.2,
     maxTokens = 500,
-    timeoutMs = 20000,
+    timeoutMs = TRANSLATION_TIMEOUT_MS,
     signal = null,
     onWarning = null,
     fetchImpl = globalThis.fetch,
@@ -1960,7 +2036,7 @@ function synthesizeDeepgramWsOnce({
     cleanText,
     resolvedVoice,
     key,
-    timeoutMs = 15000,
+    timeoutMs = TTS_ITEM_DEADLINE_MS,
     signal = null,
     WebSocketImpl = globalThis.WebSocket,
 }) {
@@ -2073,7 +2149,7 @@ async function synthesizeDeepgramWs({
     voiceId,
     targetLang,
     apiKey,
-    timeoutMs = 15000,
+    timeoutMs = TTS_ITEM_DEADLINE_MS,
     signal = null,
     WebSocketImpl = globalThis.WebSocket,
 }) {
@@ -2113,8 +2189,8 @@ export async function synthesizeSpeech({
     signal = null,
     fetchImpl = globalThis.fetch,
     WebSocketImpl = globalThis.WebSocket,
-    timeoutMs = 20000,
-    deepgramTimeoutMs = 15000,
+    timeoutMs = TTS_ITEM_DEADLINE_MS,
+    deepgramTimeoutMs = TTS_ITEM_DEADLINE_MS,
     nowFn = nowMs,
 } = {}) {
     if (!text || !String(text).trim() || signal?.aborted) {
@@ -2259,6 +2335,8 @@ export class PersonalTranslatorSession {
         bufferTimeoutMs = DEFAULT_BUFFER_CEILING_MS,
         batchThreshold = 12,
         watchdogIntervalMs = 250,
+        ttsDeadlineMs = TTS_ITEM_DEADLINE_MS,
+        translationTimeoutMs = TRANSLATION_TIMEOUT_MS,
         onReady = null,
         onInterimTranscript = null,
         onResult = null,
@@ -2293,6 +2371,14 @@ export class PersonalTranslatorSession {
         this._openaiTtsFallback = false;
         this._maxQueueSize = maxQueueSize;
         this._watchdogIntervalMs = watchdogIntervalMs;
+        const parsedTtsDeadline = Number(ttsDeadlineMs);
+        this._ttsDeadlineMs = Number.isFinite(parsedTtsDeadline) && parsedTtsDeadline >= 0
+            ? parsedTtsDeadline
+            : TTS_ITEM_DEADLINE_MS;
+        const parsedTranslationTimeout = Number(translationTimeoutMs);
+        this._translationTimeoutMs = Number.isFinite(parsedTranslationTimeout) && parsedTranslationTimeout > 0
+            ? parsedTranslationTimeout
+            : TRANSLATION_TIMEOUT_MS;
 
         this._onReady = onReady;
         this._onInterimTranscript = onInterimTranscript;
@@ -2318,6 +2404,7 @@ export class PersonalTranslatorSession {
         this._abortController = null;
         this._queue = [];
         this._deliveryQueue = [];
+        this._activeDeliveryEntry = null;
         this._processing = false;
         this._delivering = false;
         this._running = false;
@@ -2342,6 +2429,7 @@ export class PersonalTranslatorSession {
         this._abortController = new AbortController();
         this._queue = [];
         this._deliveryQueue = [];
+        this._activeDeliveryEntry = null;
         this._targetHistory = [];
         this._rateController = new ClosedLoopRateController();
         this._openaiTtsFallback = false;
@@ -2427,7 +2515,15 @@ export class PersonalTranslatorSession {
         this._running = false;
         this._stopWatchdog();
         this._queue = [];
+        const pendingDeliveries = this._deliveryQueue;
         this._deliveryQueue = [];
+        for (const entry of pendingDeliveries) {
+            entry?.abortItem?.(new Error('Session stopped'));
+        }
+        if (this._activeDeliveryEntry) {
+            this._activeDeliveryEntry.abortItem?.(new Error('Session stopped'));
+            this._activeDeliveryEntry = null;
+        }
 
         if (this._abortController) {
             this._abortController.abort();
@@ -2592,6 +2688,7 @@ export class PersonalTranslatorSession {
             userContext: this._context,
             apiKey: this._keys.openai,
             model: this._translationModel,
+            timeoutMs: this._translationTimeoutMs,
             signal,
             onWarning: (msg) => {
                 if (this._running) this._onWarning?.(msg);
@@ -2644,13 +2741,85 @@ export class PersonalTranslatorSession {
             const partSpeakerGap = isFirst ? (speakerGapSec || 0) : 0;
             const partOriginal = isFirst ? text : '';
 
-            let ttsPromise = Promise.resolve({ audioBlob: null, ttsMs: 0 });
+            const createdAt = clock();
+            const deadline = createdAt + this._ttsDeadlineMs;
+            const tTts = createdAt;
+            const entry = {
+                text: partOriginal,
+                translation: partText,
+                sourceSpanSec: partSourceSpan,
+                speechDurSec: partSpeechDur,
+                srcStartSec: partSrcStart,
+                srcEndSec: partSrcEnd,
+                speakerGapSec: partSpeakerGap,
+                spokenAtMs: partSpokenAtMs,
+                endsSentence: partEndsSentence,
+                shouldSynthesize,
+                tStart,
+                tTts,
+                translateMs,
+                deadline,
+                settled: !shouldSynthesize,
+                settledResult: { audioBlob: null, ttsMs: 0, timedOut: false },
+                ttsPromise: null,
+                abortItem: () => {},
+                speed,
+            };
+
             if (shouldSynthesize) {
-                const tTts = clock();
+                const itemController = new AbortController();
+                let deadlineTimer = null;
+                let cleanedUp = false;
+
+                const cleanupItem = () => {
+                    if (cleanedUp) return;
+                    cleanedUp = true;
+                    if (deadlineTimer !== null) {
+                        clearTimeout(deadlineTimer);
+                        deadlineTimer = null;
+                    }
+                    if (signal) {
+                        signal.removeEventListener('abort', onParentAbort);
+                    }
+                };
+
+                const onParentAbort = () => {
+                    if (!itemController.signal.aborted) {
+                        itemController.abort(signal?.reason);
+                    }
+                    cleanupItem();
+                };
+
+                const abortItem = (reason = new Error('TTS deadline exceeded')) => {
+                    if (!itemController.signal.aborted) {
+                        itemController.abort(reason);
+                    }
+                    cleanupItem();
+                };
+
+                if (signal) {
+                    if (signal.aborted) {
+                        itemController.abort(signal.reason);
+                    } else {
+                        signal.addEventListener('abort', onParentAbort, { once: true });
+                    }
+                }
+
+                if (!itemController.signal.aborted) {
+                    deadlineTimer = setTimeout(() => {
+                        deadlineTimer = null;
+                        if (!itemController.signal.aborted) {
+                            itemController.abort(new Error('TTS deadline exceeded'));
+                        }
+                    }, this._ttsDeadlineMs);
+                }
+
+                entry.abortItem = abortItem;
+
                 const activeOpenAiModel = this._openaiTtsFallback
                     ? FALLBACK_OPENAI_TTS_MODEL
                     : this._openaiTtsModel;
-                ttsPromise = synthesizeSpeech({
+                entry.ttsPromise = synthesizeSpeech({
                     text: partText,
                     service: this._ttsService,
                     voiceId: this._voiceId,
@@ -2664,38 +2833,42 @@ export class PersonalTranslatorSession {
                     onFallbackModel: () => {
                         this._openaiTtsFallback = true;
                     },
-                    signal,
+                    signal: itemController.signal,
+                    timeoutMs: this._ttsDeadlineMs,
+                    deepgramTimeoutMs: this._ttsDeadlineMs,
                     fetchImpl: this._fetchImpl,
                     WebSocketImpl: this._WebSocketImpl,
                     nowFn: clock,
-                }).then((audioBlob) => ({
-                    audioBlob,
-                    ttsMs: Math.max(0, Math.round(clock() - tTts)),
-                })).catch(() => ({
-                    audioBlob: null,
-                    ttsMs: Math.max(0, Math.round(clock() - tTts)),
-                }));
+                }).then((audioBlob) => {
+                    const res = {
+                        audioBlob,
+                        ttsMs: Math.max(0, Math.round(clock() - tTts)),
+                        timedOut: Boolean(!audioBlob && itemController.signal.aborted && !signal?.aborted),
+                    };
+                    entry.settled = true;
+                    entry.settledResult = res;
+                    return res;
+                }).catch(() => {
+                    const res = {
+                        audioBlob: null,
+                        ttsMs: Math.max(0, Math.round(clock() - tTts)),
+                        timedOut: Boolean(itemController.signal.aborted && !signal?.aborted),
+                    };
+                    entry.settled = true;
+                    entry.settledResult = res;
+                    return res;
+                }).finally(() => {
+                    cleanupItem();
+                });
+            } else {
+                entry.ttsPromise = Promise.resolve(entry.settledResult);
             }
 
             if (this._deliveryQueue.length >= this._maxQueueSize) {
-                this._deliveryQueue.shift();
+                const evicted = this._deliveryQueue.shift();
+                evicted?.abortItem?.(new Error('Delivery queue overflow'));
             }
-            this._deliveryQueue.push({
-                text: partOriginal,
-                translation: partText,
-                sourceSpanSec: partSourceSpan,
-                speechDurSec: partSpeechDur,
-                srcStartSec: partSrcStart,
-                srcEndSec: partSrcEnd,
-                speakerGapSec: partSpeakerGap,
-                spokenAtMs: partSpokenAtMs,
-                endsSentence: partEndsSentence,
-                shouldSynthesize,
-                tStart,
-                translateMs,
-                ttsPromise,
-                speed,
-            });
+            this._deliveryQueue.push(entry);
         }
 
         if (!this._delivering) {
@@ -2710,7 +2883,74 @@ export class PersonalTranslatorSession {
             while (this._running && this._deliveryQueue.length > 0) {
                 const entry = this._deliveryQueue.shift();
                 const signal = this._abortController?.signal || null;
-                const { audioBlob, ttsMs } = await entry.ttsPromise;
+                this._activeDeliveryEntry = entry;
+                let result;
+                try {
+                    if (entry.settled) {
+                        result = entry.settledResult;
+                    } else {
+                        const remainingMs = Math.max(0, entry.deadline - clock());
+                        if (remainingMs <= 0) {
+                            entry.abortItem?.(new Error('TTS deadline exceeded'));
+                            result = {
+                                audioBlob: null,
+                                ttsMs: Math.max(0, Math.round(clock() - entry.tTts)),
+                                timedOut: true,
+                            };
+                        } else {
+                            result = await new Promise((resolve) => {
+                                let done = false;
+                                let raceTimer = null;
+                                const finish = (val) => {
+                                    if (done) return;
+                                    done = true;
+                                    if (raceTimer !== null) {
+                                        clearTimeout(raceTimer);
+                                        raceTimer = null;
+                                    }
+                                    if (signal) {
+                                        signal.removeEventListener('abort', onParentStop);
+                                    }
+                                    resolve(val);
+                                };
+                                const onParentStop = () => {
+                                    entry.abortItem?.(signal?.reason);
+                                    finish({
+                                        audioBlob: null,
+                                        ttsMs: Math.max(0, Math.round(clock() - entry.tTts)),
+                                        timedOut: false,
+                                    });
+                                };
+                                if (signal) {
+                                    if (signal.aborted) {
+                                        onParentStop();
+                                        return;
+                                    }
+                                    signal.addEventListener('abort', onParentStop, { once: true });
+                                }
+                                raceTimer = setTimeout(() => {
+                                    raceTimer = null;
+                                    entry.abortItem?.(new Error('TTS deadline exceeded'));
+                                    finish({
+                                        audioBlob: null,
+                                        ttsMs: Math.max(0, Math.round(clock() - entry.tTts)),
+                                        timedOut: true,
+                                    });
+                                }, remainingMs);
+                                entry.ttsPromise.then(finish, () => finish({
+                                    audioBlob: null,
+                                    ttsMs: Math.max(0, Math.round(clock() - entry.tTts)),
+                                    timedOut: false,
+                                }));
+                            });
+                        }
+                    }
+                } finally {
+                    if (this._activeDeliveryEntry === entry) {
+                        this._activeDeliveryEntry = null;
+                    }
+                }
+                const { audioBlob, ttsMs } = result;
                 if (!this._running || signal?.aborted) return;
 
                 if (entry.shouldSynthesize && !audioBlob && !this._muted) {

@@ -30,6 +30,12 @@ import httpx
 import websockets
 
 
+# ============== Request timeouts ==============
+
+TRANSLATION_TIMEOUT_S = 12.0
+TTS_REQUEST_TIMEOUT_S = 10.0
+
+
 # ============== Shared HTTP client ==============
 # One pooled client for all provider REST calls (keeps TLS connections warm). API keys are
 # NEVER stored on it - they travel in per-request headers only.
@@ -238,7 +244,7 @@ async def chat_complete(client, messages: list, temperature: float = 0.3, max_to
         if not api_key:
             raise ValueError("chat_complete needs either a client or an api_key")
         from openai import AsyncOpenAI
-        client = AsyncOpenAI(api_key=api_key, timeout=20.0, max_retries=0)
+        client = AsyncOpenAI(api_key=api_key, timeout=TRANSLATION_TIMEOUT_S, max_retries=1)
     try:
         model = model or TRANSLATION_MODEL
         fallback = FALLBACK_TRANSLATION_MODEL
@@ -764,7 +770,7 @@ async def elevenlabs_tts(api_key: str, voice_id: str, text: str, speed: float = 
                 params={"output_format": ELEVENLABS_OUTPUT_FORMAT},
                 headers={"xi-api-key": api_key},
                 json=body,
-                timeout=30.0,
+                timeout=TTS_REQUEST_TIMEOUT_S,
             )
             if r.status_code == 200:
                 return r.content
@@ -909,7 +915,7 @@ async def inworld_tts(api_key: str, voice_id: str, text: str, language: Optional
                     f"{INWORLD_BASE_URL}/tts/v1/voice",
                     headers={"Authorization": f"Basic {api_key}", "Content-Type": "application/json"},
                     json=body,
-                    timeout=30.0,
+                    timeout=TTS_REQUEST_TIMEOUT_S,
                 )
                 if r.status_code == 200:
                     content = r.json().get("audioContent")
