@@ -110,6 +110,11 @@
             gap: 8px;
         }
 
+        /* Own full-width row under the Start/Stop control (shown only while live on touch devices) */
+        .keep-awake-note {
+            flex-basis: 100%;
+        }
+
         /* Direction-Aware Workspace Grid */
         .host-workspace {
             position: relative;
@@ -497,6 +502,10 @@
                             <span id="startLabel">Start broadcast</span>
                         </button>
                     </div>
+
+                    <p id="keepAwakeNote" class="audio-source-hint keep-awake-note hidden" role="note">
+                        Keep this screen open — locking the phone or switching apps stops the broadcast.
+                    </p>
                 </section>
 
                 <div class="host-workspace">
@@ -734,6 +743,7 @@
             muteMicBtn: document.getElementById('muteMicBtn'),
             muteMicIcon: document.getElementById('muteMicIcon'),
             muteMicLabel: document.getElementById('muteMicLabel'),
+            keepAwakeNote: document.getElementById('keepAwakeNote'),
             configPanel: document.getElementById('configPanel'),
             toggleSetupBtn: document.getElementById('toggleSetupBtn'),
             configSummaryText: document.getElementById('configSummaryText'),
@@ -815,6 +825,8 @@
         let heartbeatTimer = null;
         let meterRaf = null;
         let silenceFrames = 0;
+        let wakeLockSentinel = null;
+        let wakeLockPending = false;
         let toastTimer = null;
         let lastFocusedBeforeModal = null;
 
@@ -1381,6 +1393,36 @@
             }
         }
 
+        // ---------- Screen Wake Lock (same pattern as Personal and Listener) ----------
+        // Phone auto-lock suspends the page and the mic, silently ending the broadcast.
+        async function requestWakeLock() {
+            if (!('wakeLock' in navigator) || wakeLockSentinel || wakeLockPending) return;
+            wakeLockPending = true;
+            try {
+                const sentinel = await navigator.wakeLock.request('screen');
+                if (broadcastState !== 'live') {
+                    // The broadcast ended while the request was pending.
+                    sentinel.release().catch(() => {});
+                    return;
+                }
+                wakeLockSentinel = sentinel;
+                sentinel.addEventListener('release', () => {
+                    if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
+                });
+            } catch {
+                // Unsupported, denied (e.g. Low Power Mode) or page hidden: fail quietly.
+            } finally {
+                wakeLockPending = false;
+            }
+        }
+
+        function releaseWakeLock() {
+            if (wakeLockSentinel) {
+                wakeLockSentinel.release().catch(() => {});
+                wakeLockSentinel = null;
+            }
+        }
+
         // ---------- Broadcast Lifecycle ----------
         function setConfigDisabled(disabled) {
             el.sessionName.disabled = disabled;
@@ -1438,6 +1480,8 @@
                 el.muteMicBtn.classList.add('hidden');
                 setConfigDisabled(false);
             }
+            const isTouchDevice = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+            el.keepAwakeNote.classList.toggle('hidden', !(broadcastState === 'live' && isTouchDevice));
             syncSetupCollapse();
         }
 
@@ -1484,7 +1528,11 @@
                     source,
                     deviceId: source === 'mic' ? el.micSelect.value : '',
                     onEnded: () => {
-                        if (broadcastState !== 'idle') {
+                        if (broadcastState === 'idle') return;
+                        if (document.visibilityState === 'hidden') {
+                            // A toast would expire unseen; keep the banner up until the host returns.
+                            endBroadcastForLostAudio();
+                        } else {
                             stopBroadcast();
                             showToast('Shared audio stopped — broadcast ended.');
                         }
@@ -1641,6 +1689,7 @@
 
                 updateBroadcastUI();
                 startAudioMeter(micStream);
+                requestWakeLock();
 
                 clearInterval(heartbeatTimer);
                 heartbeatTimer = setInterval(() => {
@@ -1675,12 +1724,22 @@
 
             stopAudioMeterOnly();
             releaseAudioCapture();
+            releaseWakeLock();
 
             broadcastState = 'idle';
             isMicMuted = false;
             draftEntryEl = null;
             updateBroadcastUI();
             startStandbyPoll();
+        }
+
+        // iOS can end the mic track while the screen is locked or another app is in front.
+        function endBroadcastForLostAudio() {
+            stopBroadcast({ silent: true });
+            showError(
+                'The broadcast stopped because the microphone was cut off while the screen was locked or another app was open. Press Reconnect to go live again.',
+                { showReconnect: true }
+            );
         }
 
         // ---------- Transcript Feed (Supporting both stacked & Editorial side-by-side) ----------
@@ -1901,6 +1960,18 @@
                 e.returnValue = '';
             }
         });
+
+        // The browser drops the wake lock whenever the page is hidden; take it back on return.
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'visible' || broadcastState !== 'live') return;
+            if (micStream && micStream.getAudioTracks().some((t) => t.readyState === 'ended')) {
+                endBroadcastForLostAudio();
+                return;
+            }
+            requestWakeLock();
+        });
+
+        window.addEventListener('pagehide', releaseWakeLock);
 
         window.addEventListener('pageshow', async (e) => {
             if (!e.persisted || !serverConfig.host_login_required) return;
