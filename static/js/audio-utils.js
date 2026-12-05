@@ -125,10 +125,16 @@
                     track.onended = handleTrackEnded;
                 });
 
+                const videoTracks = displayStream.getVideoTracks ? displayStream.getVideoTracks() : [];
+                const displaySurface = (videoTracks[0] && typeof videoTracks[0].getSettings === 'function')
+                    ? (videoTracks[0].getSettings().displaySurface || 'unknown')
+                    : 'unknown';
+
                 return {
                     stream: displayStream,
                     audioStream,
                     source: 'system',
+                    displaySurface,
                     label: audioTracks[0].label || 'Tab / System audio',
                     stop
                 };
@@ -377,5 +383,748 @@
         }
     }
 
+    // ============== Adaptive Gapless Pitch-Preserved Playout Engine ==============
+
+    function _setPreservesPitch(audioEl) {
+        if (!audioEl) return;
+        try {
+            if ('preservesPitch' in audioEl) audioEl.preservesPitch = true;
+            if ('mozPreservesPitch' in audioEl) audioEl.mozPreservesPitch = true;
+            if ('webkitPreservesPitch' in audioEl) audioEl.webkitPreservesPitch = true;
+        } catch {}
+    }
+
+    function _encodeTrimmedWav(audioBuffer, startSample, endSample, trailPadSamples) {
+        const sr = audioBuffer.sampleRate;
+        const ch = audioBuffer.numberOfChannels;
+        const bodyLen = Math.max(0, endSample - startSample);
+        const totalSamples = bodyLen + Math.max(0, trailPadSamples);
+        const mono = new Int16Array(totalSamples);
+        const fadeInLen = Math.min(Math.floor(sr * 0.008), bodyLen);
+        const fadeOutLen = Math.min(Math.floor(sr * 0.010), bodyLen);
+
+        if (ch === 1) {
+            const data = audioBuffer.getChannelData(0);
+            for (let i = 0; i < bodyLen; i++) {
+                let s = data[startSample + i];
+                if (i < fadeInLen) s *= i / fadeInLen;
+                if (i >= bodyLen - fadeOutLen) s *= (bodyLen - i) / fadeOutLen;
+                s = Math.max(-1, Math.min(1, s));
+                mono[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7FFF);
+            }
+        } else {
+            const channels = [];
+            for (let c = 0; c < ch; c++) channels.push(audioBuffer.getChannelData(c));
+            const invCh = 1 / ch;
+            for (let i = 0; i < bodyLen; i++) {
+                let s = 0;
+                for (let c = 0; c < ch; c++) s += channels[c][startSample + i];
+                s *= invCh;
+                if (i < fadeInLen) s *= i / fadeInLen;
+                if (i >= bodyLen - fadeOutLen) s *= (bodyLen - i) / fadeOutLen;
+                s = Math.max(-1, Math.min(1, s));
+                mono[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7FFF);
+            }
+        }
+
+        const dataBytes = mono.byteLength;
+        const buf = new ArrayBuffer(44 + dataBytes);
+        const view = new DataView(buf);
+        const writeStr = (offset, str) => {
+            for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+        };
+        writeStr(0, 'RIFF');
+        view.setUint32(4, 36 + dataBytes, true);
+        writeStr(8, 'WAVE');
+        writeStr(12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true); // PCM
+        view.setUint16(22, 1, true); // mono
+        view.setUint32(24, sr, true);
+        view.setUint32(28, sr * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeStr(36, 'data');
+        view.setUint32(40, dataBytes, true);
+        new Uint8Array(buf, 44).set(new Uint8Array(mono.buffer));
+
+        return {
+            blob: new Blob([buf], { type: 'audio/wav' }),
+            durationSec: totalSamples / sr,
+        };
+    }
+
+    function _trimSilenceFromAudioBuffer(audioBuffer, endsSentence) {
+        const sr = audioBuffer.sampleRate;
+        const data = audioBuffer.getChannelData(0);
+        const frameLen = Math.max(1, Math.floor(sr * 0.01)); // 10ms frames
+        const nFrames = Math.floor(data.length / frameLen);
+        if (nFrames < 6) {
+            return { blob: null, durationSec: audioBuffer.duration };
+        }
+
+        const thresholdRms = 0.008; // ~ -42 dBFS
+        let firstActive = 0;
+        while (firstActive < nFrames) {
+            let sum = 0;
+            const base = firstActive * frameLen;
+            for (let i = 0; i < frameLen; i++) {
+                const v = data[base + i];
+                sum += v * v;
+            }
+            if (Math.sqrt(sum / frameLen) >= thresholdRms) break;
+            firstActive++;
+        }
+
+        if (firstActive >= nFrames) {
+            return { blob: null, durationSec: audioBuffer.duration };
+        }
+
+        let lastActive = nFrames - 1;
+        while (lastActive > firstActive) {
+            let sum = 0;
+            const base = lastActive * frameLen;
+            for (let i = 0; i < frameLen; i++) {
+                const v = data[base + i];
+                sum += v * v;
+            }
+            if (Math.sqrt(sum / frameLen) >= thresholdRms) break;
+            lastActive--;
+        }
+
+        const targetLeadFrames = 2; // ~20ms natural attack cushion
+        const targetTrailMs = endsSentence ? 130 : 55;
+        const targetTrailFrames = Math.round(targetTrailMs / 10);
+
+        const startFrame = Math.max(0, firstActive - targetLeadFrames);
+        const existingTrailFrames = (nFrames - 1) - lastActive;
+        const keepEndFrame = Math.min(nFrames, lastActive + 1 + Math.min(existingTrailFrames, targetTrailFrames));
+        const extraPadFrames = Math.max(0, targetTrailFrames - existingTrailFrames);
+
+        return _encodeTrimmedWav(
+            audioBuffer,
+            startFrame * frameLen,
+            keepEndFrame * frameLen,
+            extraPadFrames * frameLen
+        );
+    }
+
+    function _toFiniteNumber(val) {
+        if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+        if (typeof val === 'string' && val.trim() !== '') {
+            const n = Number(val);
+            return Number.isFinite(n) ? n : null;
+        }
+        return null;
+    }
+
+    /**
+     * AdaptiveAudioPlayer:
+     * - Decodes & trims dead MP3 leading/trailing padding into crisp natural breaths
+     * - Holds a startup playout cushion (default 2 chunks / 10.5s, capped at 12s wait) so speech flows continuously
+     * - Schedules playout against a unified source-timestamp timeline (targetDelaySec = 16s) when srcStartSec is provided
+     * - Preloads the next chunk in a standby HTMLAudioElement for near-0ms gapless transitions
+     * - Plays at pure 1.0x during normal/low buffer (zero WSOLA metallic artifacts!) and uses elastic natural
+     *   inter-sentence breaths (plus real speaker-pause widening) without distorting voice quality;
+     *   gently nudges up to 1.07x only for catch-up when queuedAhead exceeds 15s (ramping 15s -> 22s).
+     */
+    class AdaptiveAudioPlayer {
+        constructor({
+            primaryAudioEl,
+            maxQueueSize = 24,
+            minChunksBeforeStart = 2,
+            initialBufferSec = 10.5,
+            maxStartupHoldMs = 12000,
+            targetDelaySec = 16.0,
+            minPlaybackRate = 1.0,
+            maxPlaybackRate = 1.07,
+            rebufferIdleMs = 12000,
+            rebufferAfterGapMs = 1500,
+            maxExtraSentenceBreathMs = 500,
+            breathLowBufferSec = 3.5,
+            breathFullBufferSec = 9.0,
+            onItemStart = null,
+            onItemEnd = null,
+            onQueueChange = null,
+            onAutoplayBlocked = null,
+            onBufferingChange = null,
+        } = {}) {
+            this._els = [primaryAudioEl, this._createStandbyAudio(primaryAudioEl)];
+            this._activeIdx = 0;
+            this._urls = [null, null];
+            this._preloadedItem = null;
+
+            this._maxQueueSize = maxQueueSize;
+            this._minChunksBeforeStart = minChunksBeforeStart;
+            this._initialBufferSec = initialBufferSec;
+            this._maxStartupHoldMs = maxStartupHoldMs;
+            this._targetDelaySec = targetDelaySec;
+            this._minPlaybackRate = minPlaybackRate;
+            this._maxPlaybackRate = maxPlaybackRate;
+            this._rebufferIdleMs = rebufferIdleMs;
+            this._rebufferAfterGapMs = rebufferAfterGapMs;
+            this._maxExtraSentenceBreathMs = maxExtraSentenceBreathMs;
+            this._breathLowBufferSec = breathLowBufferSec;
+            this._breathFullBufferSec = breathFullBufferSec;
+
+            this._onItemStart = onItemStart;
+            this._onItemEnd = onItemEnd;
+            this._onQueueChange = onQueueChange;
+            this._onAutoplayBlocked = onAutoplayBlocked;
+            this._onBufferingChange = onBufferingChange;
+
+            this._decodeCtx = null;
+            this._queue = [];          // Ready-to-play items (strict FIFO via _seqOrder)
+            this._pendingSeq = 0;
+            this._nextInsertSeq = 0;
+            this._staging = new Map(); // seq -> item (preserves order while async decoding)
+
+            this._isPlaying = false;
+            this._currentItem = null;
+            this._unlocked = false;
+            this._muted = false;
+            this._volume = 1.0;
+
+            this._needsCushion = true;
+            this._isRebuffering = false;
+            this._cushionTimer = null;
+            this._breathTimer = null;
+            this._lastPlayedEndedAt = 0;
+            this._timelineOriginMs = null;
+
+            this._bindAudioEvents();
+        }
+
+        _createStandbyAudio(primaryEl) {
+            const el = document.createElement('audio');
+            el.preload = 'auto';
+            el.setAttribute('playsinline', '');
+            el.setAttribute('webkit-playsinline', '');
+            if (primaryEl && primaryEl.parentNode) {
+                el.style.display = 'none';
+                primaryEl.parentNode.appendChild(el);
+            }
+            _setPreservesPitch(primaryEl);
+            _setPreservesPitch(el);
+            return el;
+        }
+
+        _bindAudioEvents() {
+            this._els.forEach((audioEl, idx) => {
+                if (!audioEl) return;
+                audioEl.addEventListener('ended', () => {
+                    if (idx !== this._activeIdx || !this._isPlaying) return;
+                    this._handleCurrentEnded();
+                });
+                audioEl.addEventListener('error', () => {
+                    if (idx !== this._activeIdx || !this._isPlaying) return;
+                    this._handleCurrentEnded();
+                });
+            });
+        }
+
+        async unlock() {
+            if (this._unlocked) {
+                try {
+                    if (!this._decodeCtx || this._decodeCtx.state === 'closed') {
+                        this._decodeCtx = AudioUtils.createAudioContext();
+                    } else if (this._decodeCtx.state === 'suspended') {
+                        this._decodeCtx.resume().catch(() => {});
+                    }
+                } catch {}
+                this._maybeStartPlayback();
+                return true;
+            }
+            const results = await Promise.all(
+                this._els.map((el) => (el ? AudioUtils.unlockAudioElement(el) : Promise.resolve(true)))
+            );
+            try {
+                if (!this._decodeCtx || this._decodeCtx.state === 'closed') {
+                    this._decodeCtx = AudioUtils.createAudioContext();
+                } else if (this._decodeCtx.state === 'suspended') {
+                    this._decodeCtx.resume().catch(() => {});
+                }
+            } catch {}
+            this._unlocked = results.some(Boolean) || true;
+            this._maybeStartPlayback();
+            return this._unlocked;
+        }
+
+        setUnlocked(val) {
+            this._unlocked = Boolean(val);
+            if (this._unlocked) this._maybeStartPlayback();
+        }
+
+        isUnlocked() {
+            return this._unlocked;
+        }
+
+        setVolume(volume01, muted) {
+            this._volume = Math.max(0, Math.min(1, Number(volume01)));
+            this._muted = Boolean(muted);
+            this._els.forEach((el) => {
+                if (!el) return;
+                el.muted = this._muted;
+                try { el.volume = this._volume; } catch {}
+            });
+        }
+
+        getQueueCount() {
+            return this._queue.length + this._staging.size;
+        }
+
+        getBufferedSeconds() {
+            let total = 0;
+            const activeEl = this._els[this._activeIdx];
+            if (this._isPlaying && activeEl && Number.isFinite(activeEl.duration) && activeEl.duration > 0) {
+                total += Math.max(0, activeEl.duration - (activeEl.currentTime || 0));
+            }
+            for (const item of this._queue) {
+                total += item.durationSec || 4.0;
+            }
+            return total;
+        }
+
+        enqueue(audioPayload, meta = {}) {
+            const seq = this._pendingSeq++;
+            const endsSentence = meta.endsSentence !== undefined ? Boolean(meta.endsSentence) : true;
+            const srcStartSec = _toFiniteNumber(meta.srcStartSec);
+            const srcEndSec = _toFiniteNumber(meta.srcEndSec);
+            const speakerGapSec = _toFiniteNumber(meta.speakerGapSec);
+            this._prepareItem(audioPayload, endsSentence).then((prepared) => {
+                if (seq < this._nextInsertSeq) return; // Discarded by stop() while decoding
+                this._staging.set(seq, {
+                    ...meta,
+                    endsSentence,
+                    srcStartSec,
+                    srcEndSec,
+                    speakerGapSec,
+                    audioPayload,
+                    blob: prepared.blob,
+                    durationSec: prepared.durationSec,
+                });
+                this._flushStagingInOrder();
+            }).catch(() => {
+                if (seq < this._nextInsertSeq) return; // Discarded by stop() while decoding
+                this._staging.set(seq, null);
+                this._flushStagingInOrder();
+            });
+        }
+
+        async _prepareItem(audioPayload, endsSentence) {
+            let rawBlob = null;
+            let arrayBuf = null;
+            if (typeof Blob !== 'undefined' && audioPayload instanceof Blob) {
+                rawBlob = audioPayload;
+                try { arrayBuf = await audioPayload.arrayBuffer(); } catch {}
+            } else if (typeof audioPayload === 'string' && audioPayload) {
+                arrayBuf = AudioUtils.base64ToArrayBuffer(audioPayload);
+                rawBlob = new Blob([arrayBuf], { type: 'audio/mpeg' });
+            } else {
+                throw new Error('Empty audio payload');
+            }
+
+            if (arrayBuf && arrayBuf.byteLength > 0) {
+                try {
+                    if (!this._decodeCtx || this._decodeCtx.state === 'closed') {
+                        this._decodeCtx = AudioUtils.createAudioContext();
+                    }
+                    const decoded = await this._decodeCtx.decodeAudioData(arrayBuf.slice(0));
+                    const trimmed = _trimSilenceFromAudioBuffer(decoded, endsSentence);
+                    if (trimmed.blob) {
+                        return trimmed;
+                    }
+                    return { blob: rawBlob, durationSec: decoded.duration || 4.0 };
+                } catch {
+                    // Fall back cleanly to original MP3 blob if Web Audio decode isn't available
+                }
+            }
+            return { blob: rawBlob, durationSec: 4.0 };
+        }
+
+        _flushStagingInOrder() {
+            while (this._staging.has(this._nextInsertSeq)) {
+                const item = this._staging.get(this._nextInsertSeq);
+                this._staging.delete(this._nextInsertSeq);
+                this._nextInsertSeq++;
+                if (!item) continue;
+
+                if (this._queue.length >= this._maxQueueSize) {
+                    const dropped = this._queue.shift();
+                    if (dropped && this._preloadedItem === dropped) {
+                        this._clearStandbyPreload();
+                    }
+                    if (dropped && typeof this._onItemEnd === 'function') {
+                        this._onItemEnd(dropped, { dropped: true });
+                    }
+                }
+                this._queue.push(item);
+            }
+
+            this._notifyQueueChange();
+            if (this._isPlaying) {
+                this._preloadNext();
+            } else {
+                this._maybeStartPlayback();
+            }
+        }
+
+        _maybeStartPlayback() {
+            if (this._isPlaying || this._breathTimer !== null || !this._unlocked || this._queue.length === 0) return;
+
+            const now = Date.now();
+            const head = this._queue[0];
+            const timelineActive = this._targetDelaySec > 0
+                && this._timelineOriginMs !== null
+                && Number.isFinite(head?.srcStartSec);
+
+            // Re-arm startup cushion after long idle, or brief re-buffer after a >= 1.5s underrun when timeline mode isn't active
+            if (!this._needsCushion && !this._isRebuffering && this._lastPlayedEndedAt > 0) {
+                const idleMs = now - this._lastPlayedEndedAt;
+                if (idleMs >= this._rebufferIdleMs && this._initialBufferSec > 0 && this._maxStartupHoldMs > 0) {
+                    this._needsCushion = true;
+                    this._timelineOriginMs = null;
+                } else if (
+                    !timelineActive
+                    && this._rebufferAfterGapMs > 0
+                    && idleMs >= this._rebufferAfterGapMs
+                    && this._initialBufferSec > 0
+                    && this._maxStartupHoldMs > 0
+                ) {
+                    this._isRebuffering = true;
+                }
+            }
+
+            if (this._needsCushion || this._isRebuffering) {
+                const queuedSec = this._queue.reduce((acc, it) => acc + (it.durationSec || 4.0), 0);
+                const targetSec = this._needsCushion
+                    ? this._initialBufferSec
+                    : Math.min(4.0, this._initialBufferSec);
+                const minChunks = this._needsCushion ? this._minChunksBeforeStart : 1;
+                const holdMs = this._needsCushion
+                    ? this._maxStartupHoldMs
+                    : Math.min(4500, this._maxStartupHoldMs);
+                const readyEnough =
+                    this._queue.length >= minChunks
+                    && queuedSec >= targetSec;
+
+                if (!readyEnough) {
+                    this._onBufferingChange?.(true);
+                    if (this._cushionTimer === null) {
+                        this._cushionTimer = setTimeout(() => {
+                            this._cushionTimer = null;
+                            this._needsCushion = false;
+                            this._isRebuffering = false;
+                            this._onBufferingChange?.(false);
+                            this._playNext();
+                        }, holdMs);
+                    }
+                    return;
+                }
+                this._clearCushionTimer();
+                this._needsCushion = false;
+                this._isRebuffering = false;
+                this._onBufferingChange?.(false);
+            }
+
+            // If timeline mode is active after a pause drained the queue, honor remaining timeline schedule (capped safely)
+            if (timelineActive && this._lastPlayedEndedAt > 0) {
+                const timelineTargetMs = this._timelineOriginMs + head.srcStartSec * 1000;
+                const rawWaitMs = timelineTargetMs - now;
+                if (rawWaitMs >= 25) {
+                    const hasSpeakerPause = Number.isFinite(head.speakerGapSec) && head.speakerGapSec >= 1.5;
+                    const maxWaitMs = hasSpeakerPause
+                        ? Math.min(8000, Math.round(head.speakerGapSec * 1000))
+                        : 1200;
+                    const waitMs = Math.min(rawWaitMs, maxWaitMs);
+                    if (waitMs >= 25) {
+                        this._preloadNext();
+                        this._clearBreathTimer();
+                        this._breathTimer = setTimeout(() => {
+                            this._breathTimer = null;
+                            this._playNext();
+                        }, waitMs);
+                        return;
+                    }
+                }
+            }
+
+            this._playNext();
+        }
+
+        _clearCushionTimer() {
+            if (this._cushionTimer !== null) {
+                clearTimeout(this._cushionTimer);
+                this._cushionTimer = null;
+            }
+        }
+
+        _clearBreathTimer() {
+            if (this._breathTimer !== null) {
+                clearTimeout(this._breathTimer);
+                this._breathTimer = null;
+            }
+        }
+
+        _computePlaybackRate(currentDurationSec) {
+            const queuedAhead = currentDurationSec + this._queue.reduce((acc, it) => acc + (it.durationSec || 4.0), 0);
+            let rate = 1.0;
+            if (this._minPlaybackRate < 1.0) {
+                if (queuedAhead <= 3.5) {
+                    rate = this._minPlaybackRate;
+                } else if (queuedAhead < 6.0) {
+                    rate = this._minPlaybackRate + (1.0 - this._minPlaybackRate) * ((queuedAhead - 3.5) / 2.5);
+                }
+            }
+            if (this._maxPlaybackRate > 1.0) {
+                if (queuedAhead >= 22.0) {
+                    rate = this._maxPlaybackRate;
+                } else if (queuedAhead > 15.0) {
+                    rate = 1.0 + (this._maxPlaybackRate - 1.0) * ((queuedAhead - 15.0) / 7.0);
+                }
+            }
+            return Math.round(rate * 1000) / 1000;
+        }
+
+        _computeExtraBreathMs(finishedItem) {
+            if (!finishedItem || !finishedItem.endsSentence || this._maxExtraSentenceBreathMs <= 0) {
+                return 0;
+            }
+            const ahead = this._queue.reduce((acc, it) => acc + (it.durationSec || 4.0), 0);
+            if (ahead >= this._breathFullBufferSec) return 0;
+            if (ahead <= this._breathLowBufferSec) return this._maxExtraSentenceBreathMs;
+            const span = Math.max(0.5, this._breathFullBufferSec - this._breathLowBufferSec);
+            return Math.round(this._maxExtraSentenceBreathMs * ((this._breathFullBufferSec - ahead) / span));
+        }
+
+        _computeInterItemWaitMs(finishedItem, nextItem, nowMs = Date.now()) {
+            const hasSpeakerPause = Number.isFinite(nextItem?.speakerGapSec) && nextItem.speakerGapSec >= 1.5;
+            // Never insert an artificial timeline pause in the middle of a split sentence unless the speaker paused
+            if (finishedItem && !finishedItem.endsSentence && !hasSpeakerPause) {
+                return 0;
+            }
+
+            let breathMs = 0;
+            if (finishedItem && finishedItem.endsSentence) {
+                breathMs = this._computeExtraBreathMs(finishedItem);
+                if (this._maxExtraSentenceBreathMs > 0 && hasSpeakerPause) {
+                    const gapBreathMs = Math.min(2500, Math.round(nextItem.speakerGapSec * 550));
+                    breathMs = Math.max(breathMs, gapBreathMs);
+                }
+            }
+
+            if (
+                this._targetDelaySec > 0
+                && this._timelineOriginMs !== null
+                && Number.isFinite(nextItem?.srcStartSec)
+            ) {
+                const timelineTargetMs = this._timelineOriginMs + nextItem.srcStartSec * 1000;
+                const desiredStartMs = Math.max(timelineTargetMs, nowMs + breathMs);
+                const rawWaitMs = Math.max(0, desiredStartMs - nowMs);
+                const maxWaitMs = hasSpeakerPause
+                    ? Math.min(8000, Math.round(nextItem.speakerGapSec * 1000))
+                    : 1200;
+                return Math.min(rawWaitMs, maxWaitMs);
+            }
+
+            return breathMs;
+        }
+
+        _preloadNext() {
+            if (this._queue.length === 0) return;
+            const nextItem = this._queue[0];
+            if (this._preloadedItem === nextItem) return;
+
+            const standbyIdx = 1 - this._activeIdx;
+            const standbyEl = this._els[standbyIdx];
+            if (!standbyEl || !nextItem.blob) return;
+
+            this._revokeSlotUrl(standbyIdx);
+            try {
+                const url = URL.createObjectURL(nextItem.blob);
+                this._urls[standbyIdx] = url;
+                this._preloadedItem = nextItem;
+                standbyEl.src = url;
+                standbyEl.load();
+            } catch {
+                this._preloadedItem = null;
+            }
+        }
+
+        _clearStandbyPreload() {
+            const standbyIdx = 1 - this._activeIdx;
+            this._revokeSlotUrl(standbyIdx);
+            this._preloadedItem = null;
+        }
+
+        _revokeSlotUrl(slotIdx) {
+            if (this._urls[slotIdx]) {
+                try { URL.revokeObjectURL(this._urls[slotIdx]); } catch {}
+                this._urls[slotIdx] = null;
+            }
+        }
+
+        _playNext() {
+            if (this._isPlaying || !this._unlocked || this._queue.length === 0) return;
+
+            const item = this._queue.shift();
+            this._notifyQueueChange();
+            this._isPlaying = true;
+            this._currentItem = item;
+
+            const standbyIdx = 1 - this._activeIdx;
+            let targetIdx = this._activeIdx;
+            if (this._preloadedItem === item && this._urls[standbyIdx]) {
+                // Swap to the already-preloaded standby element for near-0ms transition!
+                this._revokeSlotUrl(this._activeIdx);
+                this._activeIdx = standbyIdx;
+                targetIdx = standbyIdx;
+                this._preloadedItem = null;
+            } else {
+                this._revokeSlotUrl(targetIdx);
+                let url;
+                try {
+                    url = URL.createObjectURL(item.blob);
+                } catch {
+                    this._isPlaying = false;
+                    this._currentItem = null;
+                    this._playNext();
+                    return;
+                }
+                this._urls[targetIdx] = url;
+                this._els[targetIdx].src = url;
+            }
+
+            const audioEl = this._els[targetIdx];
+            const rate = this._computePlaybackRate(item.durationSec || 4.0);
+            _setPreservesPitch(audioEl);
+            audioEl.muted = this._muted;
+            try { audioEl.volume = this._volume; } catch {}
+            try { audioEl.playbackRate = rate; } catch {}
+
+            let anchoredTimelineHere = false;
+            if (this._targetDelaySec > 0 && this._timelineOriginMs === null && Number.isFinite(item.srcStartSec)) {
+                this._timelineOriginMs = Date.now() - item.srcStartSec * 1000;
+                anchoredTimelineHere = true;
+            }
+
+            this._onItemStart?.(item);
+            this._preloadNext();
+
+            const playPromise = audioEl.play();
+            if (playPromise && typeof playPromise.catch === 'function') {
+                playPromise.catch((err) => {
+                    if (err && err.name === 'NotAllowedError') {
+                        this._isPlaying = false;
+                        this._unlocked = false;
+                        this._currentItem = null;
+                        if (anchoredTimelineHere) {
+                            this._timelineOriginMs = null;
+                        }
+                        this._queue.unshift(item);
+                        this._notifyQueueChange();
+                        this._onAutoplayBlocked?.(item);
+                    } else {
+                        this._handleCurrentEnded();
+                    }
+                });
+            }
+        }
+
+        _handleCurrentEnded() {
+            const finished = this._currentItem;
+            this._currentItem = null;
+            this._isPlaying = false;
+            const now = Date.now();
+            this._lastPlayedEndedAt = now;
+            this._onItemEnd?.(finished, { dropped: false });
+            this._notifyQueueChange();
+
+            if (this._queue.length > 0) {
+                const next = this._queue[0];
+                const waitMs = this._computeInterItemWaitMs(finished, next, now);
+                if (waitMs >= 25) {
+                    this._preloadNext();
+                    this._clearBreathTimer();
+                    this._breathTimer = setTimeout(() => {
+                        this._breathTimer = null;
+                        this._playNext();
+                    }, waitMs);
+                } else {
+                    this._playNext();
+                }
+            } else {
+                this._revokeSlotUrl(this._activeIdx);
+            }
+        }
+
+        jumpToLive() {
+            this._clearCushionTimer();
+            this._clearBreathTimer();
+            this._needsCushion = false;
+            this._isRebuffering = false;
+            this._timelineOriginMs = null;
+            this._onBufferingChange?.(false);
+            const dropped = [];
+            if (this._queue.length > 1) {
+                const removed = this._queue.splice(0, this._queue.length - 1);
+                removed.forEach((it) => {
+                    if (this._preloadedItem === it) this._clearStandbyPreload();
+                    dropped.push(it);
+                });
+            }
+            this._notifyQueueChange();
+            if (!this._isPlaying && this._unlocked && this._queue.length > 0) {
+                this._playNext();
+            } else if (this._isPlaying) {
+                this._preloadNext();
+            }
+            return dropped;
+        }
+
+        drainQueue() {
+            this._clearCushionTimer();
+            this._clearBreathTimer();
+            this._clearStandbyPreload();
+            const items = this._queue.splice(0, this._queue.length);
+            this._notifyQueueChange();
+            return items;
+        }
+
+        stop({ resetCushion = true } = {}) {
+            this._clearCushionTimer();
+            this._clearBreathTimer();
+            this._onBufferingChange?.(false);
+            this._queue = [];
+            this._staging.clear();
+            this._nextInsertSeq = this._pendingSeq;
+            this._preloadedItem = null;
+            this._currentItem = null;
+            this._isPlaying = false;
+            if (resetCushion) {
+                this._needsCushion = true;
+                this._isRebuffering = false;
+                this._lastPlayedEndedAt = 0;
+                this._timelineOriginMs = null;
+            }
+            this._els.forEach((el, idx) => {
+                if (el) {
+                    try {
+                        el.pause();
+                        el.removeAttribute('src');
+                        el.load();
+                    } catch {}
+                }
+                this._revokeSlotUrl(idx);
+            });
+            this._notifyQueueChange();
+        }
+
+        _notifyQueueChange() {
+            this._onQueueChange?.(this.getQueueCount());
+        }
+    }
+
+    AudioUtils.AdaptiveAudioPlayer = AdaptiveAudioPlayer;
     global.AudioUtils = AudioUtils;
 })(window);

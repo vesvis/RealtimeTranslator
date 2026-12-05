@@ -153,6 +153,18 @@
             flex: 1;
         }
 
+        .system-audio-hint {
+            flex: 1;
+            min-width: 220px;
+            font-size: 0.82rem;
+            line-height: 1.4;
+            color: var(--ink-secondary);
+            padding: 7px 10px;
+            border-radius: var(--radius-sm);
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+        }
+
         .vu-inline {
             width: 140px;
             flex-shrink: 0;
@@ -684,21 +696,21 @@
                         </div>
 
                         <div>
-                            <span class="form-label">Live audio monitor</span>
+                            <span class="form-label" title="Choose which engine's translated voice plays out loud while the comparison is running (both still record audio for replay afterward)">Live audio monitor</span>
                             <div class="seg-group" role="group" aria-label="Live audio monitor">
-                                <button type="button" class="seg-btn" data-monitor="mute" aria-pressed="true">
+                                <button type="button" class="seg-btn" data-monitor="mute" aria-pressed="true" title="Record both silently without live playback">
                                     <span data-rt-icon="volume-x" data-rt-size="14"></span>
                                     <span>Mute</span>
                                 </button>
-                                <button type="button" class="seg-btn" data-monitor="pipeline" aria-pressed="false">Pipeline</button>
-                                <button type="button" class="seg-btn" data-monitor="gemini" aria-pressed="false">Gemini</button>
+                                <button type="button" class="seg-btn" data-monitor="pipeline" aria-pressed="false" title="Hear My Pipeline live while running">Pipeline</button>
+                                <button type="button" class="seg-btn" data-monitor="gemini" aria-pressed="false" title="Hear Gemini Live while running">Gemini</button>
                             </div>
                         </div>
                     </div>
 
                     <div class="input-action-row">
                         <div class="input-source-area">
-                            <div class="seg-group" style="width: auto; min-width: 196px;" role="group" aria-label="Audio input source">
+                            <div class="seg-group" style="width: auto; min-width: 280px;" role="group" aria-label="Audio input source">
                                 <button type="button" class="seg-btn" data-input-mode="file" aria-pressed="true">
                                     <span data-rt-icon="upload" data-rt-size="14"></span>
                                     <span>Audio file</span>
@@ -706,6 +718,10 @@
                                 <button type="button" class="seg-btn" data-input-mode="mic" aria-pressed="false">
                                     <span data-rt-icon="mic" data-rt-size="14"></span>
                                     <span>Live mic</span>
+                                </button>
+                                <button type="button" class="seg-btn" data-input-mode="system" id="systemInputBtn" aria-pressed="false">
+                                    <span data-rt-icon="volume" data-rt-size="14"></span>
+                                    <span>Tab / System</span>
                                 </button>
                             </div>
 
@@ -724,13 +740,16 @@
                                 </button>
                             </div>
 
-                            <!-- Live Mic Controls -->
+                            <!-- Live Mic / Tab-System Controls -->
                             <div id="micControls" class="mic-compact-wrap hidden">
                                 <select id="micSelect" class="form-select" aria-label="Microphone">
                                     <option value="">Default microphone</option>
                                 </select>
+                                <div id="systemAudioHint" class="system-audio-hint hidden">
+                                    Pick a browser tab (e.g. YouTube) with <strong>Share tab audio</strong> checked. Tip: keep Live audio monitor on <strong>Mute</strong> if sharing Entire Screen.
+                                </div>
                                 <div class="vu-inline">
-                                    <div id="vuMeter" class="vu-meter" role="meter" aria-label="Microphone level"
+                                    <div id="vuMeter" class="vu-meter" role="meter" aria-label="Audio input level"
                                         aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
                                 </div>
                             </div>
@@ -741,7 +760,11 @@
                                 <span data-rt-icon="play" data-rt-size="14"></span>
                                 <span>Play original</span>
                             </button>
-                            <button type="button" id="rerunCapturedBtn" class="btn btn-secondary btn-sm hidden" title="Re-feed the last captured mic clip into both engines">
+                            <button type="button" id="downloadOriginalBtn" class="btn btn-secondary btn-sm hidden" title="Download the exact 16 kHz WAV audio sent to STT">
+                                <span data-rt-icon="download" data-rt-size="14"></span>
+                                <span>Original WAV</span>
+                            </button>
+                            <button type="button" id="rerunCapturedBtn" class="btn btn-secondary btn-sm hidden" title="Re-feed the last captured clip into both engines">
                                 <span data-rt-icon="refresh" data-rt-size="14"></span>
                                 <span>Re-run clip</span>
                             </button>
@@ -829,8 +852,8 @@
                                 <div>
                                     <label class="form-label" for="ttsServiceSelect">Voice engine (TTS)</label>
                                     <select id="ttsServiceSelect" class="form-select">
+                                        <option value="openai" selected>OpenAI TTS</option>
                                         <option value="elevenlabs">ElevenLabs</option>
-                                        <option value="openai">OpenAI TTS</option>
                                         <option value="deepgram">Deepgram Aura</option>
                                     </select>
                                 </div>
@@ -847,12 +870,13 @@
                                     <input type="text" id="translationModelInput" class="form-input" placeholder="gpt-4o-mini" autocomplete="off" spellcheck="false">
                                 </div>
                                 <div>
-                                    <label class="form-label" for="bufferTimeoutSelect">Buffer silence timeout</label>
+                                    <label class="form-label" for="bufferTimeoutSelect">Buffer ceiling timeout</label>
                                     <select id="bufferTimeoutSelect" class="form-select">
-                                        <option value="4000">4s (snappy A/B)</option>
-                                        <option value="6000" selected>6s (balanced)</option>
-                                        <option value="10000">10s (longer context)</option>
-                                        <option value="15000">15s (Personal default)</option>
+                                        <option value="6000">6s (snappy A/B)</option>
+                                        <option value="8500">8.5s (balanced)</option>
+                                        <option value="11000">11s (longer context)</option>
+                                        <option value="13000" selected>13s (Host &amp; Personal default)</option>
+                                        <option value="15000">15s (legacy)</option>
                                     </select>
                                 </div>
                             </div>
@@ -879,15 +903,19 @@
                     <div class="ab-bar-actions">
                         <button type="button" id="abPlayOriginalBtn" class="btn btn-secondary btn-sm" disabled>
                             <span data-rt-icon="play" data-rt-size="14"></span>
-                            <span>1. Original</span>
+                            <span>Original</span>
                         </button>
-                        <button type="button" id="abPlayPipelineBtn" class="btn btn-secondary btn-sm" disabled>
-                            <span data-rt-icon="play" data-rt-size="14"></span>
-                            <span>2. My Pipeline</span>
+                        <button type="button" id="abDownloadOriginalBtn" class="btn btn-secondary btn-sm hidden" disabled title="Download the exact 16 kHz WAV audio sent to STT">
+                            <span data-rt-icon="download" data-rt-size="14"></span>
+                            <span>Original WAV</span>
                         </button>
-                        <button type="button" id="abPlayGeminiBtn" class="btn btn-primary btn-sm" disabled>
+                        <button type="button" id="abPlayPipelineBtn" class="btn btn-secondary btn-sm hidden" disabled>
                             <span data-rt-icon="play" data-rt-size="14"></span>
-                            <span>3. Gemini Live</span>
+                            <span>My Pipeline</span>
+                        </button>
+                        <button type="button" id="abPlayGeminiBtn" class="btn btn-secondary btn-sm hidden" disabled>
+                            <span data-rt-icon="play" data-rt-size="14"></span>
+                            <span>Gemini Live</span>
                         </button>
                         <button type="button" id="abExportJsonBtn" class="btn btn-secondary btn-sm" title="Download side-by-side transcripts and metrics as JSON">
                             <span data-rt-icon="download" data-rt-size="14"></span>
@@ -907,7 +935,7 @@
                                     <span class="badge-chip">Cascade</span>
                                     <span id="pipelineMonitorTag" class="badge-chip ok hidden">Live audio</span>
                                 </h2>
-                                <div id="pipelineStackSub" class="engine-sub">Deepgram Nova-3 → OpenAI → ElevenLabs</div>
+                                <div id="pipelineStackSub" class="engine-sub">Deepgram Nova-3 → OpenAI → OpenAI TTS</div>
                             </div>
                             <div id="pipelineStatusPill" class="status-pill">
                                 <span class="status-dot" aria-hidden="true"></span>
@@ -1088,11 +1116,14 @@
             fileControls: document.getElementById('fileControls'),
             micSelect: document.getElementById('micSelect'),
             vuMeter: document.getElementById('vuMeter'),
+            systemInputBtn: document.getElementById('systemInputBtn'),
+            systemAudioHint: document.getElementById('systemAudioHint'),
             audioFileInput: document.getElementById('audioFileInput'),
             pickFileBtn: document.getElementById('pickFileBtn'),
             fileTitle: document.getElementById('fileTitle'),
             fileMeta: document.getElementById('fileMeta'),
             replayOriginalBtn: document.getElementById('replayOriginalBtn'),
+            downloadOriginalBtn: document.getElementById('downloadOriginalBtn'),
             rerunCapturedBtn: document.getElementById('rerunCapturedBtn'),
             startStopBtn: document.getElementById('startStopBtn'),
             startStopIcon: document.getElementById('startStopIcon'),
@@ -1105,6 +1136,7 @@
             abSummaryBar: document.getElementById('abSummaryBar'),
             abSummarySub: document.getElementById('abSummarySub'),
             abPlayOriginalBtn: document.getElementById('abPlayOriginalBtn'),
+            abDownloadOriginalBtn: document.getElementById('abDownloadOriginalBtn'),
             abPlayPipelineBtn: document.getElementById('abPlayPipelineBtn'),
             abPlayGeminiBtn: document.getElementById('abPlayGeminiBtn'),
             abExportJsonBtn: document.getElementById('abExportJsonBtn'),
@@ -1171,15 +1203,19 @@
 
         const state = {
             user: null,
+            serverConfig: null,
             keys: {},
             engineMode: 'both',      // 'both' | 'gemini' | 'pipeline'
             monitorMode: 'mute',     // 'mute' | 'pipeline' | 'gemini'
-            inputMode: 'file',       // 'file' | 'mic'
+            inputMode: 'file',       // 'file' | 'mic' | 'system'
+            lastCaptureSource: 'mic',
+            lastRunSourceLabel: '',
+            lastRunDurationSec: 0,
             isRunning: false,
             runStartedAt: 0,
             geminiLastActivityAt: 0,
 
-            // Loaded file or last mic capture (16 kHz mono PCM16)
+            // Loaded file or last live capture (16 kHz mono PCM16)
             loadedFileName: '',
             loadedFilePcm: null,
             loadedFileDurationSec: 0,
@@ -1190,6 +1226,9 @@
             pipelineSession: null,
             geminiSession: null,
             geminiPlayer: new PcmStreamPlayer({ sampleRate: GEMINI_OUTPUT_SAMPLE_RATE, muted: true }),
+            pipelineLivePlayer: null,
+            pipelineReplayPlayer: null,
+            audioCapture: null,
             micStream: null,
             micAudioCtx: null,
             micSourceNode: null,
@@ -1200,13 +1239,8 @@
             fileStreamAbort: null,
             drainTimer: null,
 
-            // Live playback queue for My Pipeline
-            pipelineLiveQueue: [],
-            pipelineLivePlaying: false,
-            pipelineLiveUrl: null,
-
             // Recorded run results for replay & metrics
-            pipelineSegments: [], // [{ blob, cardEl, playBtn, translateMs, ttsMs, totalMs, chars }]
+            pipelineSegments: [], // [{ blob, cardEl, playBtn, endsSentence, translateMs, ttsMs, totalMs, chars }]
             geminiTurns: [],      // [{ blob, cardEl, playBtn, durationMs, latencyMs }]
             geminiFullWavBlob: null,
             pFirstAudioSentAt: null,
@@ -1317,6 +1351,12 @@
             el.pipelinePane.classList.toggle('hidden', !showPipeline);
             el.geminiPane.classList.toggle('hidden', !showGemini);
             el.compareGrid.classList.toggle('single-col', mode !== 'both');
+
+            const pipeMonBtn = document.querySelector('[data-monitor="pipeline"]');
+            const gemMonBtn = document.querySelector('[data-monitor="gemini"]');
+            if (pipeMonBtn) pipeMonBtn.disabled = !showPipeline;
+            if (gemMonBtn) gemMonBtn.disabled = !showGemini;
+
             if (mode === 'gemini' && state.monitorMode === 'pipeline') {
                 applyMonitorMode('gemini');
             } else if (mode === 'pipeline' && state.monitorMode === 'gemini') {
@@ -1336,26 +1376,40 @@
 
             // Apply live mute states immediately
             state.geminiPlayer.setMuted(mode !== 'gemini');
-            if (mode !== 'pipeline') {
+            if (mode === 'pipeline') {
+                const lp = ensurePipelineLivePlayer();
+                lp.setVolume(1.0, false);
+                lp.unlock().catch(() => {});
+            } else {
                 stopPipelineLiveAudio();
             }
         }
 
         function applyInputMode(mode) {
+            if (mode === 'system' && !window.AudioUtils.supportsSystemAudioCapture()) {
+                showToast('Tab / System audio capture requires Chrome or Edge on desktop.');
+                return;
+            }
             state.inputMode = mode;
             document.querySelectorAll('[data-input-mode]').forEach((btn) => {
                 btn.setAttribute('aria-pressed', String(btn.dataset.inputMode === mode));
             });
-            el.micControls.classList.toggle('hidden', mode !== 'mic');
+            const isLiveInput = mode === 'mic' || mode === 'system';
+            el.micControls.classList.toggle('hidden', !isLiveInput);
+            el.micSelect.classList.toggle('hidden', mode !== 'mic');
+            el.systemAudioHint.classList.toggle('hidden', mode !== 'system');
             el.fileControls.classList.toggle('hidden', mode !== 'file');
             if (!state.isRunning) {
-                el.startStopLabel.textContent = mode === 'file' ? 'Translate & compare' : 'Start live comparison';
+                el.startStopLabel.textContent = mode === 'file'
+                    ? 'Translate & compare'
+                    : (mode === 'system' ? 'Share tab & compare' : 'Start live comparison');
             }
         }
 
         function updatePipelineStackLabel() {
             const model = (el.translationModelInput.value || DEFAULT_TRANSLATION_MODEL).trim();
-            const ttsLabels = { elevenlabs: 'ElevenLabs', openai: 'OpenAI TTS', deepgram: 'Deepgram Aura' };
+            const openaiTtsLabel = state.serverConfig?.openai_tts_model || 'gpt-4o-mini-tts';
+            const ttsLabels = { elevenlabs: 'ElevenLabs', openai: `OpenAI (${openaiTtsLabel})`, deepgram: 'Deepgram Aura' };
             const tts = ttsLabels[el.ttsServiceSelect.value] || el.ttsServiceSelect.value;
             el.pipelineStackSub.textContent = `Deepgram Nova-3 → ${model} → ${tts}`;
         }
@@ -1383,10 +1437,48 @@
         }
 
         // ---------- Replay Audio Controller ----------
+        function ensurePipelineReplayPlayer() {
+            if (state.pipelineReplayPlayer) return state.pipelineReplayPlayer;
+            state.pipelineReplayPlayer = new window.AudioUtils.AdaptiveAudioPlayer({
+                primaryAudioEl: el.replayAudio,
+                maxQueueSize: 100,
+                minChunksBeforeStart: 1,
+                initialBufferSec: 0,
+                maxStartupHoldMs: 0,
+                targetDelaySec: 0,
+                minPlaybackRate: 1.0,
+                maxPlaybackRate: 1.0,
+                maxExtraSentenceBreathMs: 0,
+                rebufferIdleMs: 600000,
+                onItemStart: (item) => {
+                    if (state.replayCardEl) {
+                        state.replayCardEl.classList.remove('is-playing');
+                        state.replayCardEl = null;
+                    }
+                    if (item && item.cardEl) {
+                        item.cardEl.classList.add('is-playing');
+                        state.replayCardEl = item.cardEl;
+                        item.cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    }
+                },
+                onItemEnd: (_item, { dropped }) => {
+                    if (dropped || !state.replayActive) return;
+                    if (state.pipelineReplayPlayer && state.pipelineReplayPlayer.getQueueCount() === 0) {
+                        stopReplay();
+                        state.geminiPlayer.setMuted(state.monitorMode !== 'gemini');
+                    }
+                },
+            });
+            return state.pipelineReplayPlayer;
+        }
+
         function stopReplay() {
             state.replayActive = false;
             state.replayQueue = [];
             state.replayIndex = 0;
+            if (state.pipelineReplayPlayer) {
+                state.pipelineReplayPlayer.stop({ resetCushion: false });
+            }
             if (state.replayCardEl) {
                 state.replayCardEl.classList.remove('is-playing');
                 state.replayCardEl = null;
@@ -1430,6 +1522,21 @@
                 buttonEl.dataset.idleLabel = idleLabel;
                 buttonEl.innerHTML = `${window.RTTheme.svg('stop', 14)}<span>Stop</span>`;
             }
+
+            // Multi-segment pipeline replay: use AdaptiveAudioPlayer for trimmed, gapless playback matching Host & Personal
+            if (playable.length > 1 && (sourceTag === 'pipeline-all' || sourceTag === 'ab-pipe')) {
+                const rp = ensurePipelineReplayPlayer();
+                rp.setVolume(1.0, false);
+                rp.unlock().catch(() => {});
+                playable.forEach((it) => {
+                    rp.enqueue(it.blob, {
+                        cardEl: it.cardEl || null,
+                        endsSentence: it.endsSentence !== undefined ? Boolean(it.endsSentence) : true,
+                    });
+                });
+                return;
+            }
+
             playNextReplayItem();
         }
 
@@ -1465,51 +1572,53 @@
             });
         }
 
-        el.replayAudio.addEventListener('ended', () => playNextReplayItem());
-        el.replayAudio.addEventListener('error', () => playNextReplayItem());
+        el.replayAudio.addEventListener('ended', () => {
+            if (state.replaySourceTag === 'pipeline-all' || state.replaySourceTag === 'ab-pipe') return;
+            playNextReplayItem();
+        });
+        el.replayAudio.addEventListener('error', () => {
+            if (state.replaySourceTag === 'pipeline-all' || state.replaySourceTag === 'ab-pipe') return;
+            playNextReplayItem();
+        });
 
-        // ---------- Live Playback Queue for My Pipeline ----------
+        // ---------- Live Playback Queue for My Pipeline (AdaptiveAudioPlayer matching Host & Personal) ----------
+        function ensurePipelineLivePlayer() {
+            if (state.pipelineLivePlayer) return state.pipelineLivePlayer;
+            state.pipelineLivePlayer = new window.AudioUtils.AdaptiveAudioPlayer({
+                primaryAudioEl: el.pipelineLiveAudio,
+                maxQueueSize: 24,
+                minChunksBeforeStart: 2,
+                initialBufferSec: 10.5,
+                maxStartupHoldMs: 12000,
+                targetDelaySec: 16.0,
+                minPlaybackRate: 1.0,
+                maxPlaybackRate: 1.07,
+                maxExtraSentenceBreathMs: 500,
+            });
+            return state.pipelineLivePlayer;
+        }
+
         function stopPipelineLiveAudio() {
-            state.pipelineLiveQueue = [];
-            state.pipelineLivePlaying = false;
-            el.pipelineLiveAudio.pause();
-            el.pipelineLiveAudio.removeAttribute('src');
-            el.pipelineLiveAudio.load();
-            if (state.pipelineLiveUrl) {
-                URL.revokeObjectURL(state.pipelineLiveUrl);
-                state.pipelineLiveUrl = null;
+            if (state.pipelineLivePlayer) {
+                state.pipelineLivePlayer.stop({ resetCushion: true });
+            } else {
+                el.pipelineLiveAudio.pause();
+                el.pipelineLiveAudio.removeAttribute('src');
+                el.pipelineLiveAudio.load();
             }
         }
 
-        function enqueuePipelineLiveBlob(blob) {
-            if (!blob || state.monitorMode !== 'pipeline' || state.replayActive) return;
-            state.pipelineLiveQueue.push(blob);
-            if (!state.pipelineLivePlaying) {
-                playNextPipelineLiveBlob();
-            }
-        }
-
-        function playNextPipelineLiveBlob() {
-            if (state.monitorMode !== 'pipeline' || state.pipelineLiveQueue.length === 0) {
-                state.pipelineLivePlaying = false;
-                return;
-            }
-            if (state.pipelineLiveUrl) {
-                URL.revokeObjectURL(state.pipelineLiveUrl);
-                state.pipelineLiveUrl = null;
-            }
-            const blob = state.pipelineLiveQueue.shift();
-            state.pipelineLivePlaying = true;
-            const url = URL.createObjectURL(blob);
-            state.pipelineLiveUrl = url;
-            el.pipelineLiveAudio.src = url;
-            el.pipelineLiveAudio.play().catch(() => {
-                playNextPipelineLiveBlob();
+        function enqueuePipelineLiveBlob(blob, endsSentence = true, timing = {}) {
+            if (!blob || !state.isRunning || state.monitorMode !== 'pipeline' || state.replayActive) return;
+            const lp = ensurePipelineLivePlayer();
+            lp.setVolume(1.0, false);
+            lp.enqueue(blob, {
+                endsSentence: Boolean(endsSentence),
+                srcStartSec: timing.srcStartSec,
+                srcEndSec: timing.srcEndSec,
+                speakerGapSec: timing.speakerGapSec,
             });
         }
-
-        el.pipelineLiveAudio.addEventListener('ended', () => playNextPipelineLiveBlob());
-        el.pipelineLiveAudio.addEventListener('error', () => playNextPipelineLiveBlob());
 
         // ---------- Run Reset & Metric Updates ----------
         function clearRunResults() {
@@ -1627,8 +1736,13 @@
                 return;
             }
             el.abPlayOriginalBtn.disabled = !hasOrig;
+            el.abPlayOriginalBtn.classList.toggle('hidden', !hasOrig);
+            el.abDownloadOriginalBtn.disabled = !hasOrig;
+            el.abDownloadOriginalBtn.classList.toggle('hidden', !hasOrig);
             el.abPlayPipelineBtn.disabled = !hasPipe;
+            el.abPlayPipelineBtn.classList.toggle('hidden', !hasPipe);
             el.abPlayGeminiBtn.disabled = !hasGem;
+            el.abPlayGeminiBtn.classList.toggle('hidden', !hasGem);
             const summaryBits = [];
             if (state.pipelineSegments.length > 0) {
                 summaryBits.push(`My Pipeline: ${state.pipelineSegments.length} seg · 1st audio ${el.pMetricTtfa.textContent} · ${el.pMetricCost.textContent}`);
@@ -1715,18 +1829,22 @@
             }
         }
 
-        // ---------- Live Microphone Capture (16kHz mono PCM16, 100ms chunks) ----------
-        async function startMicCapture() {
-            const deviceId = el.micSelect.value || undefined;
-            const stream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                    deviceId: deviceId ? { exact: deviceId } : undefined,
-                    echoCancellation: true,
-                    noiseSuppression: true,
-                    autoGainControl: true,
-                    channelCount: 1,
+        // ---------- Live Microphone / Tab-System Capture (16kHz mono PCM16, 100ms chunks) ----------
+        async function startLiveAudioCapture(preCaptured = null) {
+            const sourceKind = preCaptured ? preCaptured.source : (state.inputMode === 'system' ? 'system' : 'mic');
+            const capture = preCaptured || await window.AudioUtils.captureAudioStream({
+                source: sourceKind,
+                deviceId: sourceKind === 'mic' ? (el.micSelect.value || '') : '',
+                onEnded: () => {
+                    if (state.isRunning) {
+                        showToast('Shared audio stopped — finalizing comparison.');
+                        stopComparison();
+                    }
                 },
             });
+            state.audioCapture = capture;
+            state.lastCaptureSource = sourceKind;
+            const stream = capture.audioStream;
             state.micStream = stream;
 
             const ctx = window.AudioUtils.createAudioContext();
@@ -1739,15 +1857,25 @@
             source.connect(analyser);
             state.micAnalyser = analyser;
 
-            // Capture PCM via ScriptProcessorNode (universal across browsers, zero external worklet files)
-            const processor = ctx.createScriptProcessor(4096, 1, 1);
+            // Capture PCM via ScriptProcessorNode (2 inputs mixed to mono so stereo YouTube/system audio never drops a channel)
+            const processor = ctx.createScriptProcessor(4096, 2, 1);
             state.micProcessorNode = processor;
             state.pcmAccumulator = new Uint8Array(0);
             state.capturedMicChunks = [];
 
             processor.onaudioprocess = (ev) => {
                 if (!state.isRunning) return;
-                const inputFloat = ev.inputBuffer.getChannelData(0);
+                const chCount = ev.inputBuffer.numberOfChannels;
+                const ch0 = ev.inputBuffer.getChannelData(0);
+                let inputFloat = ch0;
+                if (chCount >= 2) {
+                    const ch1 = ev.inputBuffer.getChannelData(1);
+                    const mixed = new Float32Array(ch0.length);
+                    for (let i = 0; i < ch0.length; i++) {
+                        mixed[i] = (ch0[i] + ch1[i]) * 0.5;
+                    }
+                    inputFloat = mixed;
+                }
                 const pcm16 = downsampleFloat32ToPcm16(inputFloat, ctx.sampleRate, GEMINI_INPUT_SAMPLE_RATE);
                 if (pcm16.byteLength === 0) return;
 
@@ -1763,7 +1891,7 @@
                 state.pcmAccumulator = combined.subarray(offset);
             };
 
-            // Connect through zero-gain node so processor runs without echoing mic to speakers
+            // Connect through zero-gain node so processor runs without echoing audio to speakers
             const silentGain = ctx.createGain();
             silentGain.gain.value = 0;
             source.connect(processor);
@@ -1811,6 +1939,11 @@
                 state.micAudioCtx.close().catch(() => {});
                 state.micAudioCtx = null;
             }
+            if (state.audioCapture) {
+                const cap = state.audioCapture;
+                state.audioCapture = null;
+                cap.stop();
+            }
             if (state.micStream) {
                 state.micStream.getTracks().forEach((t) => t.stop());
                 state.micStream = null;
@@ -1819,7 +1952,9 @@
             if (state.capturedMicChunks.length > 0) {
                 const fullMicPcm = concatUint8Arrays(state.capturedMicChunks);
                 state.sourceWavBlob = pcm16ToWavBlob(fullMicPcm, GEMINI_INPUT_SAMPLE_RATE);
+                state.lastRunDurationSec = fullMicPcm.byteLength / (GEMINI_INPUT_SAMPLE_RATE * 2);
                 el.replayOriginalBtn.classList.remove('hidden');
+                el.downloadOriginalBtn.classList.remove('hidden');
                 el.rerunCapturedBtn.classList.remove('hidden');
             }
         }
@@ -1976,14 +2111,54 @@
                 return;
             }
 
+            // Acquire Tab/System audio immediately inside the user click gesture (before async WebSocket connects)
+            let preCapturedSystem = null;
+            if (!overridePcm && state.inputMode === 'system') {
+                try {
+                    preCapturedSystem = await window.AudioUtils.captureAudioStream({
+                        source: 'system',
+                        onEnded: () => {
+                            if (state.isRunning) {
+                                showToast('Shared audio stopped — finalizing comparison.');
+                                stopComparison();
+                            }
+                        },
+                    });
+                } catch (err) {
+                    if (err?.code === 'NO_SYSTEM_AUDIO' || err?.code === 'UNSUPPORTED_SYSTEM_AUDIO') {
+                        showGlobalBanner('warning', err.message);
+                    } else if (err?.name === 'NotAllowedError' || err?.name === 'AbortError') {
+                        showGlobalBanner('warning', 'Tab/system audio share was cancelled. Pick a tab (e.g. YouTube) and check "Share tab audio".');
+                    } else {
+                        showGlobalBanner('error', err?.message || 'Could not capture tab/system audio.');
+                    }
+                    return;
+                }
+
+                // Prevent Entire Screen capture from recording our own live TTS output into Original & STT
+                if (preCapturedSystem.displaySurface === 'monitor' && state.monitorMode !== 'mute') {
+                    applyMonitorMode('mute');
+                    showToast('Entire Screen shared — Live audio monitor auto-muted so translated audio is not recorded into Original.', 5000);
+                }
+            }
+
             clearRunResults();
+            state.audioCapture = preCapturedSystem;
+            state.lastRunSourceLabel = overridePcm
+                ? (state.lastCaptureSource === 'system' ? 'tab-system-audio' : 'live-microphone')
+                : (state.inputMode === 'file'
+                    ? (state.loadedFileName || 'audio-file')
+                    : (state.inputMode === 'system' ? 'tab-system-audio' : 'live-microphone'));
+            state.lastRunDurationSec = overridePcm
+                ? (overridePcm.byteLength / (GEMINI_INPUT_SAMPLE_RATE * 2))
+                : (state.inputMode === 'file' ? (state.loadedFileDurationSec || 0) : 0);
             state.isRunning = true;
             state.runStartedAt = performance.now();
 
             // Unlock audio playback inside user gesture
             state.geminiPlayer.unlock();
             state.geminiPlayer.setMuted(state.monitorMode !== 'gemini');
-            window.AudioUtils.unlockAudioElement(el.pipelineLiveAudio).catch(() => {});
+            ensurePipelineLivePlayer().unlock().catch(() => {});
 
             setStartButtonRunning(true);
 
@@ -1998,8 +2173,8 @@
             if (runPipeline) {
                 setPill(el.pipelineStatusPill, el.pipelineStatusText, 'warn', 'Connecting...');
                 const model = (el.translationModelInput.value || DEFAULT_TRANSLATION_MODEL).trim();
-                const bufferTimeoutMs = Number(el.bufferTimeoutSelect.value) || 6000;
-                const ttsService = el.ttsServiceSelect.value || 'elevenlabs';
+                const bufferTimeoutMs = Number(el.bufferTimeoutSelect.value) || 13000;
+                const ttsService = el.ttsServiceSelect.value || 'openai';
                 const voiceId = el.voiceSelect.value || '';
 
                 const pSess = new PersonalTranslatorSession({
@@ -2016,6 +2191,7 @@
                     sampleRate: GEMINI_INPUT_SAMPLE_RATE,
                     channels: 1,
                     translationModel: model,
+                    openaiTtsModel: state.serverConfig?.openai_tts_model || undefined,
                     bufferTimeoutMs,
                     onReady: () => {
                         setPill(el.pipelineStatusPill, el.pipelineStatusText, 'live', 'Live');
@@ -2028,7 +2204,7 @@
                         el.pipelineInterim.textContent = text || 'Listening...';
                         updatePipelineMetrics();
                     },
-                    onResult: ({ original, translation, audioBlob, metrics }) => {
+                    onResult: ({ original, translation, audioBlob, endsSentence, srcStartSec, srcEndSec, speakerGapSec, metrics }) => {
                         if (state.pFirstTranscriptAt === null) {
                             state.pFirstTranscriptAt = performance.now();
                         }
@@ -2060,13 +2236,18 @@
                             original,
                             translation,
                             blob: audioBlob,
+                            endsSentence: endsSentence !== undefined ? Boolean(endsSentence) : true,
                             cardEl: card,
                             playBtn,
                             ...metrics,
                         });
                         el.pipelineInterim.textContent = 'Listening...';
                         updatePipelineMetrics();
-                        enqueuePipelineLiveBlob(audioBlob);
+                        enqueuePipelineLiveBlob(audioBlob, endsSentence, {
+                            srcStartSec,
+                            srcEndSec,
+                            speakerGapSec,
+                        });
                     },
                     onWarning: (msg) => {
                         showToast(`Pipeline: ${msg}`);
@@ -2180,10 +2361,10 @@
                 } else if (state.inputMode === 'file') {
                     await streamPcmAtRealtime(state.loadedFilePcm, `Streaming ${state.loadedFileName} at 1x real-time...`);
                 } else {
-                    await startMicCapture();
+                    await startLiveAudioCapture(preCapturedSystem);
                 }
             } catch (err) {
-                showGlobalBanner('error', err?.message || 'Could not start audio input. Check microphone permissions.');
+                showGlobalBanner('error', err?.message || 'Could not start audio input. Check audio permissions.');
                 await stopComparison();
             }
         }
@@ -2240,15 +2421,22 @@
             el.startStopIcon.innerHTML = window.RTTheme.svg(running ? 'stop' : 'play', 16);
             el.startStopLabel.textContent = running
                 ? 'Stop comparison'
-                : (state.inputMode === 'file' ? 'Translate & compare' : 'Start live comparison');
+                : (state.inputMode === 'file'
+                    ? 'Translate & compare'
+                    : (state.inputMode === 'system' ? 'Share tab & compare' : 'Start live comparison'));
 
             el.sourceLang.disabled = running;
             el.targetLang.disabled = running;
             el.swapLangBtn.disabled = running;
             el.pickFileBtn.disabled = running;
+            el.micSelect.disabled = running;
             el.rerunCapturedBtn.disabled = running;
             document.querySelectorAll('[data-engine-mode], [data-input-mode]').forEach((b) => {
-                b.disabled = running;
+                if (b.dataset.inputMode === 'system' && !window.AudioUtils.supportsSystemAudioCapture()) {
+                    b.disabled = true;
+                } else {
+                    b.disabled = running;
+                }
             });
         }
 
@@ -2451,6 +2639,7 @@
                 el.fileTitle.textContent = file.name;
                 el.fileMeta.textContent = `${durationSec.toFixed(1)}s · 16 kHz PCM ready — click Translate & compare`;
                 el.replayOriginalBtn.classList.remove('hidden');
+                el.downloadOriginalBtn.classList.remove('hidden');
                 hideGlobalBanner();
                 showToast(`Loaded ${file.name} (${durationSec.toFixed(1)}s)`);
             } catch (err) {
@@ -2502,31 +2691,53 @@
             }
         });
 
+        function downloadOriginalAudio() {
+            if (!state.sourceWavBlob) {
+                showToast('No original audio available to download yet.');
+                return;
+            }
+            const url = URL.createObjectURL(state.sourceWavBlob);
+            const a = document.createElement('a');
+            const base = (state.lastRunSourceLabel || state.loadedFileName || (state.lastCaptureSource === 'system' ? 'tab-system-audio' : 'live-mic'))
+                .replace(/\.[^.]+$/, '')
+                .replace(/[^a-zA-Z0-9_-]+/g, '_');
+            a.href = url;
+            a.download = `original-${base}-${el.sourceLang.value}-16khz.wav`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            showToast('Downloaded original 16 kHz WAV audio.');
+        }
+
         el.replayOriginalBtn.addEventListener('click', () => {
             if (!state.sourceWavBlob) return;
             playReplayItems([{ blob: state.sourceWavBlob }], 'original', el.replayOriginalBtn, 'Play original');
         });
 
+        el.downloadOriginalBtn.addEventListener('click', downloadOriginalAudio);
+        el.abDownloadOriginalBtn.addEventListener('click', downloadOriginalAudio);
+
         el.abPlayOriginalBtn.addEventListener('click', () => {
             if (!state.sourceWavBlob) return;
-            playReplayItems([{ blob: state.sourceWavBlob }], 'ab-orig', el.abPlayOriginalBtn, '1. Original');
+            playReplayItems([{ blob: state.sourceWavBlob }], 'ab-orig', el.abPlayOriginalBtn, 'Original');
         });
 
         el.abPlayPipelineBtn.addEventListener('click', () => {
-            playReplayItems(state.pipelineSegments, 'ab-pipe', el.abPlayPipelineBtn, '2. My Pipeline');
+            playReplayItems(state.pipelineSegments, 'ab-pipe', el.abPlayPipelineBtn, 'My Pipeline');
         });
 
         el.abPlayGeminiBtn.addEventListener('click', () => {
             const blob = state.geminiFullWavBlob || state.geminiSession?.getFullAudioBlob();
             if (!blob) return;
-            playReplayItems([{ blob }], 'ab-gem', el.abPlayGeminiBtn, '3. Gemini Live');
+            playReplayItems([{ blob }], 'ab-gem', el.abPlayGeminiBtn, 'Gemini Live');
         });
 
         el.abExportJsonBtn.addEventListener('click', () => {
             const report = {
                 exportedAt: new Date().toISOString(),
-                inputFile: state.loadedFileName || 'live-microphone',
-                inputDurationSec: Number((state.loadedFileDurationSec || 0).toFixed(1)),
+                inputFile: state.lastRunSourceLabel || state.loadedFileName || (state.lastCaptureSource === 'system' ? 'tab-system-audio' : 'live-microphone'),
+                inputDurationSec: Number((state.lastRunDurationSec || state.loadedFileDurationSec || 0).toFixed(1)),
                 sourceLang: el.sourceLang.value,
                 targetLang: el.targetLang.value,
                 sharedContext: el.sharedContextInput.value.trim(),
@@ -2581,7 +2792,10 @@
         el.rerunCapturedBtn.addEventListener('click', () => {
             if (state.isRunning || state.capturedMicChunks.length === 0) return;
             const fullMicPcm = concatUint8Arrays(state.capturedMicChunks);
-            startComparison({ overridePcm: fullMicPcm, overrideLabel: 'Re-running last mic recording at 1x...' });
+            const label = state.lastCaptureSource === 'system'
+                ? 'Re-running last captured tab/system clip at 1x...'
+                : 'Re-running last mic recording at 1x...';
+            startComparison({ overridePcm: fullMicPcm, overrideLabel: label });
         });
 
         el.pipelineReplayAllBtn.addEventListener('click', () => {
@@ -2673,6 +2887,7 @@
                 waitForAuthReady().catch(() => null),
             ]);
 
+            state.serverConfig = cfg;
             state.user = user;
             state.keys = readLocalKeys();
             let activeProfileName = localStorage.getItem('rt_active_profile') || '';
@@ -2734,9 +2949,9 @@
             el.translationModelInput.value = savedModel || cfg?.translation_model || DEFAULT_TRANSLATION_MODEL;
 
             const savedTts = localStorage.getItem('rt_compare_tts');
-            if (savedTts && ['elevenlabs', 'openai', 'deepgram'].includes(savedTts)) {
+            if (savedTts && ['openai', 'elevenlabs', 'deepgram'].includes(savedTts)) {
                 el.ttsServiceSelect.value = savedTts;
-            } else if (!state.keys.elevenlabs && state.keys.openai) {
+            } else {
                 el.ttsServiceSelect.value = 'openai';
             }
             updatePipelineStackLabel();
@@ -2745,6 +2960,11 @@
             if (!state.keys.gemini) {
                 el.labSettingsPanel.classList.remove('hidden');
                 el.toggleSettingsBtn.setAttribute('aria-expanded', 'true');
+            }
+
+            if (!window.AudioUtils.supportsSystemAudioCapture() && el.systemInputBtn) {
+                el.systemInputBtn.disabled = true;
+                el.systemInputBtn.title = 'Tab / System audio capture requires Chrome or Edge on desktop';
             }
 
             applyEngineMode('both');

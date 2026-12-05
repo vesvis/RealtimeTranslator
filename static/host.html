@@ -515,7 +515,7 @@
 
                         <div class="config-summary-strip" id="configSummaryStrip">
                             <span id="configSummaryText">Turkish to English</span>
-                            <span class="badge-chip" id="configServiceSummary">ElevenLabs</span>
+                            <span class="badge-chip" id="configServiceSummary">OpenAI TTS</span>
                         </div>
 
                         <div class="config-body">
@@ -551,8 +551,8 @@
                                 <div>
                                     <label class="form-label" for="ttsService">Voice engine</label>
                                     <select id="ttsService" class="form-select">
-                                        <option value="elevenlabs">ElevenLabs (Best)</option>
-                                        <option value="openai">OpenAI (Standard)</option>
+                                        <option value="openai" selected>OpenAI TTS</option>
+                                        <option value="elevenlabs">ElevenLabs</option>
                                         <option value="deepgram">Deepgram</option>
                                         <option value="inworld">Inworld (Budget)</option>
                                     </select>
@@ -791,7 +791,7 @@
 
         // Application State
         const HOST_ROOM_STORAGE_KEY = 'rt_host_room';
-        let serverConfig = { host_login_required: true, tier: 'premium', tts_provider: 'elevenlabs' };
+        let serverConfig = { host_login_required: true, tier: 'premium', tts_provider: 'openai' };
         let broadcastState = 'idle'; // idle | connecting | live
         let userRequestedStop = false;
         let isMicMuted = false;
@@ -1950,10 +1950,13 @@
             await ensureHostRoom();
 
             const savedService = localStorage.getItem('rt_host_tts_service');
-            if (savedService) {
+            if (savedService && el.ttsService.querySelector(`option[value="${savedService}"]`)) {
                 el.ttsService.value = savedService;
-            } else if (serverConfig.tts_provider && el.ttsService.querySelector(`option[value="${serverConfig.tts_provider}"]`)) {
-                el.ttsService.value = serverConfig.tts_provider;
+            } else {
+                const defaultService = serverConfig.tts_provider || 'openai';
+                el.ttsService.value = el.ttsService.querySelector(`option[value="${defaultService}"]`)
+                    ? defaultService
+                    : 'openai';
             }
             updateConfigSummary();
 

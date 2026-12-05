@@ -1,0 +1,377 @@
+{
+  "schema_version": 1,
+  "description": "Shared cross-language TranslationBuffer and minimum-content test suite for server.py (Python) and static/js/personal-engine.js (JS).",
+  "cases": [
+    {
+      "id": "q1_risale_long_sov_sentence",
+      "description": "38-word Risale-i Nur Turkish SOV sentence with finals every 2.0s (12s total) and interims every 0.5s. Must stay intact or split ONLY after premature 6.5s window at a real comma (never prematurely at 6.5s / 16 words and never on 've').",
+      "watchdog_step_s": 0.25,
+      "end_t": 14.0,
+      "events": [
+        { "t": 0.5, "type": "interim", "text": "Kâinatta görünen", "speaker": 0, "start_s": 0.0, "end_s": 0.5 },
+        { "t": 1.0, "type": "interim", "text": "Kâinatta görünen bu muntazam", "speaker": 0, "start_s": 0.0, "end_s": 1.0 },
+        { "t": 1.5, "type": "interim", "text": "Kâinatta görünen bu muntazam faaliyet", "speaker": 0, "start_s": 0.0, "end_s": 1.5 },
+        { "t": 2.0, "type": "final", "text": "Kâinatta görünen bu muntazam faaliyet,", "speaker": 0, "start_s": 0.0, "end_s": 2.0 },
+
+        { "t": 2.5, "type": "interim", "text": "her şeyin bir", "speaker": 0, "start_s": 2.0, "end_s": 2.5 },
+        { "t": 3.0, "type": "interim", "text": "her şeyin bir mizan ve ölçü", "speaker": 0, "start_s": 2.0, "end_s": 3.0 },
+        { "t": 3.5, "type": "interim", "text": "her şeyin bir mizan ve ölçü ile", "speaker": 0, "start_s": 2.0, "end_s": 3.5 },
+        { "t": 4.0, "type": "final", "text": "her şeyin bir mizan ve ölçü ile yaratılması,", "speaker": 0, "start_s": 2.0, "end_s": 4.0 },
+
+        { "t": 4.5, "type": "interim", "text": "hiçbir zerrenin", "speaker": 0, "start_s": 4.0, "end_s": 4.5 },
+        { "t": 5.0, "type": "interim", "text": "hiçbir zerrenin başıboş bırakılmaması", "speaker": 0, "start_s": 4.0, "end_s": 5.0 },
+        { "t": 5.5, "type": "interim", "text": "hiçbir zerrenin başıboş bırakılmaması ve her", "speaker": 0, "start_s": 4.0, "end_s": 5.5 },
+        { "t": 6.0, "type": "final", "text": "hiçbir zerrenin başıboş bırakılmaması ve her mahlukun", "speaker": 0, "start_s": 4.0, "end_s": 6.0 },
+
+        { "t": 6.5, "type": "interim", "text": "en lüzumlu ihtiyaçlarının", "speaker": 0, "start_s": 6.0, "end_s": 6.5 },
+        { "t": 7.0, "type": "interim", "text": "en lüzumlu ihtiyaçlarının en münasip", "speaker": 0, "start_s": 6.0, "end_s": 7.0 },
+        { "t": 7.5, "type": "interim", "text": "en lüzumlu ihtiyaçlarının en münasip vakitte", "speaker": 0, "start_s": 6.0, "end_s": 7.5 },
+        { "t": 8.0, "type": "final", "text": "en lüzumlu ihtiyaçlarının en münasip vakitte verilmesi,", "speaker": 0, "start_s": 6.0, "end_s": 8.0 },
+
+        { "t": 8.5, "type": "interim", "text": "bizlere açıkça", "speaker": 0, "start_s": 8.0, "end_s": 8.5 },
+        { "t": 9.0, "type": "interim", "text": "bizlere açıkça gösteriyor ki", "speaker": 0, "start_s": 8.0, "end_s": 9.0 },
+        { "t": 9.5, "type": "interim", "text": "bizlere açıkça gösteriyor ki bu", "speaker": 0, "start_s": 8.0, "end_s": 9.5 },
+        { "t": 10.0, "type": "final", "text": "bizlere açıkça gösteriyor ki bu kâinatın", "speaker": 0, "start_s": 8.0, "end_s": 10.0 },
+
+        { "t": 10.5, "type": "interim", "text": "bir tek", "speaker": 0, "start_s": 10.0, "end_s": 10.5 },
+        { "t": 11.0, "type": "interim", "text": "bir tek Sâni-i", "speaker": 0, "start_s": 10.0, "end_s": 11.0 },
+        { "t": 11.5, "type": "interim", "text": "bir tek Sâni-i Hakîm'i", "speaker": 0, "start_s": 10.0, "end_s": 11.5 },
+        { "t": 12.0, "type": "final", "text": "bir tek Sâni-i Hakîm'i vardır.", "speaker": 0, "start_s": 10.0, "end_s": 12.0 }
+      ],
+      "expected_full_text": "Kâinatta görünen bu muntazam faaliyet, her şeyin bir mizan ve ölçü ile yaratılması, hiçbir zerrenin başıboş bırakılmaması ve her mahlukun en lüzumlu ihtiyaçlarının en münasip vakitte verilmesi, bizlere açıkça gösteriyor ki bu kâinatın bir tek Sâni-i Hakîm'i vardır.",
+      "invariants": {
+        "min_first_flush_t": 7.0,
+        "max_flushes": 2,
+        "forbid_split_before_tokens": ["ve"],
+        "intermediate_must_end_with_any": [",", ";", ":"],
+        "final_ends_sentence": true,
+        "final_min_t": 12.0,
+        "final_max_t": 14.0,
+        "speaker": 0
+      }
+    },
+    {
+      "id": "q1_non_split_conjunctions",
+      "description": "Part A verifies non-split words (ve, hem, namazdan sonra, bu sebep dolayısıyla) do NOT trigger a mid-phrase split even after clause_split_words (26) and clause_split_age_s (10.5s). Part B verifies true clause conjunction 'çünkü' DOES split cleanly once threshold is reached (and 've' later in the clause does not hijack it).",
+      "watchdog_step_s": 0.25,
+      "end_t": 27.0,
+      "events": [
+        { "t": 0.0, "type": "final", "text": "Öğrenciler dersten ve namazdan sonra avluda toplandılar", "speaker": 0, "start_s": 0.0, "end_s": 2.5 },
+        { "t": 0.5, "type": "interim", "text": "hem", "speaker": 0, "start_s": 2.5, "end_s": 2.6 },
+        { "t": 1.0, "type": "interim", "text": "hem risaleleri", "speaker": 0, "start_s": 2.5, "end_s": 2.7 },
+        { "t": 1.5, "type": "interim", "text": "hem risaleleri okudular", "speaker": 0, "start_s": 2.5, "end_s": 2.8 },
+        { "t": 2.0, "type": "interim", "text": "hem risaleleri okudular hem", "speaker": 0, "start_s": 2.5, "end_s": 2.9 },
+        { "t": 2.5, "type": "interim", "text": "hem risaleleri okudular hem bu sebep", "speaker": 0, "start_s": 2.5, "end_s": 3.0 },
+        { "t": 3.0, "type": "final", "text": "hem risaleleri okudular hem bu sebep dolayısıyla", "speaker": 0, "start_s": 3.0, "end_s": 5.5 },
+        { "t": 3.5, "type": "interim", "text": "akşam", "speaker": 0, "start_s": 5.5, "end_s": 5.6 },
+        { "t": 4.0, "type": "interim", "text": "akşam vaktinde", "speaker": 0, "start_s": 5.5, "end_s": 5.7 },
+        { "t": 4.5, "type": "interim", "text": "akşam vaktinde tekrar", "speaker": 0, "start_s": 5.5, "end_s": 5.8 },
+        { "t": 5.0, "type": "interim", "text": "akşam vaktinde tekrar bir araya", "speaker": 0, "start_s": 5.5, "end_s": 5.9 },
+        { "t": 5.5, "type": "interim", "text": "akşam vaktinde tekrar bir araya gelip", "speaker": 0, "start_s": 5.5, "end_s": 6.0 },
+        { "t": 6.0, "type": "final", "text": "akşam vaktinde tekrar bir araya gelip meseleyi", "speaker": 0, "start_s": 6.0, "end_s": 8.5 },
+        { "t": 6.5, "type": "interim", "text": "uzun", "speaker": 0, "start_s": 8.5, "end_s": 8.6 },
+        { "t": 7.0, "type": "interim", "text": "uzun uzun", "speaker": 0, "start_s": 8.5, "end_s": 8.7 },
+        { "t": 7.5, "type": "interim", "text": "uzun uzun müzakere", "speaker": 0, "start_s": 8.5, "end_s": 8.8 },
+        { "t": 8.0, "type": "interim", "text": "uzun uzun müzakere etmeye", "speaker": 0, "start_s": 8.5, "end_s": 8.9 },
+        { "t": 8.5, "type": "interim", "text": "uzun uzun müzakere etmeye devam", "speaker": 0, "start_s": 8.5, "end_s": 9.0 },
+        { "t": 9.0, "type": "final", "text": "uzun uzun müzakere etmeye devam ettiler", "speaker": 0, "start_s": 9.0, "end_s": 10.5 },
+        { "t": 9.5, "type": "interim", "text": "ve", "speaker": 0, "start_s": 10.5, "end_s": 10.6 },
+        { "t": 10.0, "type": "interim", "text": "ve dağıl", "speaker": 0, "start_s": 10.5, "end_s": 10.7 },
+        { "t": 10.5, "type": "interim", "text": "ve dağıldı", "speaker": 0, "start_s": 10.5, "end_s": 10.8 },
+        { "t": 11.0, "type": "final", "text": "ve dağıldılar.", "speaker": 0, "start_s": 10.5, "end_s": 11.0 },
+
+        { "t": 13.0, "type": "final", "text": "İnsan bu dünyada sadece zahiri sebeplere bakarak", "speaker": 0, "start_s": 13.0, "end_s": 15.0 },
+        { "t": 13.5, "type": "interim", "text": "hakiki", "speaker": 0, "start_s": 15.0, "end_s": 15.1 },
+        { "t": 14.0, "type": "interim", "text": "hakiki tesiri", "speaker": 0, "start_s": 15.0, "end_s": 15.2 },
+        { "t": 14.5, "type": "interim", "text": "hakiki tesiri onlara", "speaker": 0, "start_s": 15.0, "end_s": 15.3 },
+        { "t": 15.0, "type": "interim", "text": "hakiki tesiri onlara vermeye", "speaker": 0, "start_s": 15.0, "end_s": 15.4 },
+        { "t": 15.5, "type": "final", "text": "hakiki tesiri onlara vermeye çok çabuk meylediyor", "speaker": 0, "start_s": 15.5, "end_s": 17.5 },
+        { "t": 16.0, "type": "interim", "text": "çünkü", "speaker": 0, "start_s": 17.5, "end_s": 17.6 },
+        { "t": 16.5, "type": "interim", "text": "çünkü nefis", "speaker": 0, "start_s": 17.5, "end_s": 17.7 },
+        { "t": 17.0, "type": "interim", "text": "çünkü nefis daima", "speaker": 0, "start_s": 17.5, "end_s": 17.8 },
+        { "t": 17.5, "type": "interim", "text": "çünkü nefis daima gözle", "speaker": 0, "start_s": 17.5, "end_s": 17.9 },
+        { "t": 18.0, "type": "final", "text": "çünkü nefis daima gözle görünen perdelere takılıp", "speaker": 0, "start_s": 18.0, "end_s": 20.0 },
+        { "t": 18.5, "type": "interim", "text": "hakiki", "speaker": 0, "start_s": 20.0, "end_s": 20.1 },
+        { "t": 19.0, "type": "interim", "text": "hakiki faili", "speaker": 0, "start_s": 20.0, "end_s": 20.2 },
+        { "t": 19.5, "type": "interim", "text": "hakiki faili ve", "speaker": 0, "start_s": 20.0, "end_s": 20.3 },
+        { "t": 20.0, "type": "interim", "text": "hakiki faili ve yaratıcı", "speaker": 0, "start_s": 20.0, "end_s": 20.4 },
+        { "t": 20.5, "type": "final", "text": "hakiki faili ve yaratıcı kudreti çabucak unutuyor", "speaker": 0, "start_s": 20.5, "end_s": 22.5 },
+        { "t": 21.0, "type": "interim", "text": "ve", "speaker": 0, "start_s": 22.5, "end_s": 23.0 },
+        { "t": 21.5, "type": "interim", "text": "ve", "speaker": 0, "start_s": 22.5, "end_s": 23.2 },
+        { "t": 22.0, "type": "interim", "text": "ve gafil", "speaker": 0, "start_s": 22.5, "end_s": 23.5 },
+        { "t": 22.5, "type": "interim", "text": "ve gafil", "speaker": 0, "start_s": 22.5, "end_s": 23.7 },
+        { "t": 23.0, "type": "interim", "text": "ve gafil kalıyor", "speaker": 0, "start_s": 22.5, "end_s": 24.0 },
+        { "t": 23.5, "type": "interim", "text": "ve gafil kalıyor", "speaker": 0, "start_s": 22.5, "end_s": 24.2 },
+        { "t": 24.0, "type": "interim", "text": "ve gafil kalıyor", "speaker": 0, "start_s": 22.5, "end_s": 24.5 },
+        { "t": 24.5, "type": "interim", "text": "ve gafil kalıyor", "speaker": 0, "start_s": 22.5, "end_s": 24.8 },
+        { "t": 25.0, "type": "final", "text": "ve gafil kalıyor.", "speaker": 0, "start_s": 24.5, "end_s": 25.0 }
+      ],
+      "expected_flushes": [
+        {
+          "text": "Öğrenciler dersten ve namazdan sonra avluda toplandılar hem risaleleri okudular hem bu sebep dolayısıyla akşam vaktinde tekrar bir araya gelip meseleyi uzun uzun müzakere etmeye devam ettiler ve dağıldılar.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 11.0,
+          "max_t": 11.5
+        },
+        {
+          "text": "İnsan bu dünyada sadece zahiri sebeplere bakarak hakiki tesiri onlara vermeye çok çabuk meylediyor",
+          "ends_sentence": false,
+          "speaker": 0,
+          "min_t": 20.5,
+          "max_t": 24.0
+        },
+        {
+          "text": "çünkü nefis daima gözle görünen perdelere takılıp hakiki faili ve yaratıcı kudreti çabucak unutuyor ve gafil kalıyor.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 25.0,
+          "max_t": 25.5
+        }
+      ]
+    },
+    {
+      "id": "q1_true_clause_conjunctions_fakat_ama",
+      "description": "Verifies true clause conjunctions 'fakat' and 'ama' trigger clean clause splits once clause_split_words (26) or clause_split_age_s (10.5s) is reached.",
+      "watchdog_step_s": 0.25,
+      "end_t": 27.5,
+      "events": [
+        { "t": 0.0, "type": "final", "text": "Kâinattaki bütün varlıklar büyük bir intizam içinde", "speaker": 0, "start_s": 0.0, "end_s": 2.0 },
+        { "t": 0.5, "type": "interim", "text": "birbirine", "speaker": 0, "start_s": 2.0, "end_s": 2.1 },
+        { "t": 1.0, "type": "interim", "text": "birbirine yardım", "speaker": 0, "start_s": 2.0, "end_s": 2.2 },
+        { "t": 1.5, "type": "interim", "text": "birbirine yardım ederek", "speaker": 0, "start_s": 2.0, "end_s": 2.3 },
+        { "t": 2.0, "type": "interim", "text": "birbirine yardım ederek vazifelerini", "speaker": 0, "start_s": 2.0, "end_s": 2.4 },
+        { "t": 2.5, "type": "final", "text": "birbirine yardım ederek vazifelerini eksiksiz yerine getiriyor", "speaker": 0, "start_s": 2.5, "end_s": 4.5 },
+        { "t": 3.0, "type": "interim", "text": "fakat", "speaker": 0, "start_s": 4.5, "end_s": 4.6 },
+        { "t": 3.5, "type": "interim", "text": "fakat gaflet", "speaker": 0, "start_s": 4.5, "end_s": 4.7 },
+        { "t": 4.0, "type": "interim", "text": "fakat gaflet perdesi", "speaker": 0, "start_s": 4.5, "end_s": 4.8 },
+        { "t": 4.5, "type": "interim", "text": "fakat gaflet perdesi altındaki", "speaker": 0, "start_s": 4.5, "end_s": 4.9 },
+        { "t": 5.0, "type": "final", "text": "fakat gaflet perdesi altındaki gözler bu büyük", "speaker": 0, "start_s": 5.0, "end_s": 7.0 },
+        { "t": 5.5, "type": "interim", "text": "hikmeti", "speaker": 0, "start_s": 7.0, "end_s": 7.1 },
+        { "t": 6.0, "type": "interim", "text": "hikmeti ve", "speaker": 0, "start_s": 7.0, "end_s": 7.2 },
+        { "t": 6.5, "type": "interim", "text": "hikmeti ve rahmeti", "speaker": 0, "start_s": 7.0, "end_s": 7.3 },
+        { "t": 7.0, "type": "interim", "text": "hikmeti ve rahmeti hemen", "speaker": 0, "start_s": 7.0, "end_s": 7.4 },
+        { "t": 7.5, "type": "final", "text": "hikmeti ve rahmeti hemen fark edemiyor", "speaker": 0, "start_s": 7.5, "end_s": 9.5 },
+        { "t": 8.0, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 10.0 },
+        { "t": 8.5, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 10.2 },
+        { "t": 9.0, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 10.5 },
+        { "t": 9.5, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 10.8 },
+        { "t": 10.0, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 11.0 },
+        { "t": 10.5, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 11.2 },
+        { "t": 11.0, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 11.5 },
+        { "t": 11.5, "type": "interim", "text": "maalesef", "speaker": 0, "start_s": 9.5, "end_s": 11.8 },
+        { "t": 12.0, "type": "final", "text": "maalesef.", "speaker": 0, "start_s": 11.5, "end_s": 12.0 },
+
+        { "t": 14.0, "type": "final", "text": "Bir sanatkâr eserini yaparken her ince detayı", "speaker": 0, "start_s": 14.0, "end_s": 16.0 },
+        { "t": 14.5, "type": "interim", "text": "büyük", "speaker": 0, "start_s": 16.0, "end_s": 16.1 },
+        { "t": 15.0, "type": "interim", "text": "büyük bir", "speaker": 0, "start_s": 16.0, "end_s": 16.2 },
+        { "t": 15.5, "type": "interim", "text": "büyük bir dikkat", "speaker": 0, "start_s": 16.0, "end_s": 16.3 },
+        { "t": 16.0, "type": "interim", "text": "büyük bir dikkat ve özenle", "speaker": 0, "start_s": 16.0, "end_s": 16.4 },
+        { "t": 16.5, "type": "final", "text": "büyük bir dikkat ve özenle güzelce işliyor", "speaker": 0, "start_s": 16.5, "end_s": 18.5 },
+        { "t": 17.0, "type": "interim", "text": "ama", "speaker": 0, "start_s": 18.5, "end_s": 18.6 },
+        { "t": 17.5, "type": "interim", "text": "ama dikkatsiz", "speaker": 0, "start_s": 18.5, "end_s": 18.7 },
+        { "t": 18.0, "type": "interim", "text": "ama dikkatsiz bir", "speaker": 0, "start_s": 18.5, "end_s": 18.8 },
+        { "t": 18.5, "type": "interim", "text": "ama dikkatsiz bir seyirci", "speaker": 0, "start_s": 18.5, "end_s": 18.9 },
+        { "t": 19.0, "type": "final", "text": "ama dikkatsiz bir seyirci sadece dış görünüşe", "speaker": 0, "start_s": 19.0, "end_s": 21.0 },
+        { "t": 19.5, "type": "interim", "text": "bakıp", "speaker": 0, "start_s": 21.0, "end_s": 21.1 },
+        { "t": 20.0, "type": "interim", "text": "bakıp o derin", "speaker": 0, "start_s": 21.0, "end_s": 21.2 },
+        { "t": 20.5, "type": "interim", "text": "bakıp o derin sanatı", "speaker": 0, "start_s": 21.0, "end_s": 21.3 },
+        { "t": 21.0, "type": "interim", "text": "bakıp o derin sanatı görmeden", "speaker": 0, "start_s": 21.0, "end_s": 21.4 },
+        { "t": 21.5, "type": "final", "text": "bakıp o derin sanatı görmeden geçiyor", "speaker": 0, "start_s": 21.5, "end_s": 23.5 },
+        { "t": 22.0, "type": "interim", "text": "her", "speaker": 0, "start_s": 23.5, "end_s": 24.0 },
+        { "t": 22.5, "type": "interim", "text": "her", "speaker": 0, "start_s": 23.5, "end_s": 24.2 },
+        { "t": 23.0, "type": "interim", "text": "her zaman", "speaker": 0, "start_s": 23.5, "end_s": 24.5 },
+        { "t": 23.5, "type": "interim", "text": "her zaman", "speaker": 0, "start_s": 23.5, "end_s": 24.7 },
+        { "t": 24.0, "type": "interim", "text": "her zaman", "speaker": 0, "start_s": 23.5, "end_s": 25.0 },
+        { "t": 24.5, "type": "interim", "text": "her zaman", "speaker": 0, "start_s": 23.5, "end_s": 25.2 },
+        { "t": 25.0, "type": "interim", "text": "her zaman", "speaker": 0, "start_s": 23.5, "end_s": 25.5 },
+        { "t": 25.5, "type": "interim", "text": "her zaman", "speaker": 0, "start_s": 23.5, "end_s": 25.8 },
+        { "t": 26.0, "type": "final", "text": "her zaman.", "speaker": 0, "start_s": 25.5, "end_s": 26.0 }
+      ],
+      "expected_flushes": [
+        {
+          "text": "Kâinattaki bütün varlıklar büyük bir intizam içinde birbirine yardım ederek vazifelerini eksiksiz yerine getiriyor",
+          "ends_sentence": false,
+          "speaker": 0,
+          "min_t": 7.5,
+          "max_t": 11.0
+        },
+        {
+          "text": "fakat gaflet perdesi altındaki gözler bu büyük hikmeti ve rahmeti hemen fark edemiyor maalesef.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 12.0,
+          "max_t": 12.5
+        },
+        {
+          "text": "Bir sanatkâr eserini yaparken her ince detayı büyük bir dikkat ve özenle güzelce işliyor",
+          "ends_sentence": false,
+          "speaker": 0,
+          "min_t": 21.5,
+          "max_t": 25.0
+        },
+        {
+          "text": "ama dikkatsiz bir seyirci sadece dış görünüşe bakıp o derin sanatı görmeden geçiyor her zaman.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 26.0,
+          "max_t": 26.5
+        }
+      ]
+    },
+    {
+      "id": "q2_ordinals_and_abbreviations",
+      "description": "Turkish ordinals (19., 20.) and abbreviations (Hz., Prof., Dr.) must NOT break sentences mid-phrase during streaming or sentence extraction.",
+      "watchdog_step_s": 0.25,
+      "end_t": 12.0,
+      "events": [
+        { "t": 0.0, "type": "final", "text": "Risale-i Nur'un 19. Mektup kısmında Hz. Muhammed'in", "speaker": 0, "start_s": 0.0, "end_s": 1.5 },
+        { "t": 0.75, "type": "interim", "text": "mucizeleri", "speaker": 0, "start_s": 1.5, "end_s": 2.2 },
+        { "t": 1.5, "type": "final", "text": "mucizeleri anlatılır.", "speaker": 0, "start_s": 1.5, "end_s": 3.0 },
+
+        { "t": 6.0, "type": "final", "text": "Bu konu 20. yüzyılda Prof. Dr. Ahmet", "speaker": 0, "start_s": 6.0, "end_s": 7.5 },
+        { "t": 6.75, "type": "interim", "text": "Bey tarafından", "speaker": 0, "start_s": 7.5, "end_s": 8.2 },
+        { "t": 7.5, "type": "final", "text": "Bey tarafından incelendi.", "speaker": 0, "start_s": 7.5, "end_s": 9.0 }
+      ],
+      "expected_flushes": [
+        {
+          "text": "Risale-i Nur'un 19. Mektup kısmında Hz. Muhammed'in mucizeleri anlatılır.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 1.5,
+          "max_t": 4.5
+        },
+        {
+          "text": "Bu konu 20. yüzyılda Prof. Dr. Ahmet Bey tarafından incelendi.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 7.5,
+          "max_t": 11.0
+        }
+      ],
+      "single_sentence_checks": [
+        "Risale-i Nur'un 19. Mektup kısmında Hz. Muhammed'in mucizeleri anlatılır.",
+        "Bu konu 20. yüzyılda Prof. Dr. Ahmet Bey tarafından incelendi."
+      ]
+    },
+    {
+      "id": "q3_short_final_verb_not_dropped",
+      "description": "Short 1-2 word Turkish final verb sentences: merges with ongoing speech when speaker continues ('Hakikatine muhaliftir.'), and flushes cleanly after true silence >= 3s ('münasip düşmüyor.') without being dropped by has_minimum_content.",
+      "watchdog_step_s": 0.25,
+      "end_t": 11.5,
+      "events": [
+        { "t": 0.0, "type": "final", "text": "Hakikatine muhaliftir.", "speaker": 0, "start_s": 0.0, "end_s": 1.0 },
+        { "t": 0.5, "type": "interim", "text": "Çünkü bu mesele", "speaker": 0, "start_s": 1.1, "end_s": 1.6 },
+        { "t": 1.0, "type": "interim", "text": "Çünkü bu mesele insanın fıtratına", "speaker": 0, "start_s": 1.1, "end_s": 2.1 },
+        { "t": 1.5, "type": "interim", "text": "Çünkü bu mesele insanın fıtratına ve aklına", "speaker": 0, "start_s": 1.1, "end_s": 2.6 },
+        { "t": 1.75, "type": "final", "text": "Çünkü bu mesele insanın fıtratına ve aklına açıkça zıttır.", "speaker": 0, "start_s": 1.1, "end_s": 3.5 },
+
+        { "t": 6.0, "type": "final", "text": "münasip düşmüyor.", "speaker": 0, "start_s": 6.0, "end_s": 7.0 }
+      ],
+      "expected_flushes": [
+        {
+          "text": "Hakikatine muhaliftir. Çünkü bu mesele insanın fıtratına ve aklına açıkça zıttır.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 1.75,
+          "max_t": 4.5
+        },
+        {
+          "text": "münasip düşmüyor.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 8.0,
+          "max_t": 11.0
+        }
+      ]
+    },
+    {
+      "id": "timestamps_and_speaker_gap",
+      "description": "Two sentences with explicit ASR audio timestamps [0.0, 5.0] and [8.2, 13.0] separated by a 3.2s speaker silence gap. Verifies src_start_s, src_end_s, and speaker_gap_s >= 3.0.",
+      "watchdog_step_s": 0.25,
+      "end_t": 14.0,
+      "events": [
+        {
+          "t": 5.0,
+          "type": "final",
+          "text": "Bu kâinatta her şey büyük bir hikmet, mizan ve intizam ile yaratılmıştır.",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 5.0
+        },
+        {
+          "t": 13.0,
+          "type": "final",
+          "text": "İnsan aklı bu muazzam sanatı gördüğünde derin bir hayret ve takdir ile eğilir.",
+          "speaker": 0,
+          "start_s": 8.2,
+          "end_s": 13.0
+        }
+      ],
+      "expected_flushes": [
+        {
+          "text": "Bu kâinatta her şey büyük bir hikmet, mizan ve intizam ile yaratılmıştır.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 5.0,
+          "max_t": 5.5,
+          "src_start_s": 0.0,
+          "src_end_s": 5.0
+        },
+        {
+          "text": "İnsan aklı bu muazzam sanatı gördüğünde derin bir hayret ve takdir ile eğilir.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 13.0,
+          "max_t": 13.5,
+          "src_start_s": 8.2,
+          "src_end_s": 13.0,
+          "min_speaker_gap_s": 3.0,
+          "max_speaker_gap_s": 3.5
+        }
+      ]
+    }
+  ],
+  "minimum_content_cases": [
+    {
+      "text": "münasip düşmüyor.",
+      "expected": true,
+      "note": "Short 2-word Turkish final verb sentence must not be dropped"
+    },
+    {
+      "text": "Hakikatine muhaliftir.",
+      "expected": true,
+      "note": "Short 2-word Turkish final verb sentence must not be dropped"
+    },
+    {
+      "text": "Bu konu incelendi.",
+      "expected": true,
+      "note": "Standard 3-word sentence"
+    },
+    {
+      "text": "こんにちは世界",
+      "expected": true,
+      "note": "No-space CJK script with >= 4 content characters"
+    },
+    {
+      "text": "uh",
+      "expected": false,
+      "note": "Pure single-token verbal filler"
+    },
+    {
+      "text": "...",
+      "expected": false,
+      "note": "Punctuation-only ellipsis"
+    },
+    {
+      "text": "",
+      "expected": false,
+      "note": "Empty string"
+    },
+    {
+      "text": "   ",
+      "expected": false,
+      "note": "Whitespace-only string"
+    }
+  ]
+}

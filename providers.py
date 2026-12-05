@@ -3,7 +3,7 @@ Provider tiers for Realtime Translator.
 
 One environment variable picks the whole stack so quality and cost can be compared:
 
-    TRANSLATOR_TIER=premium   Deepgram Nova-3  ->  gpt-6.1-terra  ->  ElevenLabs
+    TRANSLATOR_TIER=premium   Deepgram Nova-3  ->  gpt-6.1-terra  ->  OpenAI
     TRANSLATOR_TIER=budget    Soniox           ->  gpt-6-luna     ->  Inworld
 
 Each part can also be overridden on its own (to test one change at a time):
@@ -59,7 +59,7 @@ async def close_http_client() -> None:
 # ============== Tier selection ==============
 
 TIERS = {
-    "premium": {"stt": "deepgram", "translation_model": "gpt-6.1-terra", "tts": "elevenlabs"},
+    "premium": {"stt": "deepgram", "translation_model": "gpt-6.1-terra", "tts": "openai"},
     "budget": {"stt": "soniox", "translation_model": "gpt-6-luna", "tts": "inworld"},
 }
 
@@ -88,6 +88,15 @@ if TTS_PROVIDER not in ("elevenlabs", "inworld", "openai", "deepgram"):
     TTS_PROVIDER = TIERS[TIER]["tts"]
 
 # Model ids (override to try others, e.g. ELEVENLABS_MODEL=eleven_v4_turbo for 90+ languages)
+OPENAI_TTS_MODEL = _env("OPENAI_TTS_MODEL", "gpt-4o-mini-tts")
+OPENAI_TTS_FALLBACK_MODEL = _env("OPENAI_TTS_FALLBACK_MODEL", "tts-1")
+OPENAI_TTS_INSTRUCTIONS = _env(
+    "OPENAI_TTS_INSTRUCTIONS",
+    "Voice Affect: Warm, clear, resonant broadcast studio microphone with zero background noise.\n"
+    "Tone: Calm, dignified simultaneous conference interpreter delivering a live lecture.\n"
+    "Pacing: Deliberate, unhurried, steady narration cadence; articulate every word calmly without rushing.\n"
+    "Pauses: Smooth connected phrasing with brief, natural breaths at punctuation.",
+)
 ELEVENLABS_MODEL = _env("ELEVENLABS_MODEL", "eleven_flash_v2_5")
 _VALID_ELEVENLABS_MP3_FORMATS = frozenset({
     "mp3_22050_32",
@@ -128,6 +137,7 @@ def describe() -> dict:
         "stt_provider": STT_PROVIDER,
         "translation_model": TRANSLATION_MODEL,
         "tts_provider": TTS_PROVIDER,
+        "openai_tts_model": OPENAI_TTS_MODEL,
     }
 
 
@@ -142,7 +152,7 @@ def _quirks_for(model: str) -> dict:
         newer = bool(re.match(r"^(gpt-[5-9]|o\d)", model))
         _model_quirks[model] = {
             "temperature": True,
-            "max_key": "max_tokens",
+            "max_key": "max_completion_tokens" if newer else "max_tokens",
             # Newer models reason by default (slow); "none" keeps live translation fast.
             "reasoning": newer,
         }
@@ -267,6 +277,9 @@ def _result(status: str, message: str) -> dict:
 async def test_key(service: str, key: str) -> dict:
     """Check one API key with the cheapest possible real request. Never logs the key."""
     key = (key or "").strip()
+    if len(key) >= 2 and key[0] == key[-1] and key[0] in ("'", '"'):
+        key = key[1:-1].strip()
+    key = re.sub(r"^(?:Token|Bearer)\s+", "", key, flags=re.IGNORECASE).strip()
     if not key:
         return _result("invalid", "Paste your key first.")
     if len(key) > 512 or any(c.isspace() for c in key):
@@ -395,6 +408,8 @@ class SonioxConnection:
         self._closed = False  # True once the socket is known dead/closed
         self._final_text = ""
         self._final_speaker: Optional[int] = None
+        self._final_start_s: Optional[float] = None
+        self._final_end_s: Optional[float] = None
         self._confidences: List[float] = []
         self._last_interim = ""
 
@@ -549,9 +564,21 @@ class SonioxConnection:
             return
         confidence = (sum(self._confidences) / len(self._confidences)) if self._confidences else 1.0
         speaker = self._final_speaker
-        alt = SimpleNamespace(transcript=text, confidence=confidence, speaker=speaker,
-                              words=[SimpleNamespace(speaker=speaker)])
-        result = SimpleNamespace(channel=SimpleNamespace(alternatives=[alt]), is_final=is_final)
+        start_s = self._final_start_s if is_final else None
+        end_s = self._final_end_s if is_final else None
+        duration_s = max(0.0, end_s - start_s) if (start_s is not None and end_s is not None) else None
+        alt = SimpleNamespace(
+            transcript=text,
+            confidence=confidence,
+            speaker=speaker,
+            words=[SimpleNamespace(speaker=speaker, start=start_s, end=end_s)],
+        )
+        result = SimpleNamespace(
+            channel=SimpleNamespace(alternatives=[alt]),
+            is_final=is_final,
+            start=start_s,
+            duration=duration_s,
+        )
         try:
             await self._handler(self, result)
         except Exception as e:
@@ -562,6 +589,8 @@ class SonioxConnection:
         self._final_text = ""
         await self._emit(text, True)
         self._confidences = []
+        self._final_start_s = None
+        self._final_end_s = None
         self._last_interim = ""
 
     async def _read_loop(self):
@@ -610,6 +639,16 @@ class SonioxConnection:
                         await self._flush()  # speaker changed - close the previous speaker's text
                     if speaker is not None:
                         self._final_speaker = speaker
+                    start_ms = tok.get("start_ms")
+                    end_ms = tok.get("end_ms")
+                    if isinstance(start_ms, (int, float)):
+                        tok_start_s = float(start_ms) / 1000.0
+                        if self._final_start_s is None or tok_start_s < self._final_start_s:
+                            self._final_start_s = tok_start_s
+                    if isinstance(end_ms, (int, float)):
+                        tok_end_s = float(end_ms) / 1000.0
+                        if self._final_end_s is None or tok_end_s > self._final_end_s:
+                            self._final_end_s = tok_end_s
                     if isinstance(tok.get("confidence"), (int, float)):
                         self._confidences.append(float(tok["confidence"]))
                     self._final_text += text
@@ -651,6 +690,41 @@ class SonioxConnection:
                 await self._flush()
 
 
+# ============== TTS retry helpers ==============
+
+_TTS_RETRY_BACKOFFS: Tuple[float, ...] = (0.6, 1.4)
+_NON_RETRYABLE_429_MARKERS: Tuple[str, ...] = ("insufficient_quota", "credit_balance_exhausted")
+
+
+def is_retryable_tts_status(status_code: Optional[int], body_text: str = "") -> bool:
+    """Return True only for transient 5xx or non-quota 429 HTTP statuses."""
+    if not isinstance(status_code, int):
+        return False
+    if status_code == 429:
+        lower = (body_text or "").lower()
+        return not any(marker in lower for marker in _NON_RETRYABLE_429_MARKERS)
+    return 500 <= status_code < 600
+
+
+def is_retryable_tts_exception(exc: Exception) -> bool:
+    """Return True for transient network/timeout errors or retryable HTTP status exceptions."""
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        body = ""
+        resp = getattr(exc, "response", None)
+        if resp is not None:
+            try:
+                body = resp.text or ""
+            except Exception:
+                body = ""
+        if not body:
+            body = str(exc)
+        return is_retryable_tts_status(status, body)
+    if isinstance(exc, (httpx.TransportError, asyncio.TimeoutError, TimeoutError, ConnectionError)):
+        return True
+    return type(exc).__name__ in ("APIConnectionError", "APITimeoutError")
+
+
 # ============== Text-to-speech: ElevenLabs (REST) ==============
 
 _BREAK_TAG = re.compile(r"\s*<break[^>]*/>\s*")
@@ -658,7 +732,8 @@ _ELEVENLABS_VOICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 async def elevenlabs_tts(api_key: str, voice_id: str, text: str, speed: float = 1.0,
-                         language_code: Optional[str] = None, model: Optional[str] = None) -> Optional[bytes]:
+                         language_code: Optional[str] = None, model: Optional[str] = None,
+                         previous_text: Optional[str] = None) -> Optional[bytes]:
     """Generate MP3 speech with ElevenLabs using the configured model."""
     if not voice_id or not _ELEVENLABS_VOICE_ID_RE.match(voice_id):
         print("⚠️  ElevenLabs TTS Error: invalid voice_id")
@@ -668,7 +743,7 @@ async def elevenlabs_tts(api_key: str, voice_id: str, text: str, speed: float = 
     voice_settings = {"stability": 0.5, "similarity_boost": 0.75}
     if v3_or_v4:
         # These models take no SSML break tags and no speed setting.
-        text = _BREAK_TAG.sub(" ... ", text).strip()
+        text = _BREAK_TAG.sub(" ", text).strip()
     else:
         voice_settings["speed"] = max(0.7, min(1.2, speed))
 
@@ -676,23 +751,37 @@ async def elevenlabs_tts(api_key: str, voice_id: str, text: str, speed: float = 
     english_only = model in ("eleven_turbo_v2", "eleven_flash_v2", "eleven_monolingual_v1")
     if language_code and not english_only and "multilingual_v2" not in model:
         body["language_code"] = language_code
+    if previous_text and not v3_or_v4:
+        prev_clean = re.sub(r"\s+", " ", previous_text).strip()[-250:]
+        if prev_clean:
+            body["previous_text"] = prev_clean
 
-    try:
-        client = get_http_client()
-        r = await client.post(
-            f"{ELEVENLABS_BASE_URL}/v1/text-to-speech/{voice_id}",
-            params={"output_format": ELEVENLABS_OUTPUT_FORMAT},
-            headers={"xi-api-key": api_key},
-            json=body,
-            timeout=30.0,
-        )
-        if r.status_code != 200:
+    client = get_http_client()
+    for attempt in range(len(_TTS_RETRY_BACKOFFS) + 1):
+        try:
+            r = await client.post(
+                f"{ELEVENLABS_BASE_URL}/v1/text-to-speech/{voice_id}",
+                params={"output_format": ELEVENLABS_OUTPUT_FORMAT},
+                headers={"xi-api-key": api_key},
+                json=body,
+                timeout=30.0,
+            )
+            if r.status_code == 200:
+                return r.content
+            if attempt < len(_TTS_RETRY_BACKOFFS) and is_retryable_tts_status(r.status_code, r.text):
+                await asyncio.sleep(_TTS_RETRY_BACKOFFS[attempt])
+                continue
             print(f"ElevenLabs TTS Error ({model}): HTTP {r.status_code}")
             return None
-        return r.content
-    except Exception as e:
-        print(f"ElevenLabs TTS Error ({model}): {type(e).__name__}")
-        return None
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            if attempt < len(_TTS_RETRY_BACKOFFS) and is_retryable_tts_exception(e):
+                await asyncio.sleep(_TTS_RETRY_BACKOFFS[attempt])
+                continue
+            print(f"ElevenLabs TTS Error ({model}): {type(e).__name__}")
+            return None
+    return None
 
 
 async def fetch_elevenlabs_voices(api_key: str) -> List[dict]:
@@ -793,45 +882,59 @@ async def inworld_tts(api_key: str, voice_id: str, text: str, language: Optional
                       speaking_rate: float = 1.0, model: Optional[str] = None) -> Optional[bytes]:
     """Generate MP3 speech with Inworld."""
     model = model or INWORLD_MODEL
-    # Plain text only: section markers and line breaks become pauses in punctuation.
-    text = re.sub(r"\s*\|\|\s*", " ... ", text)
+    # Plain text only: strip any legacy section markers cleanly.
+    text = re.sub(r"\s*\|\|\s*", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
     if not text:
         return None
 
     audio = b""
-    try:
-        client = get_http_client()
-        for piece in _split_for_tts(text, INWORLD_MAX_CHARS):
-            body = {
-                "text": piece,
-                "voiceId": voice_id or INWORLD_DEFAULT_VOICE,
-                "modelId": model,
-                "audioConfig": {
-                    "audioEncoding": "MP3",
-                    "speakingRate": max(0.5, min(1.5, speaking_rate)),
-                },
-            }
-            if language:
-                body["language"] = language
-            r = await client.post(
-                f"{INWORLD_BASE_URL}/tts/v1/voice",
-                headers={"Authorization": f"Basic {api_key}", "Content-Type": "application/json"},
-                json=body,
-                timeout=30.0,
-            )
-            if r.status_code != 200:
+    client = get_http_client()
+    for piece in _split_for_tts(text, INWORLD_MAX_CHARS):
+        body = {
+            "text": piece,
+            "voiceId": voice_id or INWORLD_DEFAULT_VOICE,
+            "modelId": model,
+            "audioConfig": {
+                "audioEncoding": "MP3",
+                "speakingRate": max(0.5, min(1.5, speaking_rate)),
+            },
+        }
+        if language:
+            body["language"] = language
+        piece_audio: Optional[bytes] = None
+        for attempt in range(len(_TTS_RETRY_BACKOFFS) + 1):
+            try:
+                r = await client.post(
+                    f"{INWORLD_BASE_URL}/tts/v1/voice",
+                    headers={"Authorization": f"Basic {api_key}", "Content-Type": "application/json"},
+                    json=body,
+                    timeout=30.0,
+                )
+                if r.status_code == 200:
+                    content = r.json().get("audioContent")
+                    if not content:
+                        print(f"Inworld TTS Error ({model}): response had no audioContent")
+                        return None
+                    piece_audio = base64.b64decode(content)
+                    break
+                if attempt < len(_TTS_RETRY_BACKOFFS) and is_retryable_tts_status(r.status_code, r.text):
+                    await asyncio.sleep(_TTS_RETRY_BACKOFFS[attempt])
+                    continue
                 print(f"Inworld TTS Error ({model}): HTTP {r.status_code}")
                 return None
-            content = r.json().get("audioContent")
-            if not content:
-                print(f"Inworld TTS Error ({model}): response had no audioContent")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                if attempt < len(_TTS_RETRY_BACKOFFS) and is_retryable_tts_exception(e):
+                    await asyncio.sleep(_TTS_RETRY_BACKOFFS[attempt])
+                    continue
+                print(f"Inworld TTS Error ({model}): {type(e).__name__}")
                 return None
-            audio += base64.b64decode(content)
-        return audio or None
-    except Exception as e:
-        print(f"Inworld TTS Error ({model}): {type(e).__name__}")
-        return None
+        if piece_audio is None:
+            return None
+        audio += piece_audio
+    return audio or None
 
 
 async def inworld_voices(api_key: Optional[str]) -> List[Tuple[str, str, str]]:

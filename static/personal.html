@@ -296,8 +296,8 @@
                     <div>
                         <label class="form-label" for="ttsService">Voice engine</label>
                         <select id="ttsService" class="form-select">
-                            <option value="elevenlabs">ElevenLabs (Best)</option>
-                            <option value="openai">OpenAI (Standard)</option>
+                            <option value="openai" selected>OpenAI TTS</option>
+                            <option value="elevenlabs">ElevenLabs</option>
                             <option value="deepgram">Deepgram</option>
                         </select>
                     </div>
@@ -396,9 +396,9 @@
             fetchVoices,
         } from '/static/js/personal-engine.js';
 
-        const MAX_AUDIO_QUEUE = 10;
+        const MAX_AUDIO_QUEUE = 24;
         const VU_CELLS = 10;
-        const VALID_TTS_SERVICES = ['elevenlabs', 'openai', 'deepgram'];
+        const VALID_TTS_SERVICES = ['openai', 'elevenlabs', 'deepgram'];
 
         const el = {
             errorBanner: document.getElementById('errorBanner'),
@@ -471,9 +471,8 @@
         let wakeLockSentinel = null;
         let toastTimer = null;
 
-        let audioQueue = [];
-        let isPlayingAudio = false;
-        let currentObjectUrl = null;
+        let audioPlayer = null;
+        let serverConfig = null;
         let draftEntryEl = null;
         let autoScroll = true;
 
@@ -516,11 +515,11 @@
         let cloudSyncDone = false;
         let cloudSyncPromise = null;
 
-        function normalizeTtsService(saved, keys) {
+        function normalizeTtsService(saved, _keys) {
             if (saved && VALID_TTS_SERVICES.includes(saved)) {
                 return saved;
             }
-            return hasUsableKey(keys?.elevenlabs) ? 'elevenlabs' : 'openai';
+            return 'openai';
         }
 
         function showToast(msg) {
@@ -579,6 +578,7 @@
             el.muteIcon.innerHTML = window.RTTheme.svg(isAudioMuted ? 'volume-x' : 'volume', 16);
             el.muteLabel.textContent = isAudioMuted ? 'Muted' : 'Audio';
             el.audio.muted = isAudioMuted;
+            if (audioPlayer) audioPlayer.setVolume(1.0, isAudioMuted);
             if (session) session.setMuted(isAudioMuted);
             if (isAudioMuted) stopAudioPlayback();
         }
@@ -748,76 +748,54 @@
             } catch {}
         }
 
-        // ---------- Audio Playback ----------
-        function cleanupCurrentAudio() {
-            if (currentObjectUrl) {
-                URL.revokeObjectURL(currentObjectUrl);
-                currentObjectUrl = null;
-            }
+        // ---------- Audio Playback (Adaptive Gapless Pitch-Preserved Playout) ----------
+        function ensureAudioPlayer() {
+            if (audioPlayer) return audioPlayer;
+            audioPlayer = new AudioUtils.AdaptiveAudioPlayer({
+                primaryAudioEl: el.audio,
+                maxQueueSize: MAX_AUDIO_QUEUE,
+                minChunksBeforeStart: 2,
+                initialBufferSec: 10.5,
+                maxStartupHoldMs: 12000,
+                targetDelaySec: 16.0,
+                minPlaybackRate: 1.0,
+                maxPlaybackRate: 1.07,
+                maxExtraSentenceBreathMs: 500,
+                onAutoplayBlocked: () => {
+                    showToast('Audio blocked by browser — tap Audio or restart to enable sound.');
+                },
+            });
+            audioPlayer.setVolume(1.0, isAudioMuted);
+            return audioPlayer;
         }
 
         function stopAudioPlayback() {
-            audioQueue = [];
-            isPlayingAudio = false;
-            try {
-                el.audio.pause();
-                el.audio.removeAttribute('src');
-                el.audio.load();
-            } catch {}
-            cleanupCurrentAudio();
+            if (audioPlayer) {
+                audioPlayer.stop({ resetCushion: true });
+            } else {
+                try {
+                    el.audio.pause();
+                    el.audio.removeAttribute('src');
+                    el.audio.load();
+                } catch {}
+            }
         }
 
-        function enqueueAudio(audioBlob, translatedText, originalText) {
+        function enqueueAudio(audioBlob, translatedText, originalText, endsSentence = true, timing = {}) {
             finalizeTranscriptPair(originalText, translatedText);
             if (isAudioMuted || !(audioBlob instanceof Blob) || audioBlob.size === 0) return;
 
-            if (audioQueue.length >= MAX_AUDIO_QUEUE) audioQueue.shift();
-            audioQueue.push(audioBlob);
-            if (!isPlayingAudio) playNextAudio();
+            const player = ensureAudioPlayer();
+            player.setVolume(1.0, isAudioMuted);
+            player.enqueue(audioBlob, {
+                text: translatedText,
+                original: originalText,
+                endsSentence: Boolean(endsSentence),
+                srcStartSec: timing.srcStartSec,
+                srcEndSec: timing.srcEndSec,
+                speakerGapSec: timing.speakerGapSec,
+            });
         }
-
-        function playNextAudio() {
-            if (isPlayingAudio || isAudioMuted || audioQueue.length === 0) return;
-            const blob = audioQueue.shift();
-            isPlayingAudio = true;
-
-            let url;
-            try { url = URL.createObjectURL(blob); } catch {
-                isPlayingAudio = false;
-                playNextAudio();
-                return;
-            }
-
-            cleanupCurrentAudio();
-            currentObjectUrl = url;
-            el.audio.src = url;
-            el.audio.muted = isAudioMuted;
-
-            const p = el.audio.play();
-            if (p && typeof p.catch === 'function') {
-                p.catch((err) => {
-                    cleanupCurrentAudio();
-                    isPlayingAudio = false;
-                    if (err && err.name === 'NotAllowedError') {
-                        showToast('Audio blocked by browser — tap Audio or restart to enable sound.');
-                    } else {
-                        playNextAudio();
-                    }
-                });
-            }
-        }
-
-        el.audio.addEventListener('ended', () => {
-            cleanupCurrentAudio();
-            isPlayingAudio = false;
-            playNextAudio();
-        });
-
-        el.audio.addEventListener('error', () => {
-            cleanupCurrentAudio();
-            isPlayingAudio = false;
-            playNextAudio();
-        });
 
         // ---------- Transcript History & Tabletop Mirror ----------
         function removeEmptyPlaceholder() {
@@ -956,7 +934,7 @@
             hideError();
 
             // Unlock audio playback and AudioContext synchronously within the user click gesture
-            if (!isAudioMuted) AudioUtils.unlockAudioElement(el.audio);
+            if (!isAudioMuted) ensureAudioPlayer().unlock();
             try {
                 if (!audioContext || audioContext.state === 'closed') {
                     audioContext = AudioUtils.createAudioContext();
@@ -1003,6 +981,9 @@
                     }
                 });
                 micStream = audioCapture.audioStream;
+                if (source === 'system' && audioCapture.displaySurface === 'monitor' && !isAudioMuted) {
+                    showToast('Entire Screen audio can feed translated speech back in — share a single browser tab (e.g. YouTube) or mute playback.');
+                }
                 if (source === 'mic') await refreshMicList();
 
                 let ttsService = el.ttsService.value;
@@ -1012,6 +993,9 @@
                 }
 
                 const activeCtxCfg = getActiveContextConfig();
+                const savedModelOverride = (localStorage.getItem('rt_personal_translation_model') || '').trim();
+                const activeTranslationModel = savedModelOverride || serverConfig?.translation_model || null;
+                const activeOpenaiTtsModel = serverConfig?.openai_tts_model || undefined;
                 const activeSession = new PersonalTranslatorSession({
                     keys,
                     sourceLang: el.sourceLang.value,
@@ -1021,6 +1005,8 @@
                     context: activeCtxCfg.context,
                     sttKeywords: activeCtxCfg.keywords,
                     muted: isAudioMuted,
+                    translationModel: activeTranslationModel,
+                    openaiTtsModel: activeOpenaiTtsModel,
                     onReady: () => {
                         if (session !== activeSession) return;
                         beginRecording();
@@ -1030,9 +1016,13 @@
                         if (modeState === 'connecting') beginRecording();
                         updateInterimTranscript(text, Boolean(isInterim), Boolean(isBuffering));
                     },
-                    onResult: ({ original, translation, audioBlob }) => {
+                    onResult: ({ original, translation, audioBlob, endsSentence, srcStartSec, srcEndSec, speakerGapSec }) => {
                         if (session !== activeSession) return;
-                        enqueueAudio(audioBlob, translation, original);
+                        enqueueAudio(audioBlob, translation, original, endsSentence, {
+                            srcStartSec,
+                            srcEndSec,
+                            speakerGapSec,
+                        });
                     },
                     onWarning: (message) => {
                         if (session !== activeSession) return;
@@ -1210,7 +1200,7 @@
             isAudioMuted = !isAudioMuted;
             localStorage.setItem('rt_personal_muted', isAudioMuted ? '1' : '0');
             applyMuteUI();
-            if (!isAudioMuted) AudioUtils.unlockAudioElement(el.audio);
+            if (!isAudioMuted) ensureAudioPlayer().unlock();
             if (modeState === 'listening') updateControlUI();
         });
 
@@ -1286,6 +1276,9 @@
             updateAudioSourceUI();
             applyMuteUI();
             populateLanguages();
+            fetch('/api/config').then((r) => (r.ok ? r.json() : null)).then((cfg) => {
+                if (cfg) serverConfig = cfg;
+            }).catch(() => {});
             await refreshMicList();
 
             let lastSyncedUid = null;

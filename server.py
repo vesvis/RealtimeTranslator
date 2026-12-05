@@ -26,14 +26,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Dict, List, Optional, Set, Tuple
 from dataclasses import dataclass, field
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Header, Request
 from fastapi.responses import JSONResponse, HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
 
-from deepgram import DeepgramClient, LiveTranscriptionEvents, LiveOptions
+from deepgram import DeepgramClient, DeepgramClientOptions, LiveTranscriptionEvents, LiveOptions
 from openai import AsyncOpenAI
 
 
@@ -82,7 +82,9 @@ WS_CONFIG_TIMEOUT = 10.0
 MAX_CONTEXT_CHARS = 8000
 MAX_PROFILE_NAME_CHARS = 120
 MAX_STT_KEYWORDS = 400
-MAX_DEEPGRAM_KEYTERMS = 100
+MAX_DEEPGRAM_KEYTERMS = 50
+MAX_DEEPGRAM_KEYTERM_EST_TOKENS = 280
+MAX_DEEPGRAM_KEYTERM_QUERY_CHARS = 1400
 MAX_STT_TERM_CHARS = 80
 MAX_SPEAKERS = 10
 MAX_SESSION_NAME_CHARS = 80
@@ -96,19 +98,46 @@ OPENAI_VOICE_IDS = {"alloy", "echo", "fable", "onyx", "nova", "shimmer", "ash", 
 
 SESSION_ID_RE = re.compile(r"^\d{6}$")
 ELEVENLABS_VOICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-# Sentence splitter: ASCII terminators require whitespace/end (avoids splitting 3.14);
+# Sentence splitter: ASCII terminators require whitespace/end (avoids splitting 3.14),
+# skips ordinals (\d+\. followed by whitespace, e.g. "19. Mektup") and common abbreviations
+# (Hz., Dr., Prof., vb., vs., a.s.m., a.s., r.a., s.a.v., Mr., Mrs., Ms., St.);
 # CJK/Arabic/Devanagari terminators split immediately without requiring whitespace.
+_ABBREV_LOOKBEHIND = (
+    r"(?<!\b(?:[Hh][Zz]|[Dd][Rr]|[Vv][Bb]|[Vv][Ss]|[Mm][Rr]|[Mm][Ss]|[Ss][Tt]))"
+    r"(?<!\b(?:[Mm][Rr][Ss]|[Aa]\.[Ss]|[Rr]\.[Aa]))"
+    r"(?<!\b[Pp][Rr][Oo][Ff])"
+    r"(?<!\b(?:[Aa]\.[Ss]\.[Mm]|[Ss]\.[Aa]\.[Vv]))"
+)
+_SENTENCE_TERM = (
+    rf"(?:[!?]+(?=\s|$)|{_ABBREV_LOOKBEHIND}(?:(?<!\d)\.(?=\s|$)|\.(?=$)|\.{{2,}}(?=\s|$))|[。？！؟।]+)"
+)
 _SENTENCE_SPLIT_RE = re.compile(
-    r"((?:[^.!?。？！؟।]|[.!?](?!\s|$))+?(?:[.!?]+(?=\s|$)|[。？！؟।]+))\s*"
+    rf"((?:[^.!?。？！؟।]|(?!{_SENTENCE_TERM})[.!?])+?{_SENTENCE_TERM})\s*",
+    re.DOTALL,
 )
 _NO_SPACE_SCRIPT_RE = re.compile(
     r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u0e00-\u0e7f\u0e80-\u0eff\u1780-\u17ff\u1000-\u109f]"
 )
 _PUNCT_WS_RE = re.compile(r"[\s.!?。？！؟।,;:'\"()\[\]{}\-—–]+")
 _CACHE_MAX_AGE_RE = re.compile(r"max-age\s*=\s*(\d+)", re.IGNORECASE)
+_FILLER_INTERJECTIONS = frozenset({"uh", "um", "er", "ah", "hm", "hmm", "mm", "ıı", "ee", "şey"})
 
-MIN_WORDS_TO_PROCESS = 3
-MIN_NO_SPACE_CHARS = 4
+MIN_WORDS_TO_PROCESS = 1
+MIN_NO_SPACE_CHARS = 1
+
+
+def _split_next_sentence(text: str) -> Optional[Tuple[str, str]]:
+    """Extract the next complete sentence without splitting on ordinals or abbreviations."""
+    if not text:
+        return None
+    match = _SENTENCE_SPLIT_RE.match(text)
+    if not match:
+        return None
+    sentence = match.group(1).strip()
+    remainder = text[match.end():].strip()
+    if not sentence:
+        return None
+    return sentence, remainder
 
 # ============== Rate Limiting & Per-IP Connection Tracking ==============
 
@@ -510,20 +539,22 @@ def build_system_prompt(source_lang: str, target_lang: str, user_instructions: s
 
     return (
         f"You are an expert simultaneous interpreter translating live spoken {source_lang} into {target_lang}.\n\n"
-        f"**TRANSLATION DIRECTION:** {source_lang} → {target_lang}\n"
+        f"**TRANSLATION DIRECTION:** {source_lang} -> {target_lang}\n"
         f"You MUST output ONLY in {target_lang}. Ignore any conflicting language instructions.\n\n"
         f"**INPUT FORMAT:**\n"
-        f"- [CONTEXT]: Previous source sentences (read-only, for continuity and pronoun/topic resolution).\n"
-        f"- [TARGET_BATCH]: The current spoken text to translate.\n\n"
-        f"**SPOKEN INTERPRETATION MECHANICS:**\n"
-        f"1. Read the full [TARGET_BATCH] and locate main verbs before structuring clear target sentences.\n"
-        f"2. Silently remove stuttering, false starts, filler words, and speech-recognition repetitions.\n"
-        f"3. Infer and repair obvious speech-to-text mishearings from context.\n\n"
+        f"- [PREVIOUS_SOURCE]: Prior spoken {source_lang} segments (read-only context for continuity and pronoun/topic resolution).\n"
+        f"- [PREVIOUS_TRANSLATION]: What you ALREADY spoke aloud in {target_lang} (read-only continuity anchor).\n"
+        f"- [TARGET_BATCH]: The NEW spoken {source_lang} text to translate now.\n\n"
+        f"**SPOKEN INTERPRETATION & CONTINUITY MECHANICS:**\n"
+        f"1. Read the full [TARGET_BATCH] and locate its main verbs before crafting clear, eloquent, complete {target_lang} sentences.\n"
+        f"2. Continue seamlessly from [PREVIOUS_TRANSLATION]. Never re-translate [PREVIOUS_SOURCE]; translate everything in [TARGET_BATCH] faithfully, preserving intentional emphasis or rhetorical repetition while maintaining consistent terminology and flow.\n"
+        f"3. Silently remove stuttering, false starts, filler words, and speech-recognition repetitions.\n"
+        f"4. Carefully infer and repair speech-to-text mishearings using both [PREVIOUS_SOURCE] and the domain glossary.\n"
+        f"5. If [TARGET_BATCH] ends mid-clause before a main verb arrives, render ONLY the spoken portion cleanly without inventing unstated claims and without trailing ellipses ('...').\n\n"
         f"{style_section}\n\n"
-        f"**OUTPUT FORMAT (REQUIRED):**\n"
-        f"- Output ONLY the translation in {target_lang} as plain spoken text (no markdown, bullets, or notes).\n"
-        f"- Put each distinct sentence on a NEW LINE.\n"
-        f"- Insert \"||\" on its own line for major topic shifts or transitions.\n"
+        f"**OUTPUT FORMAT (REQUIRED FOR LIVE VOICE SYNTHESIS):**\n"
+        f"- Output ONLY the translation of [TARGET_BATCH] in {target_lang} as clean, natural spoken prose (no markdown, bullets, notes, or '||' markers).\n"
+        f"- Write smooth, well-connected sentences with natural punctuation (commas and periods) suitable for fluid live speech synthesis.\n"
     )
 
 
@@ -537,17 +568,118 @@ class ProcessingTask:
     session_id: str
     speaker_id: int
     history: list = field(default_factory=list)
+    source_span_s: float = 4.0
+    ends_sentence: bool = True
+    src_start_s: Optional[float] = None
+    src_end_s: Optional[float] = None
+    speaker_gap_s: float = 0.0
+
+
+_MP3_BITRATES_V1_L3 = (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
+_MP3_BITRATES_V2_L3 = (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)
+_MP3_SR_V1 = (44100, 48000, 32000, 0)
+_MP3_SR_V2 = (22050, 24000, 16000, 0)
+_MP3_SR_V25 = (11025, 12000, 8000, 0)
+
+
+def _estimate_mp3_duration_s(data: Optional[bytes]) -> Optional[float]:
+    """Lightweight pure-Python MPEG Layer-3 frame duration parser (zero external deps)."""
+    if not data or len(data) < 4:
+        return None
+    n = len(data)
+    pos = 0
+    # Skip leading ID3v2 tag if present
+    if n >= 10 and data[:3] == b"ID3":
+        tag_size = (
+            ((data[6] & 0x7F) << 21)
+            | ((data[7] & 0x7F) << 14)
+            | ((data[8] & 0x7F) << 7)
+            | (data[9] & 0x7F)
+        )
+        pos = 10 + tag_size
+
+    total_dur = 0.0
+    frames = 0
+    while pos + 4 <= n:
+        b0 = data[pos]
+        if b0 != 0xFF or (data[pos + 1] & 0xE0) != 0xE0:
+            pos += 1
+            continue
+        b1, b2 = data[pos + 1], data[pos + 2]
+        version_id = (b1 >> 3) & 0x03
+        layer = (b1 >> 1) & 0x03
+        bitrate_idx = (b2 >> 4) & 0x0F
+        sr_idx = (b2 >> 2) & 0x03
+        padding = (b2 >> 1) & 0x01
+        if version_id == 1 or layer != 1 or bitrate_idx in (0, 15) or sr_idx == 3:
+            pos += 1
+            continue
+        if version_id == 3:  # MPEG 1 Layer III
+            bitrate = _MP3_BITRATES_V1_L3[bitrate_idx] * 1000
+            sr = _MP3_SR_V1[sr_idx]
+            samples_per_frame = 1152
+            frame_len = (144 * bitrate) // sr + padding
+        else:  # MPEG 2 / 2.5 Layer III
+            bitrate = _MP3_BITRATES_V2_L3[bitrate_idx] * 1000
+            sr = _MP3_SR_V2[sr_idx] if version_id == 2 else _MP3_SR_V25[sr_idx]
+            samples_per_frame = 576
+            frame_len = (72 * bitrate) // sr + padding
+        if frame_len <= 4 or pos + frame_len > n + 2:
+            pos += 1
+            continue
+        total_dur += samples_per_frame / sr
+        frames += 1
+        pos += frame_len
+
+    return total_dur if frames >= 2 else None
+
+
+class ClosedLoopRateController:
+    """Smoothly adapts TTS speed using actual returned audio duration vs elapsed source speech span."""
+
+    def __init__(self, initial_speed: float = 0.95, min_speed: float = 0.88, max_speed: float = 1.08):
+        self.speed = initial_speed
+        self.min_speed = min_speed
+        self.max_speed = max_speed
+        self.cum_src_s = 0.0
+        self.cum_tts_s = 0.0
+
+    def get_speed(self, base_multiplier: float = 1.0) -> float:
+        scaled = self.speed * max(0.7, min(1.3, base_multiplier))
+        return round(max(self.min_speed, min(self.max_speed, scaled)), 2)
+
+    def observe(self, source_span_s: float, actual_tts_dur_s: Optional[float]) -> None:
+        if not actual_tts_dur_s or actual_tts_dur_s <= 0.2:
+            return
+        decay = 0.72
+        clamped_src = min(14.0, max(1.5, source_span_s))
+        # Account for ~0.35s typical MP3 padding trimmed on the client
+        effective_tts = max(0.4, actual_tts_dur_s - 0.30)
+        self.cum_src_s = self.cum_src_s * decay + clamped_src
+        self.cum_tts_s = self.cum_tts_s * decay + effective_tts
+        if self.cum_src_s > 0:
+            ratio = self.cum_tts_s / self.cum_src_s
+            target_speed = max(self.min_speed, min(self.max_speed, self.speed * ratio))
+            self.speed = max(self.min_speed, min(self.max_speed, 0.55 * self.speed + 0.45 * target_speed))
 
 
 def has_minimum_content(text: str) -> bool:
-    """Script-aware minimum content filter (avoids dropping CJK/no-space sentences)."""
+    """Allow meaningful 1-2 word sentences while rejecting empty, punctuation-only, or lone fillers."""
     cleaned = (text or "").strip()
     if not cleaned:
         return False
+    content_chars = _PUNCT_WS_RE.sub("", cleaned)
+    if not content_chars:
+        return False
     if _NO_SPACE_SCRIPT_RE.search(cleaned):
-        content_chars = _PUNCT_WS_RE.sub("", cleaned)
         return len(content_chars) >= MIN_NO_SPACE_CHARS
-    return len(cleaned.split()) >= MIN_WORDS_TO_PROCESS
+    tokens = [_PUNCT_WS_RE.sub("", tok).lower() for tok in cleaned.split()]
+    tokens = [t for t in tokens if t]
+    if not tokens:
+        return False
+    if len(tokens) == 1 and tokens[0] in _FILLER_INTERJECTIONS:
+        return False
+    return True
 
 
 def _effective_word_units(text: str) -> int:
@@ -561,32 +693,101 @@ def _effective_word_units(text: str) -> int:
     return len(cleaned.split())
 
 
+def _split_tts_sentences(translation: str, min_words: int = 7) -> List[str]:
+    """Split a multi-sentence translation for concurrent TTS only when >= 2 substantial parts result."""
+    cleaned = (translation or "").strip()
+    if not cleaned:
+        return []
+
+    raw_parts: List[str] = []
+    remaining = cleaned
+    while remaining:
+        split = _split_next_sentence(remaining)
+        if split is None:
+            if remaining:
+                raw_parts.append(remaining)
+            break
+        sent, remaining = split
+        raw_parts.append(sent)
+
+    if len(raw_parts) < 2:
+        return [cleaned]
+
+    merged: List[str] = []
+    buf = ""
+    for part in raw_parts:
+        buf = f"{buf} {part}".strip() if buf else part
+        if _effective_word_units(buf) >= min_words:
+            merged.append(buf)
+            buf = ""
+
+    if buf:
+        if _effective_word_units(buf) >= min_words or not merged:
+            merged.append(buf)
+        else:
+            merged[-1] = f"{merged[-1]} {buf}".strip()
+
+    if len(merged) < 2:
+        return [cleaned]
+    return merged
+
+
 class TranslationProcessor:
-    """Per-session background processor for translation and TTS tasks."""
+    """Per-session pipelined processor: sequential translation + concurrent TTS with FIFO delivery."""
 
     def __init__(self, session_obj: "Session"):
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=SESSION_QUEUE_MAXSIZE)
+        self._delivery_queue: asyncio.Queue = asyncio.Queue(maxsize=SESSION_QUEUE_MAXSIZE)
         self.is_running = False
         self.session = session_obj
         self._worker_task: Optional[asyncio.Task] = None
+        self._delivery_task: Optional[asyncio.Task] = None
+        self._in_flight_tts: Set[asyncio.Task] = set()
 
     def start(self) -> None:
         if not self.is_running:
             self.is_running = True
             self._worker_task = asyncio.create_task(self._worker())
+            self._delivery_task = asyncio.create_task(self._delivery_worker())
             logger.info("Translation processor started for session %s", self.session.id)
 
     def stop(self) -> None:
         self.is_running = False
-        task, self._worker_task = self._worker_task, None
-        if task is not None and not task.done():
-            task.cancel()
+        for attr in ("_worker_task", "_delivery_task"):
+            task = getattr(self, attr)
+            setattr(self, attr, None)
+            if task is not None and not task.done():
+                task.cancel()
+        for tts_t in list(self._in_flight_tts):
+            if not tts_t.done():
+                tts_t.cancel()
+        self._in_flight_tts.clear()
         logger.info("Translation processor stopped for session %s", self.session.id)
 
-    async def enqueue(self, text: str, speaker_id: int = 0, history: Optional[list] = None) -> None:
+    async def enqueue(
+        self,
+        text: str,
+        speaker_id: int = 0,
+        history: Optional[list] = None,
+        source_span_s: float = 4.0,
+        ends_sentence: bool = True,
+        src_start_s: Optional[float] = None,
+        src_end_s: Optional[float] = None,
+        speaker_gap_s: float = 0.0,
+    ) -> None:
         if not self.is_running:
             return
-        task = ProcessingTask(text, self.session.id, speaker_id, history or [])
+        task = ProcessingTask(
+            text=text,
+            session_id=self.session.id,
+            speaker_id=speaker_id,
+            history=history or [],
+            source_span_s=source_span_s,
+            ends_sentence=ends_sentence,
+            src_start_s=src_start_s,
+            src_end_s=src_end_s,
+            speaker_gap_s=speaker_gap_s,
+        )
         if self.queue.full():
             try:
                 self.queue.get_nowait()
@@ -600,6 +801,8 @@ class TranslationProcessor:
             logger.warning("Session %s queue full; dropped incoming segment", self.session.id)
 
     async def _worker(self) -> None:
+        """Translation lane: runs translations sequentially for [PREVIOUS_TRANSLATION] continuity
+        and dispatches TTS concurrently so the next translation starts immediately."""
         try:
             while self.is_running:
                 task = await self.queue.get()
@@ -611,6 +814,24 @@ class TranslationProcessor:
                     logger.error("Worker error (%s): %s", self.session.id, type(e).__name__)
                 finally:
                     self.queue.task_done()
+        except asyncio.CancelledError:
+            pass
+
+    async def _delivery_worker(self) -> None:
+        """Delivery lane: awaits concurrent TTS tasks in strict FIFO order and broadcasts."""
+        try:
+            while self.is_running:
+                item = await self._delivery_queue.get()
+                try:
+                    task, translation, speaker_name, tts_task = item
+                    audio_data = await tts_task
+                    await self._deliver_audio(task, translation, speaker_name, audio_data)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    logger.error("Delivery worker error (%s): %s", self.session.id, type(e).__name__)
+                finally:
+                    self._delivery_queue.task_done()
         except asyncio.CancelledError:
             pass
 
@@ -642,6 +863,9 @@ class TranslationProcessor:
         if LOG_TRANSCRIPTS:
             logger.info("[%s/%s] SRC: %s", session.id, speaker_name, text)
 
+        # Capture previous translation before updating context (for ElevenLabs prosody stitching)
+        prev_translation = session.translation_context[-1][1] if session.translation_context else None
+
         translation = await translate_text(text, session, history=history)
         if not translation:
             await self._notify_warning("Translation failed for a segment. Please check your OpenAI key or connection.")
@@ -650,7 +874,7 @@ class TranslationProcessor:
         if LOG_TRANSCRIPTS:
             logger.info("[%s/%s] TGT: %s", session.id, speaker_name, translation)
 
-        # Host Mode: send finalized translation (including original source) to the host UI
+        # Host Mode: send finalized translation (including original source) to the host UI immediately
         host_ws = session.host_ws
         if not session.is_personal and host_ws is not None:
             try:
@@ -667,9 +891,99 @@ class TranslationProcessor:
         if not session.is_personal and not session.listener_ws_set:
             return
 
-        audio_data = await generate_speech(translation, session, speaker_id)
+        # Launch concurrent per-sentence TTS when chunk contains >= 2 substantial sentences
+        tts_parts = _split_tts_sentences(translation, min_words=7)
+        pending_items: List[Tuple[ProcessingTask, str, str, asyncio.Task]] = []
+
+        if len(tts_parts) >= 2:
+            weights = [max(1, _effective_word_units(p)) for p in tts_parts]
+            total_w = sum(weights)
+            cum_w = 0
+            running_prev = prev_translation
+            for idx, sub_text in enumerate(tts_parts):
+                is_first = idx == 0
+                is_last = idx == len(tts_parts) - 1
+                w = weights[idx]
+                frac_start = cum_w / total_w
+                cum_w += w
+                frac_end = cum_w / total_w
+                share = w / total_w
+
+                if task.src_start_s is not None and task.src_end_s is not None:
+                    span_total = max(0.0, task.src_end_s - task.src_start_s)
+                    sub_start = round(task.src_start_s + span_total * frac_start, 3)
+                    sub_end = round(task.src_start_s + span_total * frac_end, 3)
+                else:
+                    sub_start = task.src_start_s if is_first else None
+                    sub_end = task.src_end_s if is_last else None
+
+                sub_ends = task.ends_sentence if is_last else True
+                sub_task = ProcessingTask(
+                    text=task.text if is_first else "",
+                    session_id=task.session_id,
+                    speaker_id=task.speaker_id,
+                    history=task.history if is_first else [],
+                    source_span_s=max(0.5, task.source_span_s * share),
+                    ends_sentence=sub_ends,
+                    src_start_s=sub_start,
+                    src_end_s=sub_end,
+                    speaker_gap_s=task.speaker_gap_s if is_first else 0.0,
+                )
+                sub_tts = asyncio.create_task(
+                    generate_speech(
+                        sub_text,
+                        session,
+                        speaker_id,
+                        previous_text=running_prev,
+                        ends_sentence=sub_ends,
+                    )
+                )
+                running_prev = sub_text
+                self._in_flight_tts.add(sub_tts)
+                sub_tts.add_done_callback(self._in_flight_tts.discard)
+                pending_items.append((sub_task, sub_text, speaker_name, sub_tts))
+        else:
+            tts_task = asyncio.create_task(
+                generate_speech(
+                    translation,
+                    session,
+                    speaker_id,
+                    previous_text=prev_translation,
+                    ends_sentence=task.ends_sentence,
+                )
+            )
+            self._in_flight_tts.add(tts_task)
+            tts_task.add_done_callback(self._in_flight_tts.discard)
+            pending_items.append((task, translation, speaker_name, tts_task))
+
+        for item in pending_items:
+            if self._delivery_queue.full():
+                try:
+                    old_item = self._delivery_queue.get_nowait()
+                    if old_item and len(old_item) == 4 and not old_item[3].done():
+                        old_item[3].cancel()
+                    self._delivery_queue.task_done()
+                    logger.warning("Session %s delivery queue full; dropped oldest audio segment", session.id)
+                except asyncio.QueueEmpty:
+                    pass
+            await self._delivery_queue.put(item)
+
+    async def _deliver_audio(
+        self,
+        task: ProcessingTask,
+        translation: str,
+        speaker_name: str,
+        audio_data: Optional[bytes],
+    ) -> None:
+        session = self.session
+        if not session:
+            return
+
         if audio_data is None:
             await self._notify_warning("Voice synthesis unavailable for a segment; captions were still delivered.")
+        else:
+            dur_s = _estimate_mp3_duration_s(audio_data)
+            session.rate_controller.observe(task.source_span_s, dur_s)
 
         if session.is_personal:
             if audio_data:
@@ -678,15 +992,23 @@ class TranslationProcessor:
                     "type": "audio",
                     "audio": audio_base64,
                     "text": translation,
-                    "original": text,
+                    "original": task.text,
                     "speaker": speaker_name,
+                    "ends_sentence": task.ends_sentence,
+                    "src_start_s": task.src_start_s,
+                    "src_end_s": task.src_end_s,
+                    "speaker_gap_s": task.speaker_gap_s,
                 }
             else:
                 payload = {
                     "type": "translation",
                     "text": translation,
-                    "original": text,
+                    "original": task.text,
                     "speaker": speaker_name,
+                    "ends_sentence": task.ends_sentence,
+                    "src_start_s": task.src_start_s,
+                    "src_end_s": task.src_end_s,
+                    "speaker_gap_s": task.speaker_gap_s,
                 }
             for ws in list(session.listener_ws_set):
                 try:
@@ -698,9 +1020,13 @@ class TranslationProcessor:
                 session,
                 {
                     "text": translation,
-                    "original": text,
-                    "speaker_id": speaker_id,
+                    "original": task.text,
+                    "speaker_id": task.speaker_id,
                     "speaker_name": speaker_name,
+                    "ends_sentence": task.ends_sentence,
+                    "src_start_s": task.src_start_s,
+                    "src_end_s": task.src_end_s,
+                    "speaker_gap_s": task.speaker_gap_s,
                 },
                 audio_data,
             )
@@ -725,9 +1051,11 @@ class Session:
     api_keys: Dict[str, str] = field(default_factory=dict)
     config: Dict[str, Any] = field(default_factory=dict)
 
-    # Context buffer (per session)
+    # Context buffer & adaptive pacing (per session)
     translation_context: list = field(default_factory=list)
-    context_buffer_size: int = 5
+    context_buffer_size: int = 6
+    rate_controller: ClosedLoopRateController = field(default_factory=ClosedLoopRateController)
+    openai_tts_fallback: bool = False
 
     # Ownership, reservation lifecycle & concurrency
     host_ws: Optional[WebSocket] = None
@@ -944,7 +1272,7 @@ def _is_valid_voice_for_service(vid: Any, service: str, target_lang: str) -> boo
 def get_speaker_voice(speaker_id: int, session: Optional[Session] = None, config_dict: Optional[dict] = None) -> str:
     """Get a validated voice ID for a speaker based on session configuration."""
     cfg = config_dict or (session.config if session else {})
-    service = cfg.get("tts_service", "elevenlabs")
+    service = cfg.get("tts_service", providers.TTS_PROVIDER)
     target_lang = cfg.get("target_lang", "en")
 
     # 1. Per-speaker mapping (validated against active service)
@@ -978,6 +1306,8 @@ def resolve_tts_service(requested: Optional[str], user_keys: dict) -> str:
         has_user_inworld = bool((user_keys or {}).get("inworld")) and (user_keys or {}).get("inworld") != "dummy_key"
         if not has_user_inworld and providers.TTS_PROVIDER != "inworld":
             # Prevent clients in premium tier from using a server-side INWORLD_API_KEY
+            if providers.TTS_PROVIDER == "openai":
+                return "openai"
             if (user_keys or {}).get("elevenlabs"):
                 return "elevenlabs"
             if (user_keys or {}).get("deepgram"):
@@ -1011,56 +1341,229 @@ def check_api_keys(user_keys: dict) -> bool:
 
 # ============== Translation Buffer ==============
 
+_CLAUSE_PUNCT_RE = re.compile(r"[,;:،；：](?=\s|$)")
+_CLAUSE_CONJ_RE = re.compile(
+    r"\s+(?=(?:ama\s|fakat\s|ancak\s|lakin\s|çünkü\s|zira\s|halbuki\s|but\s|because\s|however\s|therefore\s))",
+    re.IGNORECASE,
+)
+_ENDS_SENTENCE_RE = re.compile(r"[.!?。？！؟।][\"'”’)\]]*$")
+
+
+def _split_at_clause_boundary(text: str, min_left_words: int = 10, min_right_words: int = 4) -> Optional[Tuple[str, str]]:
+    """Find a natural clause boundary (comma/conjunction) in long unpunctuated speech."""
+    words = text.split()
+    if len(words) < min_left_words + min_right_words:
+        return None
+
+    best_pos = None
+    for m in _CLAUSE_PUNCT_RE.finditer(text):
+        left = text[: m.end()].strip()
+        right = text[m.end():].strip()
+        if len(left.split()) >= min_left_words and len(right.split()) >= min_right_words:
+            best_pos = m.end()
+    if best_pos is not None:
+        return text[:best_pos].strip(), text[best_pos:].strip()
+
+    for m in _CLAUSE_CONJ_RE.finditer(text):
+        left = text[: m.start()].strip()
+        right = text[m.end():].strip()
+        if len(left.split()) >= min_left_words and len(right.split()) >= min_right_words:
+            best_pos = m.start()
+    if best_pos is not None:
+        return text[:best_pos].strip(), text[best_pos:].strip()
+
+    return None
+
 
 class TranslationBuffer:
-    """Sentence-based translation buffer with silence-timeout support."""
+    """Interim-aware, sentence-preserving translation buffer with true-silence, clause-split & timestamp support."""
 
-    def __init__(self, timeout_seconds: float = 5.0, batch_threshold: int = 10):
+    def __init__(
+        self,
+        timeout_seconds: float = 13.0,
+        batch_threshold: int = 12,
+        *,
+        min_sentence_flush_words: int = 6,
+        sentence_age_flush_s: float = 4.2,
+        sentence_silence_flush_s: float = 1.5,
+        sentence_clean_flush_s: float = 4.8,
+        pending_true_silence_s: float = 2.6,
+        clause_split_words: int = 26,
+        clause_split_age_s: float = 10.5,
+        hard_max_words: int = 42,
+    ):
         self.pending_text = ""
         self.sentence_queue: List[str] = []
+        self._sentence_spans: List[Tuple[Optional[float], Optional[float], float]] = []
+        self._pending_start_s: Optional[float] = None
+        self._pending_end_s: Optional[float] = None
+        self._pending_speech_dur_s: float = 0.0
+        self._last_emitted_src_end_s: Optional[float] = None
+        self.last_emit_meta: Dict[str, Optional[float]] = {
+            "src_start_s": None,
+            "src_end_s": None,
+            "speaker_gap_s": 0.0,
+            "speech_dur_s": None,
+        }
         self.last_flush_time: Optional[float] = None
+        self.last_activity_time: Optional[float] = None
+        self._last_emitted_at: Optional[float] = None
+        self._session_started_at: float = time.monotonic()
         self.history: List[str] = []
         self.timeout_seconds = timeout_seconds
         self.batch_threshold = batch_threshold
+        self.min_sentence_flush_words = min_sentence_flush_words
+        self.sentence_age_flush_s = sentence_age_flush_s
+        self.sentence_silence_flush_s = sentence_silence_flush_s
+        self.sentence_clean_flush_s = sentence_clean_flush_s
+        self.pending_true_silence_s = pending_true_silence_s
+        self.clause_split_words = clause_split_words
+        self.clause_split_age_s = clause_split_age_s
+        self.hard_max_words = hard_max_words
         self.current_speaker = 0
 
-    def add_segment(self, text: str, speaker_id: int = 0) -> None:
-        """Add incoming ASR text, extracting complete sentences."""
+    def mark_activity(self) -> None:
+        """Record active speech (interim or final) so normal mid-sentence speech isn't mistaken for silence."""
+        self.last_activity_time = time.monotonic()
+
+    def add_segment(
+        self,
+        text: str,
+        speaker_id: int = 0,
+        start_s: Optional[float] = None,
+        end_s: Optional[float] = None,
+    ) -> None:
+        """Add incoming final ASR text with optional speech timestamps, extracting complete sentences."""
         text = (text or "").strip()
         if not text:
             return
+        now = time.monotonic()
         was_empty = not self.has_pending()
         self.pending_text = f"{self.pending_text} {text}".strip() if self.pending_text else text
         self.current_speaker = speaker_id
+        if isinstance(start_s, (int, float)):
+            s_val = float(start_s)
+            e_val = float(end_s) if isinstance(end_s, (int, float)) and end_s >= s_val else s_val
+            if self._pending_start_s is None or s_val < self._pending_start_s:
+                self._pending_start_s = s_val
+            if self._pending_end_s is None or e_val > self._pending_end_s:
+                self._pending_end_s = e_val
+            self._pending_speech_dur_s += max(0.0, e_val - s_val)
         if was_empty:
-            self.last_flush_time = time.monotonic()
+            self.last_flush_time = now
+        self.last_activity_time = now
         self._extract_sentences()
+
+    def _split_pending_span(self, left_text: str, right_text: str) -> Tuple[Optional[float], Optional[float], float]:
+        """Split current pending speech timestamps proportionally between left_text and right_text."""
+        if not right_text:
+            span = (self._pending_start_s, self._pending_end_s, self._pending_speech_dur_s)
+            self._pending_start_s = None
+            self._pending_end_s = None
+            self._pending_speech_dur_s = 0.0
+            return span
+        if self._pending_start_s is None or self._pending_end_s is None:
+            return (None, None, 0.0)
+        w_left = max(1, _effective_word_units(left_text))
+        w_right = max(1, _effective_word_units(right_text))
+        share = w_left / (w_left + w_right)
+        split_t = self._pending_start_s + (self._pending_end_s - self._pending_start_s) * share
+        left_speech = self._pending_speech_dur_s * share
+        rem_speech = max(0.0, self._pending_speech_dur_s - left_speech)
+        span = (self._pending_start_s, split_t, left_speech)
+        self._pending_start_s = split_t
+        self._pending_speech_dur_s = rem_speech
+        return span
+
+    @staticmethod
+    def _combine_spans(
+        spans: List[Tuple[Optional[float], Optional[float], float]]
+    ) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+        starts = [s for s, _, _ in spans if s is not None]
+        ends = [e for _, e, _ in spans if e is not None]
+        if not starts or not ends:
+            return None, None, None
+        return min(starts), max(ends), sum(d for _, _, d in spans)
 
     def _extract_sentences(self) -> None:
         while self.pending_text:
-            match = _SENTENCE_SPLIT_RE.match(self.pending_text)
-            if not match:
+            split = _split_next_sentence(self.pending_text)
+            if split is None:
                 break
-            sentence = match.group(1).strip()
+            sentence, remainder = split
+            span = self._split_pending_span(sentence, remainder)
             if sentence:
                 self.sentence_queue.append(sentence)
-            self.pending_text = self.pending_text[match.end():].strip()
+                self._sentence_spans.append(span)
+            self.pending_text = remainder
+
+    def _age(self, now: Optional[float] = None) -> float:
+        if not self.has_pending() or self.last_flush_time is None:
+            return 0.0
+        t = time.monotonic() if now is None else now
+        return max(0.0, t - self.last_flush_time)
+
+    def _silence(self, now: Optional[float] = None) -> float:
+        if not self.has_pending() or self.last_activity_time is None:
+            return 0.0
+        t = time.monotonic() if now is None else now
+        return max(0.0, t - self.last_activity_time)
 
     def is_timed_out(self) -> bool:
         if not self.has_pending() or self.last_flush_time is None:
             return False
         return (time.monotonic() - self.last_flush_time) >= self.timeout_seconds
 
-    def should_flush(self) -> bool:
+    def _decide_flush_mode(self) -> Optional[str]:
+        """Return 'sentences', 'clause', 'all', or None based on sentence completeness, true silence, and age."""
         if not self.has_pending():
-            return False
+            return None
+        now = time.monotonic()
+        age = self._age(now)
+        silence = self._silence(now)
+        sent_words = sum(_effective_word_units(s) for s in self.sentence_queue)
+        pend_words = _effective_word_units(self.pending_text) if self.pending_text.strip() else 0
 
+        # 1. Complete sentence(s) available: NEVER chop pending_text!
         if self.sentence_queue:
-            total_units = sum(_effective_word_units(s) for s in self.sentence_queue)
-            if total_units >= self.batch_threshold or len(self.sentence_queue) >= 2:
-                return True
+            # Keep tiny 1-2 word sentences in sentence_queue to merge with the next sentence/clause,
+            # flushing them solo only after true silence or hard timeout.
+            if sent_words < 3:
+                if (pend_words == 0 and silence >= self.pending_true_silence_s) or age >= self.timeout_seconds:
+                    return "sentences"
+                return None
+            if sent_words >= self.batch_threshold or (len(self.sentence_queue) >= 2 and sent_words >= 6):
+                return "sentences"
+            if sent_words >= self.min_sentence_flush_words and (
+                age >= self.sentence_age_flush_s
+                or (pend_words == 0 and silence >= self.sentence_silence_flush_s)
+            ):
+                return "sentences"
+            if age >= self.sentence_clean_flush_s or (pend_words == 0 and silence >= self.pending_true_silence_s):
+                return "sentences"
+            return None
 
-        return self.is_timed_out()
+        # 2. Only unpunctuated pending_text
+        if pend_words == 0:
+            return None
+
+        # True speaker silence (no interims AND no finals)
+        if silence >= self.pending_true_silence_s and pend_words >= 4:
+            return "all"
+
+        # Long unpunctuated run-on: prefer a clean comma/conjunction split over mid-phrase timeout
+        if pend_words >= self.clause_split_words or age >= self.clause_split_age_s:
+            if _split_at_clause_boundary(self.pending_text) is not None:
+                return "clause"
+
+        # Hard ceiling so listener never starves on truly unpunctuated speech
+        if pend_words >= self.hard_max_words or age >= self.timeout_seconds:
+            return "all"
+
+        return None
+
+    def should_flush(self) -> bool:
+        return self._decide_flush_mode() is not None
 
     def get_buffer_content(self) -> str:
         queued = " ".join(self.sentence_queue)
@@ -1077,38 +1580,114 @@ class TranslationBuffer:
             return 0.0
         return time.monotonic() - self.last_flush_time
 
-    def flush(self, force_all: bool = False) -> Tuple[str, int, list]:
-        """Flush buffered text for translation.
-
-        When force_all=True (speaker change, silence timeout, or graceful close),
-        drains both sentence_queue and pending_text together.
-        """
-        if force_all:
-            parts = list(self.sentence_queue)
-            if self.pending_text.strip():
-                parts.append(self.pending_text.strip())
-            content = " ".join(parts).strip()
-            self.sentence_queue = []
-            self.pending_text = ""
-        elif self.sentence_queue:
-            content = " ".join(self.sentence_queue).strip()
-            self.sentence_queue = []
-        elif self.pending_text.strip():
-            content = self.pending_text.strip()
-            self.pending_text = ""
-        else:
-            content = ""
-
+    def _finalize_emit(
+        self,
+        content: str,
+        src_start_s: Optional[float] = None,
+        src_end_s: Optional[float] = None,
+        speech_dur_s: Optional[float] = None,
+    ) -> Tuple[str, int, list, float, bool]:
+        now = time.monotonic()
         history = self.history.copy()
         speaker_id = self.current_speaker
 
         if content:
             self.history.append(content)
-            if len(self.history) > 5:
+            if len(self.history) > 6:
                 self.history.pop(0)
 
-        # Reset timer: None if empty, fresh monotonic timestamp if pending text remains
-        self.last_flush_time = time.monotonic() if self.has_pending() else None
+        if src_start_s is not None and self._last_emitted_src_end_s is not None:
+            speaker_gap_s = max(0.0, src_start_s - self._last_emitted_src_end_s)
+        else:
+            speaker_gap_s = 0.0
+
+        if content and src_end_s is not None:
+            self._last_emitted_src_end_s = src_end_s
+
+        if speech_dur_s is not None and speech_dur_s > 0.05:
+            source_span_s = max(0.5, speech_dur_s)
+        else:
+            anchor = self._last_emitted_at if self._last_emitted_at is not None else max(
+                self._session_started_at, (self.last_flush_time or now) - 1.5
+            )
+            source_span_s = max(1.0, now - anchor)
+
+        if content:
+            self._last_emitted_at = now
+
+        self.last_emit_meta = {
+            "src_start_s": round(src_start_s, 3) if src_start_s is not None else None,
+            "src_end_s": round(src_end_s, 3) if src_end_s is not None else None,
+            "speaker_gap_s": round(speaker_gap_s, 3),
+            "speech_dur_s": round(speech_dur_s, 3) if speech_dur_s is not None else None,
+        }
+
+        ends_sentence = bool(_ENDS_SENTENCE_RE.search(content)) if content else True
+        if self.has_pending():
+            self.last_flush_time = now
+        else:
+            self.last_flush_time = None
+            self.last_activity_time = None
+        return content, speaker_id, history, source_span_s, ends_sentence
+
+    def poll_flush(self) -> Optional[Tuple[str, int, list, float, bool]]:
+        """Evaluate flush criteria and emit cleanly if ready; returns None when buffer should keep accumulating."""
+        mode = self._decide_flush_mode()
+        if mode is None:
+            return None
+        if mode == "sentences":
+            content = " ".join(self.sentence_queue).strip()
+            spans = self._sentence_spans
+            self.sentence_queue = []
+            self._sentence_spans = []
+            src_start_s, src_end_s, speech_dur_s = self._combine_spans(spans)
+            return self._finalize_emit(content, src_start_s, src_end_s, speech_dur_s)
+        if mode == "clause":
+            split = _split_at_clause_boundary(self.pending_text)
+            if split is not None:
+                left, right = split
+                src_start_s, src_end_s, speech_dur_s = self._split_pending_span(left, right)
+                self.pending_text = right
+                effective_dur = speech_dur_s if (src_start_s is not None and src_end_s is not None) else None
+                return self._finalize_emit(left, src_start_s, src_end_s, effective_dur)
+        return self.flush_with_meta(force_all=True)
+
+    def flush_with_meta(self, force_all: bool = False) -> Tuple[str, int, list, float, bool]:
+        """Flush buffered text along with elapsed source_span_s and ends_sentence metadata."""
+        spans: List[Tuple[Optional[float], Optional[float], float]] = []
+        if force_all:
+            parts = list(self.sentence_queue)
+            spans.extend(self._sentence_spans)
+            if self.pending_text.strip():
+                parts.append(self.pending_text.strip())
+                spans.append((self._pending_start_s, self._pending_end_s, self._pending_speech_dur_s))
+            content = " ".join(parts).strip()
+            self.sentence_queue = []
+            self._sentence_spans = []
+            self.pending_text = ""
+            self._pending_start_s = None
+            self._pending_end_s = None
+            self._pending_speech_dur_s = 0.0
+        elif self.sentence_queue:
+            content = " ".join(self.sentence_queue).strip()
+            spans.extend(self._sentence_spans)
+            self.sentence_queue = []
+            self._sentence_spans = []
+        elif self.pending_text.strip():
+            content = self.pending_text.strip()
+            spans.append((self._pending_start_s, self._pending_end_s, self._pending_speech_dur_s))
+            self.pending_text = ""
+            self._pending_start_s = None
+            self._pending_end_s = None
+            self._pending_speech_dur_s = 0.0
+        else:
+            content = ""
+        src_start_s, src_end_s, speech_dur_s = self._combine_spans(spans)
+        return self._finalize_emit(content, src_start_s, src_end_s, speech_dur_s)
+
+    def flush(self, force_all: bool = False) -> Tuple[str, int, list]:
+        """Backward-compatible flush returning (content, speaker_id, history)."""
+        content, speaker_id, history, _, _ = self.flush_with_meta(force_all=force_all)
         return content, speaker_id, history
 
     def has_pending(self) -> bool:
@@ -1118,14 +1697,20 @@ class TranslationBuffer:
 # ============== Translation & TTS Pipeline ==============
 
 
-def construct_payload(history: list, current: str) -> str:
-    """Construct a structured payload with context for translation."""
+def construct_payload(history: list, current: str, target_history: Optional[list] = None) -> str:
+    """Construct a structured payload with prior source and prior spoken translation for seamless continuity."""
     payload_parts = []
     if history:
-        payload_parts.append("[CONTEXT]")
-        for segment in history[-3:]:
+        payload_parts.append("[PREVIOUS_SOURCE]")
+        for segment in history[-5:]:
             payload_parts.append(segment)
-        payload_parts.append("[/CONTEXT]")
+        payload_parts.append("[/PREVIOUS_SOURCE]")
+        payload_parts.append("")
+    if target_history:
+        payload_parts.append("[PREVIOUS_TRANSLATION]")
+        for segment in target_history[-4:]:
+            payload_parts.append(segment)
+        payload_parts.append("[/PREVIOUS_TRANSLATION]")
         payload_parts.append("")
 
     payload_parts.append("[TARGET_BATCH]")
@@ -1135,7 +1720,7 @@ def construct_payload(history: list, current: str) -> str:
 
 
 async def translate_text(text: str, session: Session, history: Optional[list] = None) -> Optional[str]:
-    """Translate text using OpenAI with context-aware prompting. Returns None on failure."""
+    """Translate text using OpenAI with source+target continuity prompting. Returns None on failure."""
     client = session.get_openai_client()
     if client is None:
         logger.warning("Translation skipped (%s): missing OpenAI key", session.id)
@@ -1147,7 +1732,8 @@ async def translate_text(text: str, session: Session, history: Optional[list] = 
         user_instructions = session.config.get("user_context", "")
 
         system_prompt = build_system_prompt(source_lang, target_lang, user_instructions)
-        user_content = construct_payload(history=history or [], current=text)
+        target_history = [tgt for _, tgt in session.translation_context[-4:] if tgt]
+        user_content = construct_payload(history=history or [], current=text, target_history=target_history)
 
         translation = await providers.chat_complete(
             client,
@@ -1155,7 +1741,7 @@ async def translate_text(text: str, session: Session, history: Optional[list] = 
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},
             ],
-            temperature=0.3,
+            temperature=0.2,
             max_tokens=500,
             model=session.config.get("translation_model") or providers.TRANSLATION_MODEL,
         )
@@ -1175,31 +1761,98 @@ async def translate_text(text: str, session: Session, history: Optional[list] = 
 
 
 def format_text_for_tts(text: str) -> str:
-    """Format translation text for ElevenLabs SSML breaks."""
-    text = re.sub(r"\s*\|\|\s*", ' <break time="1.5s"/> ', text)
-    text = re.sub(r"\n+", ' <break time="0.5s"/> ', text)
+    """Format translation text cleanly for ElevenLabs without artificial pause inflation."""
+    text = re.sub(r"\s*\|\|\s*", ' <break time="0.5s"/> ', text)
     return re.sub(r"\s+", " ", text).strip()
 
 
 def _clean_plain_tts_text(text: str) -> str:
-    """Strip section markers and newlines for plain-text TTS engines (OpenAI / Deepgram)."""
-    text = re.sub(r"\s*\|\|\s*", "... ", text)
+    """Strip legacy section markers and collapse whitespace for plain-text TTS engines."""
+    text = re.sub(r"\s*\|\|\s*", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text
 
 
-async def generate_openai_audio(text: str, voice_id: str, client: AsyncOpenAI) -> Optional[bytes]:
-    """Generate speech using OpenAI TTS via the session's pooled AsyncOpenAI client."""
+_rejected_openai_tts_models: Dict[Tuple[str, str], float] = {}
+_OPENAI_CONTINUATION_CUE = (
+    "\nProsody: This excerpt continues into the next phrase—keep a smooth, level, "
+    "slightly open cadence at the end rather than a full concluding drop."
+)
+
+
+async def generate_openai_audio(
+    text: str,
+    voice_id: str,
+    client: AsyncOpenAI,
+    *,
+    speed: float = 1.0,
+    session: Optional[Session] = None,
+    ends_sentence: bool = True,
+) -> Optional[bytes]:
+    """Generate speech using OpenAI TTS (gpt-4o-mini-tts with interpreter instructions, sticky fallback to tts-1)."""
     clean_text = _clean_plain_tts_text(text)
     if not clean_text:
         return None
+
+    clamped_speed = max(0.75, min(1.25, float(speed)))
+    primary = providers.OPENAI_TTS_MODEL
+    fallback = providers.OPENAI_TTS_FALLBACK_MODEL
+    key_hash = hashlib.sha256(str(getattr(client, "api_key", "") or "").encode()).hexdigest()[:12]
+    rej_key = (primary, key_hash)
+    now = time.monotonic()
+    skip_primary = primary != fallback and (
+        (session is not None and session.openai_tts_fallback)
+        or _rejected_openai_tts_models.get(rej_key, 0.0) > now
+    )
+
+    async def _call_with_retry(model_name: str) -> bytes:
+        # gpt-4o-mini-tts runs a post-hoc DSP time-stretcher whenever speed != 1.0, adding
+        # metallic buzz/artifacts. Keep it at native 1.0 and steer cadence cleanly via instructions.
+        effective_speed = 1.0 if model_name == "gpt-4o-mini-tts" else clamped_speed
+        kwargs: Dict[str, Any] = {
+            "model": model_name,
+            "voice": voice_id,
+            "input": clean_text,
+            "response_format": "mp3",
+            "speed": effective_speed,
+        }
+        if model_name == "gpt-4o-mini-tts" and providers.OPENAI_TTS_INSTRUCTIONS:
+            instructions = providers.OPENAI_TTS_INSTRUCTIONS
+            if not ends_sentence:
+                instructions = instructions + _OPENAI_CONTINUATION_CUE
+            kwargs["instructions"] = instructions
+
+        for attempt in range(len(providers._TTS_RETRY_BACKOFFS) + 1):
+            try:
+                response = await client.audio.speech.create(**kwargs)
+                return response.content
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                if attempt < len(providers._TTS_RETRY_BACKOFFS) and providers.is_retryable_tts_exception(e):
+                    await asyncio.sleep(providers._TTS_RETRY_BACKOFFS[attempt])
+                    continue
+                raise
+        raise RuntimeError("OpenAI TTS retries exhausted")
+
     try:
-        response = await client.audio.speech.create(
-            model="tts-1",
-            voice=voice_id,
-            input=clean_text,
-        )
-        return response.content
+        if skip_primary:
+            if session is not None:
+                session.openai_tts_fallback = True
+            return await _call_with_retry(fallback)
+        try:
+            return await _call_with_retry(primary)
+        except Exception as e:
+            status = getattr(e, "status_code", None)
+            if primary != fallback and status in (403, 404):
+                logger.info("OpenAI TTS model '%s' rejected (HTTP %s); falling back to '%s'", primary, status, fallback)
+                _rejected_openai_tts_models[rej_key] = now + 3600.0
+                if session is not None:
+                    session.openai_tts_fallback = True
+                return await _call_with_retry(fallback)
+            raise
+    except asyncio.CancelledError:
+        raise
     except Exception as e:
         status = getattr(e, "status_code", None)
         logger.warning("OpenAI TTS error: %s (HTTP %s)", type(e).__name__, status)
@@ -1207,30 +1860,47 @@ async def generate_openai_audio(text: str, voice_id: str, client: AsyncOpenAI) -
 
 
 async def generate_deepgram_audio(text: str, voice_id: str, api_key: str) -> Optional[bytes]:
-    """Generate speech using Deepgram TTS (Aura-2) asynchronously via shared httpx pool."""
+    """Generate speech using Deepgram TTS (Aura-2) asynchronously via shared httpx pool with transient retries."""
     clean_text = _clean_plain_tts_text(text)
     if not clean_text:
         return None
-    try:
-        client = providers.get_http_client()
-        r = await client.post(
-            f"{providers.DEEPGRAM_BASE_URL}/v1/speak",
-            params={"model": voice_id, "encoding": "mp3"},
-            headers={"Authorization": f"Token {api_key}", "Content-Type": "application/json"},
-            json={"text": clean_text},
-            timeout=30.0,
-        )
-        if r.status_code != 200:
+    client = providers.get_http_client()
+    for attempt in range(len(providers._TTS_RETRY_BACKOFFS) + 1):
+        try:
+            r = await client.post(
+                f"{providers.DEEPGRAM_BASE_URL}/v1/speak",
+                params={"model": voice_id, "encoding": "mp3"},
+                headers={"Authorization": f"Token {api_key}", "Content-Type": "application/json"},
+                json={"text": clean_text},
+                timeout=30.0,
+            )
+            if r.status_code == 200:
+                return r.content
+            if attempt < len(providers._TTS_RETRY_BACKOFFS) and providers.is_retryable_tts_status(r.status_code, r.text):
+                await asyncio.sleep(providers._TTS_RETRY_BACKOFFS[attempt])
+                continue
             logger.warning("Deepgram TTS error (%s): HTTP %s", voice_id, r.status_code)
             return None
-        return r.content
-    except Exception as e:
-        logger.warning("Deepgram TTS error: %s", type(e).__name__)
-        return None
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            if attempt < len(providers._TTS_RETRY_BACKOFFS) and providers.is_retryable_tts_exception(e):
+                await asyncio.sleep(providers._TTS_RETRY_BACKOFFS[attempt])
+                continue
+            logger.warning("Deepgram TTS error: %s", type(e).__name__)
+            return None
+    return None
 
 
-async def generate_speech(text: str, session: Session, speaker_id: int = 0) -> Optional[bytes]:
-    """Generate speech using the configured service."""
+async def generate_speech(
+    text: str,
+    session: Session,
+    speaker_id: int = 0,
+    *,
+    previous_text: Optional[str] = None,
+    ends_sentence: bool = True,
+) -> Optional[bytes]:
+    """Generate speech using the configured service with closed-loop adaptive pacing."""
     service = session.config.get("tts_service", providers.TTS_PROVIDER)
     target_lang = session.config.get("target_lang", "en")
 
@@ -1242,16 +1912,23 @@ async def generate_speech(text: str, session: Session, speaker_id: int = 0) -> O
     else:
         voice_id = get_speaker_voice(speaker_id, session=session)
 
+    base_speed = float(session.config.get("tts_speed", 1.0))
+    adaptive_speed = session.rate_controller.get_speed(base_multiplier=base_speed)
+
     try:
         if service == "elevenlabs":
             el_key = session.api_keys.get("elevenlabs")
             if not el_key or el_key == "dummy_key":
                 logger.warning("TTS error (elevenlabs): missing ElevenLabs API key for session %s", session.id)
                 return None
-            speed = float(session.config.get("tts_speed", 1.0))
             formatted_text = format_text_for_tts(text)
             return await providers.elevenlabs_tts(
-                el_key, voice_id, formatted_text, speed=speed, language_code=target_lang
+                el_key,
+                voice_id,
+                formatted_text,
+                speed=adaptive_speed,
+                language_code=target_lang,
+                previous_text=previous_text,
             )
 
         if service == "inworld":
@@ -1268,14 +1945,16 @@ async def generate_speech(text: str, session: Session, speaker_id: int = 0) -> O
                 return None
             return await providers.inworld_tts(
                 iw_key, voice_id, text, language=target_lang,
-                speaking_rate=float(session.config.get("tts_speed", 1.0)),
+                speaking_rate=adaptive_speed,
             )
 
         if service == "openai":
             oai_client = session.get_openai_client()
             if oai_client is None:
                 return None
-            return await generate_openai_audio(text, voice_id, oai_client)
+            return await generate_openai_audio(
+                text, voice_id, oai_client, speed=adaptive_speed, session=session, ends_sentence=ends_sentence
+            )
 
         if service == "deepgram":
             dg_key = session.api_keys.get("deepgram")
@@ -1286,7 +1965,9 @@ async def generate_speech(text: str, session: Session, speaker_id: int = 0) -> O
                 oai_client = session.get_openai_client()
                 if oai_client is not None:
                     logger.info("Deepgram TTS failed for '%s'; falling back to OpenAI", target_lang)
-                    return await generate_openai_audio(text, "onyx", oai_client)
+                    return await generate_openai_audio(
+                        text, "onyx", oai_client, speed=adaptive_speed, session=session, ends_sentence=ends_sentence
+                    )
             return audio
 
         logger.warning("Unknown TTS service: %s", service)
@@ -1462,7 +2143,58 @@ def extract_speaker_id(alt: Any, default: int = 0) -> int:
     return default
 
 
+def extract_speech_timestamps(result: Any, alt: Any) -> Tuple[Optional[float], Optional[float]]:
+    """Extract (start_s, end_s) speech timestamps from Deepgram words/result or Soniox result."""
+    start_s: Optional[float] = None
+    end_s: Optional[float] = None
+
+    words = getattr(alt, "words", None)
+    if words:
+        for w in words:
+            w_start = getattr(w, "start", None)
+            if isinstance(w_start, (int, float)):
+                start_s = float(w_start)
+                break
+        for w in reversed(words):
+            w_end = getattr(w, "end", None)
+            if isinstance(w_end, (int, float)):
+                end_s = float(w_end)
+                break
+
+    if start_s is None:
+        r_start = getattr(result, "start", None)
+        if isinstance(r_start, (int, float)):
+            start_s = float(r_start)
+    if end_s is None and start_s is not None:
+        r_dur = getattr(result, "duration", None)
+        if isinstance(r_dur, (int, float)) and r_dur >= 0:
+            end_s = start_s + float(r_dur)
+
+    if start_s is not None and end_s is not None and end_s < start_s:
+        end_s = start_s
+    return start_s, end_s
+
+
 _STT_WEIGHT_SUFFIX_RE = re.compile(r":[-+]?\d+(?:\.\d+)?$")
+_KEYTERM_SEP_RE = re.compile(r"[\s\-''’.,/]+")
+_KEY_PREFIX_RE = re.compile(r"^(?:Token|Bearer)\s+", re.IGNORECASE)
+
+
+def clean_api_key(val: Any) -> str:
+    """Normalize a user-supplied API key (trim whitespace, matching quotes, and Token/Bearer prefix)."""
+    if not isinstance(val, str):
+        return ""
+    cleaned = val.strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"'):
+        cleaned = cleaned[1:-1].strip()
+    cleaned = _KEY_PREFIX_RE.sub("", cleaned).strip()
+    return "" if cleaned == "dummy_key" else cleaned
+
+
+def _estimate_keyterm_tokens(term: str) -> int:
+    """Conservative token estimate for multilingual/hyphenated terms under Nova-3's 500-token cap."""
+    separators = len(_KEYTERM_SEP_RE.findall(term))
+    return max(1, (len(term) + 2) // 3) + separators
 
 
 def sanitize_stt_keywords(raw: Any, *, limit: int = MAX_STT_KEYWORDS) -> List[str]:
@@ -1493,6 +2225,27 @@ def sanitize_stt_keywords(raw: Any, *, limit: int = MAX_STT_KEYWORDS) -> List[st
     return cleaned
 
 
+def sanitize_deepgram_keyterms(raw: Any) -> List[str]:
+    """Select priority-ordered keyterms within Deepgram Nova-3's count, token, and URL-length budgets."""
+    candidates = sanitize_stt_keywords(raw, limit=MAX_STT_KEYWORDS)
+    out: List[str] = []
+    est_tokens = 0
+    query_chars = 0
+    for term in candidates:
+        term_tokens = _estimate_keyterm_tokens(term)
+        term_query_chars = len(quote(term, safe="")) + 9  # '&keyterm='
+        if (
+            len(out) >= MAX_DEEPGRAM_KEYTERMS
+            or (est_tokens + term_tokens) > MAX_DEEPGRAM_KEYTERM_EST_TOKENS
+            or (query_chars + term_query_chars) > MAX_DEEPGRAM_KEYTERM_QUERY_CHARS
+        ):
+            break
+        out.append(term)
+        est_tokens += term_tokens
+        query_chars += term_query_chars
+    return out
+
+
 def parse_ws_config(config_msg: Any) -> Tuple[Optional[dict], Optional[str]]:
     """Validate and sanitize initial WebSocket config payload."""
     if not isinstance(config_msg, dict):
@@ -1505,11 +2258,12 @@ def parse_ws_config(config_msg: Any) -> Tuple[Optional[dict], Optional[str]]:
         raw_keys = {}
     if not isinstance(raw_keys, dict):
         return None, "Invalid api_keys format"
-    api_keys = {
-        str(k): v.strip()
-        for k, v in raw_keys.items()
-        if isinstance(k, str) and isinstance(v, str) and v.strip()
-    }
+    api_keys: Dict[str, str] = {}
+    for k, v in raw_keys.items():
+        if isinstance(k, str):
+            cleaned_key = clean_api_key(v)
+            if cleaned_key:
+                api_keys[k] = cleaned_key
 
     raw_context = config_msg.get("context", "")
     if raw_context is None:
@@ -1588,31 +2342,114 @@ def make_stt(
             stt_context_text=stt_context_text,
             stt_topic=stt_topic,
         )
-    dg_client = DeepgramClient(user_keys["deepgram"])
+    dg_key = user_keys["deepgram"]
+    dg_config = DeepgramClientOptions(
+        api_key=dg_key,
+        options={"termination_exception_connect": True},
+    )
+    dg_client = DeepgramClient(dg_key, dg_config)
     return dg_client.listen.asyncwebsocket.v("1")
 
 
 def stt_options(dg_lang_code: str, *, diarize: bool, interim: bool) -> LiveOptions:
-    kwargs: Dict[str, Any] = {
-        "model": "nova-3",
-        "language": dg_lang_code,
-        "smart_format": True,
-        "punctuate": True,
-        "diarize": diarize,
-        "interim_results": interim,
-        "endpointing": 300,
-    }
-    if diarize:
-        kwargs["diarize_version"] = "3"
-    return LiveOptions(**kwargs)
+    return LiveOptions(
+        model="nova-3",
+        language=dg_lang_code,
+        smart_format=True,
+        punctuate=True,
+        diarize=diarize,
+        interim_results=interim,
+        endpointing=500,
+    )
 
 
 def stt_addons(stt_keywords: Optional[List[str]]) -> Optional[Dict[str, Any]]:
     """Build Deepgram Nova-3 addons dict for keyterm prompting."""
     if providers.STT_PROVIDER != "deepgram" or not stt_keywords:
         return None
-    terms = sanitize_stt_keywords(stt_keywords, limit=MAX_DEEPGRAM_KEYTERMS)
+    terms = sanitize_deepgram_keyterms(stt_keywords)
     return {"keyterm": terms} if terms else None
+
+
+def _extract_ws_handshake_error(exc: Exception) -> Tuple[Optional[int], str]:
+    """Extract safe HTTP status code and dg-error header from a WebSocket handshake exception."""
+    resp = getattr(exc, "response", None)
+    status = getattr(exc, "status_code", None)
+    if status is None and resp is not None:
+        status = getattr(resp, "status_code", None)
+    headers = getattr(resp, "headers", None) or getattr(exc, "headers", None) or {}
+    dg_error = ""
+    if hasattr(headers, "get"):
+        raw_err = headers.get("dg-error") or headers.get("DG-Error") or ""
+        if isinstance(raw_err, str):
+            dg_error = re.sub(r"\s+", " ", raw_err).strip()[:160]
+    return status, dg_error
+
+
+def _format_deepgram_start_error(status: Optional[int], dg_error: str, exc_name: str) -> str:
+    if status == 401:
+        return "Deepgram rejected the API key (HTTP 401). Please verify your Deepgram API key in Settings or Guided setup."
+    if status in (402, 403):
+        return f"Deepgram rejected the API key or account access (HTTP {status}). Check your Deepgram billing and API key permissions."
+    if status == 429:
+        return "Deepgram rate-limited this connection (HTTP 429). Please wait a moment and try again."
+    if status == 400:
+        detail = f": {dg_error}" if dg_error else ""
+        return f"Deepgram rejected the speech recognition settings (HTTP 400{detail})."
+    if isinstance(status, int):
+        return f"Deepgram speech recognition failed to connect (HTTP {status}). Please try again in a moment."
+    return f"Could not reach Deepgram speech recognition ({exc_name}). Please check your connection and try again."
+
+
+async def start_stt_connection(
+    stt_connection: Any,
+    options: LiveOptions,
+    addons: Optional[Dict[str, Any]],
+) -> Tuple[bool, Optional[str]]:
+    """Start STT streaming with safe diagnostics and one Deepgram retry without keyterms on HTTP 400."""
+    if providers.STT_PROVIDER != "deepgram":
+        connected = await stt_connection.start(options, addons=addons)
+        if connected:
+            return True, None
+        return False, f"Failed to connect to speech recognition ({providers.STT_PROVIDER}). Check the API key."
+
+    try:
+        connected = await stt_connection.start(options, addons=addons)
+        if connected:
+            return True, None
+        status, dg_error, exc_name = None, "", "ConnectFailed"
+    except Exception as e:
+        status, dg_error = _extract_ws_handshake_error(e)
+        exc_name = type(e).__name__
+        logger.warning(
+            "Deepgram STT handshake failed (%s, status=%s, keyterms=%d, dg_error=%s)",
+            exc_name,
+            status,
+            len((addons or {}).get("keyterm") or []),
+            dg_error or "none",
+        )
+
+    if status in (401, 402, 403, 429):
+        return False, _format_deepgram_start_error(status, dg_error, exc_name)
+
+    if addons:
+        logger.info("Retrying Deepgram STT handshake without keyterms")
+        try:
+            connected = await stt_connection.start(options, addons=None)
+            if connected:
+                return True, None
+            status, dg_error, exc_name = None, "", "ConnectFailed"
+        except Exception as e:
+            status, dg_error = _extract_ws_handshake_error(e)
+            exc_name = type(e).__name__
+            logger.warning(
+                "Deepgram STT retry without keyterms failed (%s, status=%s, dg_error=%s)",
+                exc_name,
+                status,
+                dg_error or "none",
+            )
+
+    return False, _format_deepgram_start_error(status, dg_error, exc_name)
 
 
 async def _deepgram_keepalive_loop(stt_connection: Any, interval: float = 6.0) -> None:
@@ -1632,21 +2469,22 @@ async def _deepgram_keepalive_loop(stt_connection: Any, interval: float = 6.0) -
 
 async def _buffer_watchdog_loop(
     transcript_buffer: TranslationBuffer,
-    on_flush: Callable[[str, int, list], Coroutine[Any, Any, None]],
-    interval: float = 0.5,
+    on_flush: Callable[[str, int, list, float, bool], Coroutine[Any, Any, None]],
+    interval: float = 0.25,
 ) -> None:
-    """Periodically flush buffered text once silence timeout elapses."""
-    try:
-        while True:
+    """Periodically poll the buffer for clean sentence, true-silence, clause-split, or ceiling flushes."""
+    while True:
+        try:
             await asyncio.sleep(interval)
-            if transcript_buffer.is_timed_out():
-                content, spk_id, history = transcript_buffer.flush(force_all=True)
+            flushed = transcript_buffer.poll_flush()
+            if flushed:
+                content, spk_id, history, span_s, ends_sentence = flushed
                 if content:
-                    await on_flush(content, spk_id, history)
-    except asyncio.CancelledError:
-        raise
-    except Exception as e:
-        logger.warning("Buffer watchdog error: %s", type(e).__name__)
+                    await on_flush(content, spk_id, history, span_s, ends_sentence)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning("Buffer watchdog error: %s", type(e).__name__)
 
 
 async def pump_audio(
@@ -2007,7 +2845,7 @@ async def get_languages():
 @app.get("/api/voices")
 async def get_voices(
     request: Request,
-    service: str = "elevenlabs",
+    service: str = providers.TTS_PROVIDER,
     refresh: bool = False,
     x_api_key: Optional[str] = Header(default=None),
 ):
@@ -2019,7 +2857,7 @@ async def get_voices(
     if service not in ALLOWED_TTS_SERVICES:
         raise HTTPException(status_code=400, detail="Unknown service")
 
-    api_key = (x_api_key or "").strip() or None
+    api_key = clean_api_key(x_api_key) or None
 
     if service == "elevenlabs":
         if not api_key:
@@ -2248,12 +3086,28 @@ async def personal_translation_ws(websocket: WebSocket):
             stt_topic=profile_name,
         )
 
-        transcript_buffer = TranslationBuffer(timeout_seconds=15.0, batch_threshold=10)
+        transcript_buffer = TranslationBuffer()
         current_speaker = 0
 
-        async def enqueue_segment(text: str, speaker_id: int, history: list) -> None:
+        async def enqueue_segment(
+            text: str,
+            speaker_id: int,
+            history: list,
+            source_span_s: float = 4.0,
+            ends_sentence: bool = True,
+        ) -> None:
             if session is not None:
-                await session.processor.enqueue(text, speaker_id, history)
+                meta = transcript_buffer.last_emit_meta
+                await session.processor.enqueue(
+                    text,
+                    speaker_id,
+                    history,
+                    source_span_s=source_span_s,
+                    ends_sentence=ends_sentence,
+                    src_start_s=meta.get("src_start_s"),
+                    src_end_s=meta.get("src_end_s"),
+                    speaker_gap_s=meta.get("speaker_gap_s") or 0.0,
+                )
 
         async def on_transcript(self, result, **kwargs):
             nonlocal current_speaker
@@ -2262,6 +3116,9 @@ async def personal_translation_ws(websocket: WebSocket):
             is_final = result.is_final
             if not transcript:
                 return
+
+            # Mark active speech on EVERY interim or final so normal speaking isn't treated as silence
+            transcript_buffer.mark_activity()
 
             confidence = getattr(alt, "confidence", None)
             if confidence is not None and confidence < 0.7 and is_final:
@@ -2278,19 +3135,19 @@ async def personal_translation_ws(websocket: WebSocket):
 
             if is_final:
                 if speaker_id != current_speaker and transcript_buffer.has_pending():
-                    content, old_speaker, history = transcript_buffer.flush(force_all=True)
+                    content, old_speaker, history, span_s, ends_sentence = transcript_buffer.flush_with_meta(force_all=True)
                     if content:
-                        await enqueue_segment(content, old_speaker, history)
+                        await enqueue_segment(content, old_speaker, history, span_s, ends_sentence)
 
                 current_speaker = speaker_id
-                transcript_buffer.add_segment(transcript, speaker_id)
+                src_start_s, src_end_s = extract_speech_timestamps(result, alt)
+                transcript_buffer.add_segment(transcript, speaker_id, start_s=src_start_s, end_s=src_end_s)
 
-                if transcript_buffer.should_flush():
-                    content, flush_speaker, history = transcript_buffer.flush(
-                        force_all=transcript_buffer.is_timed_out()
-                    )
+                flushed = transcript_buffer.poll_flush()
+                if flushed:
+                    content, flush_speaker, history, span_s, ends_sentence = flushed
                     if content:
-                        await enqueue_segment(content, flush_speaker, history)
+                        await enqueue_segment(content, flush_speaker, history, span_s, ends_sentence)
                 else:
                     buffer_content = transcript_buffer.get_buffer_content()
                     try:
@@ -2327,11 +3184,11 @@ async def personal_translation_ws(websocket: WebSocket):
 
         options = stt_options(dg_lang_code, diarize=False, interim=True)
         addons = stt_addons(stt_keywords)
-        connected = await stt_connection.start(options, addons=addons)
+        connected, stt_err = await start_stt_connection(stt_connection, options, addons)
         if not connected:
             await websocket.send_json({
                 "type": "error",
-                "message": f"Failed to connect to speech recognition ({providers.STT_PROVIDER}). Check the API key.",
+                "message": stt_err or f"Failed to connect to speech recognition ({providers.STT_PROVIDER}). Check the API key.",
             })
             return
 
@@ -2471,14 +3328,15 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
         source_lang_code, target_lang_code, source_lang_name, target_lang_name, dg_lang_code = resolve_langs(config_msg)
         tts_service = resolve_tts_service(config_msg.get("tts_service"), user_keys)
 
-        raw_speed = config_msg.get("tts_speed", 0.8)
+        raw_speed = config_msg.get("tts_speed", 1.0)
         try:
-            tts_speed = max(0.5, min(1.5, float(raw_speed)))
+            tts_speed = max(0.7, min(1.3, float(raw_speed)))
         except (TypeError, ValueError):
-            tts_speed = 0.8
+            tts_speed = 1.0
 
-        transcript_buffer = TranslationBuffer(timeout_seconds=8.0, batch_threshold=10)
+        transcript_buffer = TranslationBuffer()
         current_speaker = 0
+        pending_speaker_candidate: Optional[int] = None
 
         send_stt_error = make_stt_error_sender(websocket)
 
@@ -2490,12 +3348,28 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             stt_dead_event.set()
             await send_stt_error(message)
 
-        async def enqueue_segment(text: str, speaker_id: int, history: list) -> None:
+        async def enqueue_segment(
+            text: str,
+            speaker_id: int,
+            history: list,
+            source_span_s: float = 4.0,
+            ends_sentence: bool = True,
+        ) -> None:
             if session is not None:
-                await session.processor.enqueue(text, speaker_id, history)
+                meta = transcript_buffer.last_emit_meta if transcript_buffer is not None else {}
+                await session.processor.enqueue(
+                    text,
+                    speaker_id,
+                    history,
+                    source_span_s=source_span_s,
+                    ends_sentence=ends_sentence,
+                    src_start_s=meta.get("src_start_s"),
+                    src_end_s=meta.get("src_end_s"),
+                    speaker_gap_s=meta.get("speaker_gap_s") or 0.0,
+                )
 
         async def on_transcript(self, result, **kwargs):
-            nonlocal current_speaker
+            nonlocal current_speaker, pending_speaker_candidate
             if session is None or transcript_buffer is None:
                 return
             alt = result.channel.alternatives[0]
@@ -2503,16 +3377,46 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             if not transcript:
                 return
 
-            speaker_id = extract_speaker_id(alt, default=current_speaker)
-            if speaker_id != current_speaker and transcript_buffer.has_pending():
-                content, old_speaker, history = transcript_buffer.flush(force_all=True)
-                if content:
-                    await enqueue_segment(content, old_speaker, history)
+            # Mark active speech on EVERY interim or final so active phrases never trigger false silence flushes
+            transcript_buffer.mark_activity()
+            is_final = bool(getattr(result, "is_final", True))
 
-            current_speaker = speaker_id
+            if not is_final:
+                buffer_content = transcript_buffer.get_buffer_content()
+                draft_text = f"{buffer_content} {transcript}" if buffer_content else transcript
+                try:
+                    await websocket.send_json({
+                        "type": "transcript",
+                        "text": draft_text,
+                        "speaker": get_speaker_name(current_speaker, session=session),
+                        "interim": True,
+                    })
+                except Exception:
+                    pass
+                return
+
+            speaker_id = extract_speaker_id(alt, default=current_speaker)
+            # Diarization flicker guard: require >= 8 words or 2 consecutive final segments from the candidate speaker
+            if speaker_id != current_speaker:
+                seg_words = _effective_word_units(transcript)
+                confirmed = seg_words >= 8 or speaker_id == pending_speaker_candidate
+                if confirmed:
+                    pending_speaker_candidate = None
+                    if transcript_buffer.has_pending():
+                        content, old_speaker, history, span_s, ends_sentence = transcript_buffer.flush_with_meta(force_all=True)
+                        if content:
+                            await enqueue_segment(content, old_speaker, history, span_s, ends_sentence)
+                    current_speaker = speaker_id
+                else:
+                    pending_speaker_candidate = speaker_id
+                    speaker_id = current_speaker
+            else:
+                pending_speaker_candidate = None
+
             speaker_name = get_speaker_name(speaker_id, session=session)
 
-            transcript_buffer.add_segment(transcript, speaker_id)
+            src_start_s, src_end_s = extract_speech_timestamps(result, alt)
+            transcript_buffer.add_segment(transcript, speaker_id, start_s=src_start_s, end_s=src_end_s)
             buffer_content = transcript_buffer.get_buffer_content()
             if buffer_content:
                 try:
@@ -2524,12 +3428,11 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 except Exception:
                     pass
 
-            if transcript_buffer.should_flush():
-                content, spk_id, history = transcript_buffer.flush(
-                    force_all=transcript_buffer.is_timed_out()
-                )
+            flushed = transcript_buffer.poll_flush()
+            if flushed:
+                content, spk_id, history, span_s, ends_sentence = flushed
                 if content:
-                    await enqueue_segment(content, spk_id, history)
+                    await enqueue_segment(content, spk_id, history, span_s, ends_sentence)
 
         async def on_stt_error(*args, **kwargs):
             await _report_stt_failure(f"Speech recognition error ({providers.STT_PROVIDER}).")
@@ -2570,7 +3473,7 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 user_keys,
                 source_lang_code,
                 diarize=True,
-                interim=False,
+                interim=True,
                 on_error=_report_stt_failure,
                 stt_keywords=stt_keywords,
                 stt_context_text=user_context,
@@ -2580,13 +3483,13 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             stt_connection.on(LiveTranscriptionEvents.Error, on_stt_error)
             stt_connection.on(LiveTranscriptionEvents.Close, on_stt_close)
 
-            options = stt_options(dg_lang_code, diarize=True, interim=False)
+            options = stt_options(dg_lang_code, diarize=True, interim=True)
             addons = stt_addons(stt_keywords)
-            connected = await stt_connection.start(options, addons=addons)
+            connected, stt_err = await start_stt_connection(stt_connection, options, addons)
             if not connected:
                 await websocket.send_json({
                     "type": "error",
-                    "message": f"Failed to connect to speech recognition ({providers.STT_PROVIDER}). Check the API key.",
+                    "message": stt_err or f"Failed to connect to speech recognition ({providers.STT_PROVIDER}). Check the API key.",
                 })
                 return
 
@@ -2685,9 +3588,19 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
 
         # Flush any trailing buffered text so connected listeners receive the final sentence
         if was_owner and transcript_buffer is not None and transcript_buffer.has_pending() and session.listener_ws_set:
-            content, spk_id, history = transcript_buffer.flush(force_all=True)
+            content, spk_id, history, span_s, ends_sentence = transcript_buffer.flush_with_meta(force_all=True)
             if content:
-                await session.processor.enqueue(content, spk_id, history)
+                meta = transcript_buffer.last_emit_meta
+                await session.processor.enqueue(
+                    content,
+                    spk_id,
+                    history,
+                    source_span_s=span_s,
+                    ends_sentence=ends_sentence,
+                    src_start_s=meta.get("src_start_s"),
+                    src_end_s=meta.get("src_end_s"),
+                    speaker_gap_s=meta.get("speaker_gap_s") or 0.0,
+                )
 
         if was_owner:
             await broadcast_to_listeners(session, {

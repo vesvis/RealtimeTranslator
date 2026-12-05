@@ -64,6 +64,13 @@ export const DEEPGRAM_VOICE_MAP = {
 
 export const DEFAULT_ELEVENLABS_VOICE = '29vD33N1CtxCmqQRPOHJ';
 export const DEFAULT_ELEVENLABS_MODEL = 'eleven_flash_v2_5';
+export const DEFAULT_OPENAI_TTS_MODEL = 'gpt-4o-mini-tts';
+export const FALLBACK_OPENAI_TTS_MODEL = 'tts-1';
+export const OPENAI_TTS_INSTRUCTIONS =
+    'Voice Affect: Warm, clear, resonant broadcast studio microphone with zero background noise.\n' +
+    'Tone: Calm, dignified simultaneous conference interpreter delivering a live lecture.\n' +
+    'Pacing: Deliberate, unhurried, steady narration cadence; articulate every word calmly without rushing.\n' +
+    'Pauses: Smooth connected phrasing with brief, natural breaths at punctuation.';
 export const DEFAULT_TRANSLATION_MODEL = 'gpt-4o-mini';
 
 export const DEFAULT_STYLE_INSTRUCTIONS = `- Preserve the speaker's meaning, tone, and intent accurately.
@@ -81,20 +88,22 @@ export function buildSystemPrompt(sourceLangName, targetLangName, userInstructio
 
     return (
         `You are an expert simultaneous interpreter translating live spoken ${sourceLangName} into ${targetLangName}.\n\n` +
-        `**TRANSLATION DIRECTION:** ${sourceLangName} → ${targetLangName}\n` +
+        `**TRANSLATION DIRECTION:** ${sourceLangName} -> ${targetLangName}\n` +
         `You MUST output ONLY in ${targetLangName}. Ignore any conflicting language instructions.\n\n` +
         `**INPUT FORMAT:**\n` +
-        `- [CONTEXT]: Previous source sentences (read-only, for continuity and pronoun/topic resolution).\n` +
-        `- [TARGET_BATCH]: The current spoken text to translate.\n\n` +
-        `**SPOKEN INTERPRETATION MECHANICS:**\n` +
-        `1. Read the full [TARGET_BATCH] and locate main verbs before structuring clear target sentences.\n` +
-        `2. Silently remove stuttering, false starts, filler words, and speech-recognition repetitions.\n` +
-        `3. Infer and repair obvious speech-to-text mishearings from context.\n\n` +
+        `- [PREVIOUS_SOURCE]: Prior spoken ${sourceLangName} segments (read-only context for continuity and pronoun/topic resolution).\n` +
+        `- [PREVIOUS_TRANSLATION]: What you ALREADY spoke aloud in ${targetLangName} (read-only continuity anchor).\n` +
+        `- [TARGET_BATCH]: The NEW spoken ${sourceLangName} text to translate now.\n\n` +
+        `**SPOKEN INTERPRETATION & CONTINUITY MECHANICS:**\n` +
+        `1. Read the full [TARGET_BATCH] and locate its main verbs before crafting clear, eloquent, complete ${targetLangName} sentences.\n` +
+        `2. Continue seamlessly from [PREVIOUS_TRANSLATION]. Maintain consistent terminology, pronouns, and rhetorical flow. Never re-translate [PREVIOUS_SOURCE]; translate everything in [TARGET_BATCH] faithfully, preserving intentional emphasis or rhetorical repetition while maintaining consistent terminology and flow.\n` +
+        `3. Silently remove stuttering, false starts, filler words, and speech-recognition repetitions.\n` +
+        `4. Carefully infer and repair speech-to-text mishearings using both [PREVIOUS_SOURCE] and the domain glossary.\n` +
+        `5. If [TARGET_BATCH] ends mid-clause before a main verb arrives, render ONLY the spoken portion cleanly without inventing unstated claims and without trailing ellipses ('...').\n\n` +
         `${styleSection}\n\n` +
-        `**OUTPUT FORMAT (REQUIRED):**\n` +
-        `- Output ONLY the translation in ${targetLangName} as plain spoken text (no markdown, bullets, or notes).\n` +
-        `- Put each distinct sentence on a NEW LINE.\n` +
-        `- Insert "||" on its own line for major topic shifts or transitions.\n`
+        `**OUTPUT FORMAT (REQUIRED FOR LIVE VOICE SYNTHESIS):**\n` +
+        `- Output ONLY the translation of [TARGET_BATCH] in ${targetLangName} as clean, natural spoken prose (no markdown, bullets, notes, or '||' markers).\n` +
+        `- Write smooth, well-connected sentences with natural punctuation (commas and periods) suitable for fluid live speech synthesis.\n`
     );
 }
 
@@ -102,12 +111,19 @@ export const DEFAULT_PROMPT = DEFAULT_STYLE_INSTRUCTIONS;
 
 const ELEVENLABS_VOICE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const BREAK_TAG_RE = /\s*<break[^>]*\/>\s*/g;
-const SENTENCE_SPLIT_RE = /^((?:[^.!?。？！؟।]|[.!?](?!\s|$))+?(?:[.!?]+(?=\s|$)|[。？！؟।]+))\s*/;
+const SENTENCE_END_CANDIDATE_RE = /([.!?]+["'”’)\]]*(?=\s|$)|[。？！؟।]+["'”’)\]]*)/g;
+const NON_SPLIT_ABBREVS = new Set([
+    'hz.', 'dr.', 'prof.', 'vb.', 'vs.',
+    'a.s.m.', 'a.s.', 'r.a.', 's.a.v.',
+    'mr.', 'mrs.', 'ms.', 'st.',
+]);
 const NO_SPACE_SCRIPT_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u0e00-\u0e7f\u0e80-\u0eff\u1780-\u17ff\u1000-\u109f]/;
 const PUNCT_WS_RE = /[\s.!?。？！؟।,;:'"()[\]{}\-—–]+/g;
+const FILLER_WORDS = new Set(['uh', 'um', 'er', 'ah', 'hm', 'hmm', 'mm', 'ıı', 'ee', 'şey']);
+const TTS_RETRY_BACKOFFS_MS = [600, 1400];
+const OPENAI_TTS_CONTINUATION_CUE =
+    '\nProsody: This excerpt continues into the next phrase—keep a smooth, level, slightly open cadence at the end rather than a full concluding drop.';
 
-const MIN_WORDS_TO_PROCESS = 3;
-const MIN_NO_SPACE_CHARS = 4;
 const MAX_CONTEXT_CHARS = 8000;
 const MAX_DEEPGRAM_KEYTERMS = 50;
 const MAX_DEEPGRAM_KEYTERM_EST_TOKENS = 280;
@@ -238,9 +254,105 @@ export function hasMinimumContent(text) {
     if (!cleaned) return false;
     if (NO_SPACE_SCRIPT_RE.test(cleaned)) {
         const contentChars = cleaned.replace(PUNCT_WS_RE, '');
-        return contentChars.length >= MIN_NO_SPACE_CHARS;
+        return contentChars.length >= 1;
     }
-    return cleaned.split(/\s+/).length >= MIN_WORDS_TO_PROCESS;
+    const rawTokens = cleaned
+        .split(/\s+/)
+        .map((w) => w.replace(PUNCT_WS_RE, ''))
+        .filter(Boolean);
+    if (rawTokens.length === 0) return false;
+    if (rawTokens.length === 1) {
+        const tokenLower = rawTokens[0].toLowerCase();
+        const tokenTrLower = rawTokens[0].toLocaleLowerCase('tr');
+        if (FILLER_WORDS.has(tokenLower) || FILLER_WORDS.has(tokenTrLower)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+export function splitNextSentence(text) {
+    if (typeof text !== 'string') return null;
+    const trimmed = text.trim();
+    if (!trimmed) return null;
+
+    SENTENCE_END_CANDIDATE_RE.lastIndex = 0;
+    let m;
+    while ((m = SENTENCE_END_CANDIDATE_RE.exec(trimmed)) !== null) {
+        const matchStr = m[0];
+        const endIdx = m.index + matchStr.length;
+        const followedBySpace = endIdx < trimmed.length && /\s/.test(trimmed[endIdx]);
+
+        // Only single-period terminators can be ordinals or abbreviations
+        if (matchStr.startsWith('.') && !matchStr.startsWith('..')) {
+            const beforeEnd = m.index + 1;
+            let tokenStart = beforeEnd - 1;
+            while (tokenStart > 0 && !/\s/.test(trimmed[tokenStart - 1])) {
+                tokenStart--;
+            }
+            const rawToken = trimmed.slice(tokenStart, beforeEnd);
+            const cleanToken = rawToken.replace(/^["'“‘(\[]+/, '');
+            const lowerToken = cleanToken.toLowerCase();
+
+            if (NON_SPLIT_ABBREVS.has(lowerToken)) {
+                continue;
+            }
+            if (followedBySpace && /^\d+\.$/.test(cleanToken)) {
+                continue;
+            }
+        }
+
+        const sentence = trimmed.slice(0, endIdx).trim();
+        const rest = trimmed.slice(endIdx).trim();
+        if (sentence) {
+            return [sentence, rest];
+        }
+    }
+    return null;
+}
+
+export function splitTtsSentences(translation, minWords = 7) {
+    const cleaned = typeof translation === 'string' ? translation.trim() : '';
+    if (!cleaned) return [];
+
+    const rawParts = [];
+    let rest = cleaned;
+    while (rest) {
+        const split = splitNextSentence(rest);
+        if (!split) {
+            if (rest.trim()) rawParts.push(rest.trim());
+            break;
+        }
+        const [sent, remaining] = split;
+        if (sent) rawParts.push(sent);
+        rest = remaining;
+    }
+
+    if (rawParts.length <= 1) {
+        return [cleaned];
+    }
+
+    const merged = [];
+    let buf = '';
+    for (const part of rawParts) {
+        buf = buf ? `${buf} ${part}`.trim() : part;
+        if (effectiveWordUnits(buf) >= minWords) {
+            merged.push(buf);
+            buf = '';
+        }
+    }
+    if (buf) {
+        if (effectiveWordUnits(buf) >= minWords || merged.length === 0) {
+            merged.push(buf);
+        } else {
+            merged[merged.length - 1] = `${merged[merged.length - 1]} ${buf}`.trim();
+        }
+    }
+
+    if (merged.length < 2) {
+        return [cleaned];
+    }
+    return merged;
 }
 
 export function effectiveWordUnits(text) {
@@ -255,15 +367,14 @@ export function effectiveWordUnits(text) {
 
 export function formatTextForTts(text) {
     return String(text || '')
-        .replace(/\s*\|\|\s*/g, ' <break time="1.5s"/> ')
-        .replace(/\n+/g, ' <break time="0.5s"/> ')
+        .replace(/\s*\|\|\s*/g, ' <break time="0.5s"/> ')
         .replace(/\s+/g, ' ')
         .trim();
 }
 
 export function cleanPlainTtsText(text) {
     return String(text || '')
-        .replace(/\s*\|\|\s*/g, '... ')
+        .replace(/\s*\|\|\s*/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
 }
@@ -296,7 +407,7 @@ export function isValidVoiceForService(vid, service, targetLang = 'en') {
 }
 
 export function resolveVoiceForService(service, voiceId, targetLang = 'en') {
-    const svc = String(service || 'elevenlabs').trim().toLowerCase();
+    const svc = String(service || 'openai').trim().toLowerCase();
     const lang = String(targetLang || 'en').trim().toLowerCase();
 
     if (voiceId && isValidVoiceForService(voiceId, svc, lang)) {
@@ -313,44 +424,119 @@ export function resolveVoiceForService(service, voiceId, targetLang = 'en') {
 
 // ============== TranslationBuffer ==============
 
+const CLAUSE_PUNCT_RE = /[,;:،；：](?=\s|$)/g;
+const CLAUSE_CONJ_RE = /\s+(?=(?:ama\s|fakat\s|ancak\s|lakin\s|çünkü\s|zira\s|halbuki\s|but\s|because\s|however\s|therefore\s))/gi;
+const ENDS_SENTENCE_RE = /[.!?。？！؟।]["'”’)\]]*$/;
+
+function splitAtClauseBoundary(text, minLeftWords = 10, minRightWords = 4) {
+    const words = text.split(/\s+/).filter(Boolean);
+    if (words.length < minLeftWords + minRightWords) return null;
+
+    let bestPos = null;
+    CLAUSE_PUNCT_RE.lastIndex = 0;
+    let m;
+    while ((m = CLAUSE_PUNCT_RE.exec(text)) !== null) {
+        const end = m.index + m[0].length;
+        const left = text.slice(0, end).trim();
+        const right = text.slice(end).trim();
+        if (left.split(/\s+/).length >= minLeftWords && right.split(/\s+/).length >= minRightWords) {
+            bestPos = end;
+        }
+    }
+    if (bestPos !== null) {
+        return [text.slice(0, bestPos).trim(), text.slice(bestPos).trim()];
+    }
+
+    CLAUSE_CONJ_RE.lastIndex = 0;
+    while ((m = CLAUSE_CONJ_RE.exec(text)) !== null) {
+        const left = text.slice(0, m.index).trim();
+        const right = text.slice(m.index + m[0].length).trim();
+        if (left.split(/\s+/).length >= minLeftWords && right.split(/\s+/).length >= minRightWords) {
+            bestPos = m.index;
+        }
+    }
+    if (bestPos !== null) {
+        return [text.slice(0, bestPos).trim(), text.slice(bestPos).trim()];
+    }
+    return null;
+}
+
 export class TranslationBuffer {
-    constructor({ timeoutMs = 15000, batchThreshold = 10, nowFn = null } = {}) {
+    constructor({
+        timeoutMs = 13000,
+        batchThreshold = 12,
+        minSentenceFlushWords = 6,
+        sentenceAgeFlushMs = 4200,
+        sentenceSilenceFlushMs = 1500,
+        sentenceCleanFlushMs = 4800,
+        pendingTrueSilenceMs = 2600,
+        clauseSplitWords = 26,
+        clauseSplitAgeMs = 10500,
+        hardMaxWords = 42,
+        nowFn = null,
+    } = {}) {
         this.pendingText = '';
         this.sentenceQueue = [];
         this.lastFlushTime = null;
+        this.lastActivityTime = null;
+        this._now = typeof nowFn === 'function' ? nowFn : nowMs;
+        this._sessionStartedAt = this._now();
+        this._lastEmittedAt = null;
+        this._bufStartSec = null;
+        this._bufEndSec = null;
+        this._prevEmittedEndSec = null;
         this.history = [];
         this.timeoutMs = timeoutMs;
         this.batchThreshold = batchThreshold;
+        this.minSentenceFlushWords = minSentenceFlushWords;
+        this.sentenceAgeFlushMs = sentenceAgeFlushMs;
+        this.sentenceSilenceFlushMs = sentenceSilenceFlushMs;
+        this.sentenceCleanFlushMs = sentenceCleanFlushMs;
+        this.pendingTrueSilenceMs = pendingTrueSilenceMs;
+        this.clauseSplitWords = clauseSplitWords;
+        this.clauseSplitAgeMs = clauseSplitAgeMs;
+        this.hardMaxWords = hardMaxWords;
         this.currentSpeaker = 0;
-        this._now = typeof nowFn === 'function' ? nowFn : nowMs;
     }
 
     hasPending() {
         return this.sentenceQueue.length > 0 || this.pendingText.trim().length > 0;
     }
 
-    addSegment(text, speakerId = 0) {
+    markActivity() {
+        this.lastActivityTime = this._now();
+    }
+
+    addSegment(text, speakerId = 0, startSec = null, endSec = null) {
         const cleaned = (typeof text === 'string' ? text : '').trim();
         if (!cleaned) return;
 
+        const now = this._now();
         const wasEmpty = !this.hasPending();
         this.pendingText = this.pendingText ? `${this.pendingText} ${cleaned}`.trim() : cleaned;
         this.currentSpeaker = speakerId;
-        if (wasEmpty) {
-            this.lastFlushTime = this._now();
+        if (typeof startSec === 'number' && Number.isFinite(startSec)) {
+            this._bufStartSec = this._bufStartSec === null ? startSec : Math.min(this._bufStartSec, startSec);
         }
+        if (typeof endSec === 'number' && Number.isFinite(endSec)) {
+            this._bufEndSec = this._bufEndSec === null ? endSec : Math.max(this._bufEndSec, endSec);
+        }
+        if (wasEmpty) {
+            this.lastFlushTime = now;
+        }
+        this.lastActivityTime = now;
         this._extractSentences();
     }
 
     _extractSentences() {
         while (this.pendingText) {
-            const match = SENTENCE_SPLIT_RE.exec(this.pendingText);
-            if (!match) break;
-            const sentence = match[1].trim();
+            const split = splitNextSentence(this.pendingText);
+            if (!split) break;
+            const [sentence, rest] = split;
             if (sentence) {
                 this.sentenceQueue.push(sentence);
             }
-            this.pendingText = this.pendingText.slice(match[0].length).trim();
+            this.pendingText = rest;
         }
     }
 
@@ -359,15 +545,55 @@ export class TranslationBuffer {
         return (this._now() - this.lastFlushTime) >= this.timeoutMs;
     }
 
-    shouldFlush() {
-        if (!this.hasPending()) return false;
+    _decideFlushMode() {
+        if (!this.hasPending()) return null;
+        const now = this._now();
+        const ageMs = this.lastFlushTime !== null ? Math.max(0, now - this.lastFlushTime) : 0;
+        const silenceMs = this.lastActivityTime !== null ? Math.max(0, now - this.lastActivityTime) : 0;
+        const sentWords = this.sentenceQueue.reduce((sum, s) => sum + effectiveWordUnits(s), 0);
+        const pendWords = this.pendingText.trim() ? effectiveWordUnits(this.pendingText) : 0;
+
         if (this.sentenceQueue.length > 0) {
-            const totalUnits = this.sentenceQueue.reduce((sum, s) => sum + effectiveWordUnits(s), 0);
-            if (totalUnits >= this.batchThreshold || this.sentenceQueue.length >= 2) {
-                return true;
+            // Never flush a tiny 1-2 word sentence alone while speech continues; merge with next sentence/clause
+            if (sentWords < 3) {
+                if (ageMs >= this.timeoutMs || (pendWords === 0 && silenceMs >= this.pendingTrueSilenceMs)) {
+                    return 'sentences';
+                }
+                return null;
+            }
+            if (sentWords >= this.batchThreshold || (this.sentenceQueue.length >= 2 && sentWords >= 6)) {
+                return 'sentences';
+            }
+            if (sentWords >= this.minSentenceFlushWords && (
+                ageMs >= this.sentenceAgeFlushMs
+                || (pendWords === 0 && silenceMs >= this.sentenceSilenceFlushMs)
+            )) {
+                return 'sentences';
+            }
+            if (ageMs >= this.sentenceCleanFlushMs || (pendWords === 0 && silenceMs >= this.pendingTrueSilenceMs)) {
+                return 'sentences';
+            }
+            return null;
+        }
+
+        if (pendWords === 0) return null;
+
+        if (silenceMs >= this.pendingTrueSilenceMs && pendWords >= 4) {
+            return 'all';
+        }
+        if (pendWords >= this.clauseSplitWords || ageMs >= this.clauseSplitAgeMs) {
+            if (splitAtClauseBoundary(this.pendingText) !== null) {
+                return 'clause';
             }
         }
-        return this.isTimedOut();
+        if (pendWords >= this.hardMaxWords || ageMs >= this.timeoutMs) {
+            return 'all';
+        }
+        return null;
+    }
+
+    shouldFlush() {
+        return this._decideFlushMode() !== null;
     }
 
     getBufferContent() {
@@ -388,6 +614,95 @@ export class TranslationBuffer {
         return Math.max(0, this._now() - this.lastFlushTime);
     }
 
+    _finalizeEmit(content) {
+        const now = this._now();
+        const history = [...this.history];
+        const speakerId = this.currentSpeaker;
+
+        if (content) {
+            this.history.push(content);
+            if (this.history.length > 6) {
+                this.history.shift();
+            }
+        }
+
+        const anchor = this._lastEmittedAt !== null
+            ? this._lastEmittedAt
+            : Math.max(this._sessionStartedAt, (this.lastFlushTime ?? now) - 1500);
+        const sourceSpanSec = Math.max(1.0, (now - anchor) / 1000);
+        if (content) {
+            this._lastEmittedAt = now;
+        }
+
+        const stillPending = this.hasPending();
+        let srcStartSec = this._bufStartSec;
+        let srcEndSec = this._bufEndSec;
+
+        if (content && stillPending && srcStartSec !== null && srcEndSec !== null) {
+            const emittedWords = effectiveWordUnits(content);
+            const remWords = effectiveWordUnits(this.getBufferContent());
+            const totalWords = emittedWords + remWords;
+            if (totalWords > 0 && remWords > 0) {
+                const frac = Math.max(0.1, Math.min(0.9, emittedWords / totalWords));
+                const splitSec = srcStartSec + (srcEndSec - srcStartSec) * frac;
+                srcEndSec = splitSec;
+                this._bufStartSec = splitSec;
+            }
+        } else if (!stillPending) {
+            this._bufStartSec = null;
+            this._bufEndSec = null;
+        }
+
+        const speakerGapSec = (content && this._prevEmittedEndSec !== null && srcStartSec !== null)
+            ? Math.max(0, srcStartSec - this._prevEmittedEndSec)
+            : 0;
+        const speechDurSec = (srcStartSec !== null && srcEndSec !== null)
+            ? Math.max(0.4, srcEndSec - srcStartSec)
+            : sourceSpanSec;
+
+        if (content && srcEndSec !== null) {
+            this._prevEmittedEndSec = srcEndSec;
+        }
+
+        const endsSentence = content ? ENDS_SENTENCE_RE.test(content) : true;
+        if (stillPending) {
+            this.lastFlushTime = now;
+        } else {
+            this.lastFlushTime = null;
+            this.lastActivityTime = null;
+        }
+        return {
+            content,
+            speakerId,
+            history,
+            sourceSpanSec,
+            speechDurSec,
+            srcStartSec,
+            srcEndSec,
+            speakerGapSec,
+            endsSentence,
+        };
+    }
+
+    pollFlush() {
+        const mode = this._decideFlushMode();
+        if (!mode) return null;
+        if (mode === 'sentences') {
+            const content = this.sentenceQueue.join(' ').trim();
+            this.sentenceQueue = [];
+            return this._finalizeEmit(content);
+        }
+        if (mode === 'clause') {
+            const split = splitAtClauseBoundary(this.pendingText);
+            if (split) {
+                const [left, right] = split;
+                this.pendingText = right;
+                return this._finalizeEmit(left);
+            }
+        }
+        return this.flush({ forceAll: true });
+    }
+
     flush({ forceAll = false } = {}) {
         let content = '';
         if (forceAll) {
@@ -405,26 +720,14 @@ export class TranslationBuffer {
             content = this.pendingText.trim();
             this.pendingText = '';
         }
-
-        const history = [...this.history];
-        const speakerId = this.currentSpeaker;
-
-        if (content) {
-            this.history.push(content);
-            if (this.history.length > 5) {
-                this.history.shift();
-            }
-        }
-
-        this.lastFlushTime = this.hasPending() ? this._now() : null;
-        return { content, speakerId, history };
+        return this._finalizeEmit(content);
     }
 }
 
 // ============== Direct Client-Side Voice Listing ==============
 
 export async function fetchVoices(service, keys = {}, options = {}) {
-    const svc = String(service || 'elevenlabs').trim().toLowerCase();
+    const svc = String(service || 'openai').trim().toLowerCase();
     const {
         refresh = false,
         fetchImpl = globalThis.fetch,
@@ -575,7 +878,7 @@ export class DeepgramLiveSTT {
         language = 'tr',
         diarize = false,
         interimResults = true,
-        endpointing = 300,
+        endpointing = 500,
         keyterms = [],
         encoding = null,
         sampleRate = null,
@@ -637,7 +940,6 @@ export class DeepgramLiveSTT {
         }
         if (this._diarize) {
             params.set('diarize', 'true');
-            params.set('diarize_version', '3');
         }
         if (includeKeyterms) {
             for (const term of this._keyterms) {
@@ -796,6 +1098,30 @@ export class DeepgramLiveSTT {
                 const rawSpeaker = alt.words?.[0]?.speaker ?? alt.speaker ?? null;
                 const speaker = rawSpeaker !== null && rawSpeaker !== undefined ? Number(rawSpeaker) : null;
 
+                let startSec = null;
+                let endSec = null;
+                const words = Array.isArray(alt.words) ? alt.words : [];
+                if (words.length > 0) {
+                    const firstStart = words[0]?.start;
+                    const lastEnd = words[words.length - 1]?.end;
+                    if (typeof firstStart === 'number' && Number.isFinite(firstStart)) {
+                        startSec = firstStart;
+                    }
+                    if (typeof lastEnd === 'number' && Number.isFinite(lastEnd)) {
+                        endSec = lastEnd;
+                    }
+                }
+                if (startSec === null && typeof msg.start === 'number' && Number.isFinite(msg.start)) {
+                    startSec = msg.start;
+                }
+                if (
+                    endSec === null
+                    && typeof msg.start === 'number' && Number.isFinite(msg.start)
+                    && typeof msg.duration === 'number' && Number.isFinite(msg.duration)
+                ) {
+                    endSec = msg.start + msg.duration;
+                }
+
                 try {
                     this._onTranscript?.({
                         transcript,
@@ -803,6 +1129,8 @@ export class DeepgramLiveSTT {
                         speechFinal: Boolean(msg.speech_final),
                         confidence,
                         speaker: Number.isFinite(speaker) ? speaker : null,
+                        startSec,
+                        endSec,
                         raw: msg,
                     });
                 } catch {
@@ -923,14 +1251,22 @@ export class DeepgramLiveSTT {
 
 // ============== Direct OpenAI Translation ==============
 
-export function constructPayload(history = [], current = '') {
+export function constructPayload(history = [], current = '', targetHistory = []) {
     const parts = [];
     if (Array.isArray(history) && history.length > 0) {
-        parts.push('[CONTEXT]');
-        for (const segment of history.slice(-3)) {
+        parts.push('[PREVIOUS_SOURCE]');
+        for (const segment of history.slice(-5)) {
             parts.push(segment);
         }
-        parts.push('[/CONTEXT]');
+        parts.push('[/PREVIOUS_SOURCE]');
+        parts.push('');
+    }
+    if (Array.isArray(targetHistory) && targetHistory.length > 0) {
+        parts.push('[PREVIOUS_TRANSLATION]');
+        for (const segment of targetHistory.slice(-4)) {
+            parts.push(segment);
+        }
+        parts.push('[/PREVIOUS_TRANSLATION]');
         parts.push('');
     }
     parts.push('[TARGET_BATCH]');
@@ -944,7 +1280,7 @@ function getModelQuirks(model) {
         const newer = /^(gpt-[5-9]|o\d)/.test(model);
         modelQuirks.set(model, {
             temperature: true,
-            maxKey: 'max_tokens',
+            maxKey: newer ? 'max_completion_tokens' : 'max_tokens',
             reasoning: newer,
         });
     }
@@ -1061,6 +1397,7 @@ async function chatOnce({
 export async function translateSegment({
     text,
     history = [],
+    targetHistory = [],
     sourceLangName = 'Turkish',
     targetLangName = 'English',
     userContext = '',
@@ -1068,7 +1405,7 @@ export async function translateSegment({
     model = null,
     fallbackModel = DEFAULT_TRANSLATION_MODEL,
     basePrompt = DEFAULT_PROMPT,
-    temperature = 0.3,
+    temperature = 0.2,
     maxTokens = 500,
     timeoutMs = 20000,
     signal = null,
@@ -1093,7 +1430,7 @@ export async function translateSegment({
         : '';
 
     const systemPrompt = buildSystemPrompt(sourceLangName, targetLangName, safeContext);
-    const userContent = constructPayload(history, String(text).trim());
+    const userContent = constructPayload(history, String(text).trim(), targetHistory);
     const messages = [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userContent },
@@ -1153,6 +1490,58 @@ export async function translateSegment({
 
 // ============== Direct Client-Side TTS ==============
 
+function sleepWithAbort(ms, signal) {
+    if (signal?.aborted) return Promise.resolve(false);
+    return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+            if (signal) signal.removeEventListener('abort', onAbort);
+            resolve(true);
+        }, ms);
+        const onAbort = () => {
+            clearTimeout(timer);
+            resolve(false);
+        };
+        if (signal) {
+            signal.addEventListener('abort', onAbort, { once: true });
+        }
+    });
+}
+
+function isRetryableTtsHttpStatus(status, errBody = '') {
+    if (status === 401 || status === 403 || status === 404) return false;
+    if (status === 429) {
+        const lower = String(errBody || '').toLowerCase();
+        if (lower.includes('insufficient_quota') || lower.includes('credit_balance_exhausted')) {
+            return false;
+        }
+        return true;
+    }
+    return status >= 500 && status <= 599;
+}
+
+async function runTtsWithRetries(attemptFn, {
+    maxRetries = TTS_RETRY_BACKOFFS_MS.length,
+    backoffsMs = TTS_RETRY_BACKOFFS_MS,
+    signal = null,
+} = {}) {
+    let lastResult = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        if (signal?.aborted) {
+            return { ok: false, status: 0, value: null, retryable: false };
+        }
+        lastResult = await attemptFn(attempt);
+        if (lastResult.ok || !lastResult.retryable || signal?.aborted || attempt >= maxRetries) {
+            return lastResult;
+        }
+        const delayMs = backoffsMs[Math.min(attempt, backoffsMs.length - 1)] ?? 600;
+        const waited = await sleepWithAbort(delayMs, signal);
+        if (!waited) {
+            return { ok: false, status: 0, value: null, retryable: false };
+        }
+    }
+    return lastResult || { ok: false, status: 0, value: null, retryable: false };
+}
+
 async function synthesizeElevenLabs({
     text,
     voiceId,
@@ -1160,6 +1549,7 @@ async function synthesizeElevenLabs({
     apiKey,
     speed,
     model,
+    previousText = '',
     timeoutMs,
     signal,
     fetchImpl,
@@ -1176,7 +1566,7 @@ async function synthesizeElevenLabs({
 
     let finalText = formatTextForTts(text);
     if (v3OrV4) {
-        finalText = finalText.replace(BREAK_TAG_RE, ' ... ').trim();
+        finalText = finalText.replace(BREAK_TAG_RE, ' ').trim();
     } else {
         voiceSettings.speed = Math.max(0.7, Math.min(1.2, Number(speed) || 1.0));
     }
@@ -1194,31 +1584,52 @@ async function synthesizeElevenLabs({
     if (targetLang && !englishOnly && !activeModel.includes('multilingual_v2')) {
         body.language_code = targetLang;
     }
-
-    const { signal: reqSignal, cleanup } = createCombinedSignal(signal, timeoutMs);
-    try {
-        const res = await fetchImpl(
-            `${ELEVENLABS_BASE_URL}/v1/text-to-speech/${encodeURIComponent(resolvedVoice)}?output_format=mp3_44100_64`,
-            {
-                method: 'POST',
-                headers: {
-                    'xi-api-key': key,
-                    'Content-Type': 'application/json',
-                    Accept: 'audio/mpeg',
-                },
-                body: JSON.stringify(body),
-                signal: reqSignal,
-            }
-        );
-        if (!res.ok) return null;
-        const buf = await res.arrayBuffer();
-        if (!buf || buf.byteLength === 0) return null;
-        return new Blob([buf], { type: 'audio/mpeg' });
-    } catch {
-        return null;
-    } finally {
-        cleanup();
+    if (previousText && !v3OrV4) {
+        const prevClean = String(previousText).replace(/\s+/g, ' ').trim().slice(-250);
+        if (prevClean) body.previous_text = prevClean;
     }
+
+    const result = await runTtsWithRetries(async () => {
+        const { signal: reqSignal, cleanup } = createCombinedSignal(signal, timeoutMs);
+        try {
+            const res = await fetchImpl(
+                `${ELEVENLABS_BASE_URL}/v1/text-to-speech/${encodeURIComponent(resolvedVoice)}?output_format=mp3_44100_64`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'xi-api-key': key,
+                        'Content-Type': 'application/json',
+                        Accept: 'audio/mpeg',
+                    },
+                    body: JSON.stringify(body),
+                    signal: reqSignal,
+                }
+            );
+            if (!res.ok) {
+                let errBody = '';
+                if (res.status === 429) {
+                    try { errBody = await res.text(); } catch {}
+                }
+                return {
+                    ok: false,
+                    status: res.status,
+                    value: null,
+                    retryable: isRetryableTtsHttpStatus(res.status, errBody),
+                };
+            }
+            const buf = await res.arrayBuffer();
+            if (!buf || buf.byteLength === 0) {
+                return { ok: false, status: 200, value: null, retryable: false };
+            }
+            return { ok: true, status: 200, value: new Blob([buf], { type: 'audio/mpeg' }), retryable: false };
+        } catch {
+            return { ok: false, status: 0, value: null, retryable: !signal?.aborted };
+        } finally {
+            cleanup();
+        }
+    }, { maxRetries: 2, backoffsMs: TTS_RETRY_BACKOFFS_MS, signal });
+
+    return result.ok ? result.value : null;
 }
 
 async function synthesizeOpenAI({
@@ -1226,9 +1637,14 @@ async function synthesizeOpenAI({
     voiceId,
     targetLang,
     apiKey,
+    speed = 1.0,
+    ttsModel = DEFAULT_OPENAI_TTS_MODEL,
+    endsSentence = true,
+    onFallbackModel = null,
     timeoutMs,
     signal,
     fetchImpl,
+    nowFn = nowMs,
 }) {
     const key = cleanKey(apiKey);
     if (!key) return null;
@@ -1237,49 +1653,91 @@ async function synthesizeOpenAI({
     if (!cleanText) return null;
 
     const resolvedVoice = resolveVoiceForService('openai', voiceId, targetLang);
-    const { signal: reqSignal, cleanup } = createCombinedSignal(signal, timeoutMs);
-    try {
-        const res = await fetchImpl(`${OPENAI_BASE_URL}/v1/audio/speech`, {
-            method: 'POST',
-            headers: {
-                Authorization: `Bearer ${key}`,
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                model: 'tts-1',
-                voice: resolvedVoice,
-                input: cleanText,
-                response_format: 'mp3',
-            }),
-            signal: reqSignal,
-        });
-        if (!res.ok) return null;
-        const buf = await res.arrayBuffer();
-        if (!buf || buf.byteLength === 0) return null;
-        return new Blob([buf], { type: 'audio/mpeg' });
-    } catch {
-        return null;
-    } finally {
-        cleanup();
+    const clampedSpeed = Math.max(0.75, Math.min(1.25, Number(speed) || 1.0));
+    const primary = (ttsModel || DEFAULT_OPENAI_TTS_MODEL).trim();
+    const fallback = FALLBACK_OPENAI_TTS_MODEL;
+    const rejectKey = `tts:${primary}:${await hashKey(key)}`;
+
+    const attemptModel = async (chosenModel) => {
+        // gpt-4o-mini-tts applies post-hoc DSP time-stretching whenever speed != 1.0, adding
+        // audible metallic artifacts; keep it at native 1.0 and steer pace cleanly via instructions.
+        const effectiveSpeed = chosenModel === 'gpt-4o-mini-tts' ? 1.0 : clampedSpeed;
+        const body = {
+            model: chosenModel,
+            voice: resolvedVoice,
+            input: cleanText,
+            response_format: 'mp3',
+            speed: effectiveSpeed,
+        };
+        if (chosenModel === 'gpt-4o-mini-tts') {
+            body.instructions = endsSentence
+                ? OPENAI_TTS_INSTRUCTIONS
+                : `${OPENAI_TTS_INSTRUCTIONS}${OPENAI_TTS_CONTINUATION_CUE}`;
+        }
+
+        return runTtsWithRetries(async () => {
+            const { signal: reqSignal, cleanup } = createCombinedSignal(signal, timeoutMs);
+            try {
+                const res = await fetchImpl(`${OPENAI_BASE_URL}/v1/audio/speech`, {
+                    method: 'POST',
+                    headers: {
+                        Authorization: `Bearer ${key}`,
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify(body),
+                    signal: reqSignal,
+                });
+                if (!res.ok) {
+                    let errBody = '';
+                    if (res.status === 429) {
+                        try { errBody = await res.text(); } catch {}
+                    }
+                    return {
+                        ok: false,
+                        status: res.status,
+                        value: null,
+                        retryable: isRetryableTtsHttpStatus(res.status, errBody),
+                    };
+                }
+                const buf = await res.arrayBuffer();
+                if (!buf || buf.byteLength === 0) {
+                    return { ok: false, status: 200, value: null, retryable: false };
+                }
+                return { ok: true, status: 200, value: new Blob([buf], { type: 'audio/mpeg' }), retryable: false };
+            } catch {
+                return { ok: false, status: 0, value: null, retryable: !signal?.aborted };
+            } finally {
+                cleanup();
+            }
+        }, { maxRetries: 2, backoffsMs: TTS_RETRY_BACKOFFS_MS, signal });
+    };
+
+    if (primary !== fallback && isModelRejected(rejectKey, nowFn())) {
+        onFallbackModel?.(fallback);
+        const res = await attemptModel(fallback);
+        return res.value;
     }
+
+    const first = await attemptModel(primary);
+    if (first.ok) return first.value;
+    if (signal?.aborted) return null;
+    if (primary !== fallback && (first.status === 403 || first.status === 404)) {
+        markModelRejected(rejectKey, nowFn());
+        onFallbackModel?.(fallback);
+        const second = await attemptModel(fallback);
+        return second.value;
+    }
+    return null;
 }
 
-function synthesizeDeepgramWs({
-    text,
-    voiceId,
-    targetLang,
-    apiKey,
+function synthesizeDeepgramWsOnce({
+    cleanText,
+    resolvedVoice,
+    key,
     timeoutMs = 15000,
     signal = null,
     WebSocketImpl = globalThis.WebSocket,
 }) {
-    const key = cleanKey(apiKey);
-    const cleanText = cleanPlainTtsText(text);
-    if (!key || !cleanText || typeof WebSocketImpl !== 'function' || signal?.aborted) {
-        return Promise.resolve(null);
-    }
-
-    const resolvedVoice = resolveVoiceForService('deepgram', voiceId, targetLang);
     const params = new URLSearchParams({
         model: resolvedVoice,
         encoding: 'mp3',
@@ -1292,7 +1750,7 @@ function synthesizeDeepgramWs({
         let ws = null;
         let timer = null;
 
-        const finish = (blob) => {
+        const finish = (result) => {
             if (settled) return;
             settled = true;
             if (timer !== null) {
@@ -1315,21 +1773,21 @@ function synthesizeDeepgramWs({
                     // Ignore close errors
                 }
             }
-            resolve(blob);
+            resolve(result);
         };
 
-        const onAbort = () => finish(null);
+        const onAbort = () => finish({ ok: false, status: 0, value: null, retryable: false });
         if (signal) {
             signal.addEventListener('abort', onAbort, { once: true });
         }
 
-        timer = setTimeout(() => finish(null), timeoutMs);
+        timer = setTimeout(() => finish({ ok: false, status: 0, value: null, retryable: !signal?.aborted }), timeoutMs);
 
         try {
             ws = new WebSocketImpl(url, ['token', key]);
             ws.binaryType = 'arraybuffer';
         } catch {
-            finish(null);
+            finish({ ok: false, status: 0, value: null, retryable: !signal?.aborted });
             return;
         }
 
@@ -1339,7 +1797,7 @@ function synthesizeDeepgramWs({
                 ws.send(JSON.stringify({ type: 'Speak', text: cleanText }));
                 ws.send(JSON.stringify({ type: 'Flush' }));
             } catch {
-                finish(null);
+                finish({ ok: false, status: 0, value: null, retryable: !signal?.aborted });
             }
         };
 
@@ -1355,9 +1813,12 @@ function synthesizeDeepgramWs({
                 }
                 if (msg?.type === 'Flushed') {
                     const blob = chunks.length > 0 ? new Blob(chunks, { type: 'audio/mpeg' }) : null;
-                    finish(blob);
+                    finish({ ok: Boolean(blob), status: 200, value: blob, retryable: false });
                 } else if (msg?.type === 'Error' || msg?.err_code) {
-                    finish(null);
+                    const errText = String(msg?.err_msg || msg?.err_code || msg?.message || '').toLowerCase();
+                    const nonRetryable = errText.includes('401') || errText.includes('403') || errText.includes('404')
+                        || errText.includes('auth') || errText.includes('quota') || errText.includes('credit');
+                    finish({ ok: false, status: 0, value: null, retryable: !nonRetryable && !signal?.aborted });
                 }
                 return;
             }
@@ -1373,30 +1834,68 @@ function synthesizeDeepgramWs({
             }
         };
 
-        ws.onerror = () => finish(null);
-        ws.onclose = () => finish(null);
+        ws.onerror = () => finish({ ok: false, status: 0, value: null, retryable: !signal?.aborted });
+        ws.onclose = (event) => {
+            const authCode = event?.code === 1008 || event?.code === 4001 || event?.code === 4003;
+            finish({ ok: false, status: 0, value: null, retryable: !authCode && !signal?.aborted });
+        };
     });
+}
+
+async function synthesizeDeepgramWs({
+    text,
+    voiceId,
+    targetLang,
+    apiKey,
+    timeoutMs = 15000,
+    signal = null,
+    WebSocketImpl = globalThis.WebSocket,
+}) {
+    const key = cleanKey(apiKey);
+    const cleanText = cleanPlainTtsText(text);
+    if (!key || !cleanText || typeof WebSocketImpl !== 'function' || signal?.aborted) {
+        return null;
+    }
+
+    const resolvedVoice = resolveVoiceForService('deepgram', voiceId, targetLang);
+    const result = await runTtsWithRetries(
+        () => synthesizeDeepgramWsOnce({
+            cleanText,
+            resolvedVoice,
+            key,
+            timeoutMs,
+            signal,
+            WebSocketImpl,
+        }),
+        { maxRetries: 1, backoffsMs: [600], signal }
+    );
+    return result.ok ? result.value : null;
 }
 
 export async function synthesizeSpeech({
     text,
-    service = 'elevenlabs',
+    service = 'openai',
     voiceId = '',
     targetLang = 'en',
     keys = {},
     speed = 1.0,
+    previousText = '',
+    endsSentence = true,
     elevenlabsModel = DEFAULT_ELEVENLABS_MODEL,
+    openaiTtsModel = DEFAULT_OPENAI_TTS_MODEL,
+    onFallbackModel = null,
     signal = null,
     fetchImpl = globalThis.fetch,
     WebSocketImpl = globalThis.WebSocket,
     timeoutMs = 20000,
     deepgramTimeoutMs = 15000,
+    nowFn = nowMs,
 } = {}) {
     if (!text || !String(text).trim() || signal?.aborted) {
         return null;
     }
 
-    const svc = String(service || 'elevenlabs').trim().toLowerCase();
+    const svc = String(service || 'openai').trim().toLowerCase();
     const lang = String(targetLang || 'en').trim().toLowerCase();
 
     if (svc === 'elevenlabs') {
@@ -1407,6 +1906,7 @@ export async function synthesizeSpeech({
             apiKey: keys?.elevenlabs,
             speed,
             model: elevenlabsModel,
+            previousText,
             timeoutMs,
             signal,
             fetchImpl,
@@ -1419,9 +1919,14 @@ export async function synthesizeSpeech({
             voiceId,
             targetLang: lang,
             apiKey: keys?.openai,
+            speed,
+            ttsModel: openaiTtsModel,
+            endsSentence,
+            onFallbackModel,
             timeoutMs,
             signal,
             fetchImpl,
+            nowFn,
         });
     }
 
@@ -1433,9 +1938,14 @@ export async function synthesizeSpeech({
                 voiceId: 'onyx',
                 targetLang: lang,
                 apiKey: keys?.openai,
+                speed,
+                ttsModel: openaiTtsModel,
+                endsSentence,
+                onFallbackModel,
                 timeoutMs,
                 signal,
                 fetchImpl,
+                nowFn,
             });
         }
 
@@ -1456,13 +1966,48 @@ export async function synthesizeSpeech({
             voiceId: 'onyx',
             targetLang: lang,
             apiKey: keys?.openai,
+            speed,
+            ttsModel: openaiTtsModel,
+            endsSentence,
+            onFallbackModel,
             timeoutMs,
             signal,
             fetchImpl,
+            nowFn,
         });
     }
 
     return null;
+}
+
+// ============== Closed-Loop Speaking-Rate Controller ==============
+
+class ClosedLoopRateController {
+    constructor({ initialSpeed = 0.95, minSpeed = 0.88, maxSpeed = 1.08 } = {}) {
+        this.speed = initialSpeed;
+        this.minSpeed = minSpeed;
+        this.maxSpeed = maxSpeed;
+        this.cumSrcSec = 0;
+        this.cumTtsSec = 0;
+    }
+
+    getSpeed() {
+        return Math.round(Math.max(this.minSpeed, Math.min(this.maxSpeed, this.speed)) * 100) / 100;
+    }
+
+    observe(speechDurSec, estimatedAudioSec) {
+        if (!estimatedAudioSec || estimatedAudioSec <= 0.2) return;
+        const decay = 0.72;
+        const clampedSrc = Math.min(14.0, Math.max(1.5, speechDurSec || 4.0));
+        const effTts = Math.max(0.4, estimatedAudioSec - 0.30);
+        this.cumSrcSec = this.cumSrcSec * decay + clampedSrc;
+        this.cumTtsSec = this.cumTtsSec * decay + effTts;
+        if (this.cumSrcSec > 0) {
+            const ratio = this.cumTtsSec / this.cumSrcSec;
+            const target = Math.max(this.minSpeed, Math.min(this.maxSpeed, this.speed * ratio));
+            this.speed = Math.max(this.minSpeed, Math.min(this.maxSpeed, 0.55 * this.speed + 0.45 * target));
+        }
+    }
 }
 
 // ============== PersonalTranslatorSession ==============
@@ -1472,7 +2017,7 @@ export class PersonalTranslatorSession {
         keys = {},
         sourceLang = 'tr',
         targetLang = 'en',
-        ttsService = 'elevenlabs',
+        ttsService = 'openai',
         voiceId = '',
         context = '',
         sttKeywords = [],
@@ -1483,10 +2028,11 @@ export class PersonalTranslatorSession {
         channels = null,
         translationModel = null,
         elevenlabsModel = DEFAULT_ELEVENLABS_MODEL,
+        openaiTtsModel = DEFAULT_OPENAI_TTS_MODEL,
         maxQueueSize = 20,
-        bufferTimeoutMs = 15000,
-        batchThreshold = 10,
-        watchdogIntervalMs = 500,
+        bufferTimeoutMs = 13000,
+        batchThreshold = 12,
+        watchdogIntervalMs = 250,
         onReady = null,
         onInterimTranscript = null,
         onResult = null,
@@ -1506,7 +2052,7 @@ export class PersonalTranslatorSession {
         this._targetLang = String(targetLang || 'en').trim().toLowerCase();
         this._sourceLangName = getLanguageName(this._sourceLang, 'Turkish');
         this._targetLangName = getLanguageName(this._targetLang, 'English');
-        this._ttsService = String(ttsService || 'elevenlabs').trim().toLowerCase();
+        this._ttsService = String(ttsService || 'openai').trim().toLowerCase();
         this._voiceId = typeof voiceId === 'string' ? voiceId.trim() : '';
         this._context = typeof context === 'string' ? context.slice(0, MAX_CONTEXT_CHARS) : '';
         this._sttKeywords = sanitizeDeepgramKeyterms(sttKeywords);
@@ -1517,6 +2063,8 @@ export class PersonalTranslatorSession {
         this._channels = channels;
         this._translationModel = translationModel;
         this._elevenlabsModel = elevenlabsModel;
+        this._openaiTtsModel = openaiTtsModel;
+        this._openaiTtsFallback = false;
         this._maxQueueSize = maxQueueSize;
         this._watchdogIntervalMs = watchdogIntervalMs;
 
@@ -1536,12 +2084,16 @@ export class PersonalTranslatorSession {
             batchThreshold,
             nowFn,
         });
+        this._rateController = new ClosedLoopRateController();
+        this._targetHistory = [];
 
         this._stt = null;
         this._watchdogTimer = null;
         this._abortController = null;
         this._queue = [];
+        this._deliveryQueue = [];
         this._processing = false;
+        this._delivering = false;
         this._running = false;
         this._currentSpeaker = 0;
     }
@@ -1563,7 +2115,12 @@ export class PersonalTranslatorSession {
 
         this._abortController = new AbortController();
         this._queue = [];
+        this._deliveryQueue = [];
+        this._targetHistory = [];
+        this._rateController = new ClosedLoopRateController();
+        this._openaiTtsFallback = false;
         this._processing = false;
+        this._delivering = false;
         this._running = true;
 
         this._stt = new DeepgramLiveSTT({
@@ -1571,7 +2128,7 @@ export class PersonalTranslatorSession {
             language: this._sourceLang,
             diarize: false,
             interimResults: true,
-            endpointing: 300,
+            endpointing: 500,
             keyterms: this._sttKeywords,
             encoding: this._encoding,
             sampleRate: this._sampleRate,
@@ -1621,9 +2178,9 @@ export class PersonalTranslatorSession {
     flushBuffer() {
         if (!this._running) return false;
         if (this._buffer.hasPending()) {
-            const { content, speakerId, history } = this._buffer.flush({ forceAll: true });
-            if (content) {
-                this._enqueue(content, speakerId, history);
+            const flushed = this._buffer.flush({ forceAll: true });
+            if (flushed.content) {
+                this._enqueue(flushed);
                 return true;
             }
         }
@@ -1636,7 +2193,7 @@ export class PersonalTranslatorSession {
     }
 
     isIdle() {
-        return !this._processing && this._queue.length === 0 && !this._buffer.hasPending();
+        return !this._processing && !this._delivering && this._queue.length === 0 && this._deliveryQueue.length === 0 && !this._buffer.hasPending();
     }
 
     async stop() {
@@ -1644,6 +2201,7 @@ export class PersonalTranslatorSession {
         this._running = false;
         this._stopWatchdog();
         this._queue = [];
+        this._deliveryQueue = [];
 
         if (this._abortController) {
             this._abortController.abort();
@@ -1662,11 +2220,9 @@ export class PersonalTranslatorSession {
         this._stopWatchdog();
         this._watchdogTimer = setInterval(() => {
             if (!this._running) return;
-            if (this._buffer.isTimedOut()) {
-                const { content, speakerId, history } = this._buffer.flush({ forceAll: true });
-                if (content) {
-                    this._enqueue(content, speakerId, history);
-                }
+            const flushed = this._buffer.pollFlush();
+            if (flushed && flushed.content) {
+                this._enqueue(flushed);
             }
         }, this._watchdogIntervalMs);
     }
@@ -1678,8 +2234,11 @@ export class PersonalTranslatorSession {
         }
     }
 
-    _handleTranscript({ transcript, isFinal, confidence, speaker }) {
+    _handleTranscript({ transcript, isFinal, confidence, speaker, startSec = null, endSec = null }) {
         if (!this._running || !transcript) return;
+
+        // Mark active speech on EVERY interim or final transcript
+        this._buffer.markActivity();
 
         if (confidence !== null && confidence < 0.7 && isFinal) {
             this._onWarning?.('Low audio quality detected. Try moving closer to the speaker or reducing background noise.');
@@ -1691,22 +2250,18 @@ export class PersonalTranslatorSession {
 
         if (isFinal) {
             if (speakerId !== this._currentSpeaker && this._buffer.hasPending()) {
-                const { content, speakerId: oldSpeaker, history } = this._buffer.flush({ forceAll: true });
-                if (content) {
-                    this._enqueue(content, oldSpeaker, history);
+                const flushed = this._buffer.flush({ forceAll: true });
+                if (flushed.content) {
+                    this._enqueue(flushed);
                 }
             }
 
             this._currentSpeaker = speakerId;
-            this._buffer.addSegment(transcript, speakerId);
+            this._buffer.addSegment(transcript, speakerId, startSec, endSec);
 
-            if (this._buffer.shouldFlush()) {
-                const { content, speakerId: flushSpeaker, history } = this._buffer.flush({
-                    forceAll: this._buffer.isTimedOut(),
-                });
-                if (content) {
-                    this._enqueue(content, flushSpeaker, history);
-                }
+            const flushed = this._buffer.pollFlush();
+            if (flushed && flushed.content) {
+                this._enqueue(flushed);
             } else {
                 const bufferContent = this._buffer.getBufferContent();
                 this._onInterimTranscript?.({
@@ -1728,12 +2283,40 @@ export class PersonalTranslatorSession {
         }
     }
 
-    _enqueue(text, speakerId, history) {
+    _enqueue(itemOrText, speakerId = 0, history = [], sourceSpanSec = 4.0, endsSentence = true) {
         if (!this._running) return;
+        let item;
+        if (itemOrText && typeof itemOrText === 'object') {
+            const span = itemOrText.sourceSpanSec ?? 4.0;
+            item = {
+                text: itemOrText.content ?? itemOrText.text ?? '',
+                speakerId: itemOrText.speakerId ?? 0,
+                history: itemOrText.history ?? [],
+                sourceSpanSec: span,
+                speechDurSec: itemOrText.speechDurSec ?? span,
+                srcStartSec: itemOrText.srcStartSec ?? null,
+                srcEndSec: itemOrText.srcEndSec ?? null,
+                speakerGapSec: itemOrText.speakerGapSec ?? 0,
+                endsSentence: itemOrText.endsSentence ?? true,
+            };
+        } else {
+            item = {
+                text: itemOrText,
+                speakerId,
+                history,
+                sourceSpanSec,
+                speechDurSec: sourceSpanSec,
+                srcStartSec: null,
+                srcEndSec: null,
+                speakerGapSec: 0,
+                endsSentence,
+            };
+        }
+        if (!item.text) return;
         if (this._queue.length >= this._maxQueueSize) {
             this._queue.shift();
         }
-        this._queue.push({ text, speakerId, history });
+        this._queue.push(item);
         if (!this._processing) {
             this._drainQueue();
         }
@@ -1744,24 +2327,37 @@ export class PersonalTranslatorSession {
         try {
             while (this._running && this._queue.length > 0) {
                 const item = this._queue.shift();
-                await this._processSegment(item);
+                await this._translateAndDispatchTts(item);
             }
         } finally {
             this._processing = false;
         }
     }
 
-    async _processSegment({ text, history }) {
+    async _translateAndDispatchTts({
+        text,
+        history,
+        sourceSpanSec,
+        speechDurSec,
+        srcStartSec,
+        srcEndSec,
+        speakerGapSec,
+        endsSentence,
+    }) {
         const signal = this._abortController?.signal || null;
         if (!this._running || signal?.aborted) return;
         if (!hasMinimumContent(text)) return;
 
         const clock = this._nowFn || nowMs;
         const tStart = clock();
+        const prevTranslation = this._targetHistory.length > 0
+            ? this._targetHistory[this._targetHistory.length - 1]
+            : '';
 
         const translation = await translateSegment({
             text,
             history,
+            targetHistory: this._targetHistory.slice(-4),
             sourceLangName: this._sourceLangName,
             targetLangName: this._targetLangName,
             userContext: this._context,
@@ -1778,42 +2374,139 @@ export class PersonalTranslatorSession {
         const translateMs = Math.max(0, Math.round(clock() - tStart));
         if (!this._running || signal?.aborted || !translation) return;
 
-        let audioBlob = null;
-        let ttsMs = 0;
-        const shouldSynthesize = this._alwaysSynthesize || !this._muted;
-        if (shouldSynthesize) {
-            const tTts = clock();
-            audioBlob = await synthesizeSpeech({
-                text: translation,
-                service: this._ttsService,
-                voiceId: this._voiceId,
-                targetLang: this._targetLang,
-                keys: this._keys,
-                elevenlabsModel: this._elevenlabsModel,
-                signal,
-                fetchImpl: this._fetchImpl,
-                WebSocketImpl: this._WebSocketImpl,
-            });
-            ttsMs = Math.max(0, Math.round(clock() - tTts));
-
-            if (!this._running || signal?.aborted) return;
-
-            if (!audioBlob && !this._muted) {
-                this._onWarning?.('Voice synthesis unavailable for a segment; captions were still delivered.');
-            }
+        this._targetHistory.push(translation);
+        if (this._targetHistory.length > 6) {
+            this._targetHistory.shift();
         }
 
-        if (!this._running || signal?.aborted) return;
+        const ttsParts = splitTtsSentences(translation, 7);
+        if (ttsParts.length === 0) return;
 
-        this._onResult?.({
-            original: text,
-            translation,
-            audioBlob: shouldSynthesize ? audioBlob : null,
-            metrics: {
+        const shouldSynthesize = this._alwaysSynthesize || !this._muted;
+        const speed = this._rateController.getSpeed();
+        const totalChars = ttsParts.reduce((sum, p) => sum + Math.max(1, p.length), 0);
+        const hasTimestamps = typeof srcStartSec === 'number' && Number.isFinite(srcStartSec)
+            && typeof srcEndSec === 'number' && Number.isFinite(srcEndSec);
+        const spanDur = hasTimestamps ? Math.max(0, srcEndSec - srcStartSec) : 0;
+        const effSpeechDur = typeof speechDurSec === 'number' && Number.isFinite(speechDurSec)
+            ? speechDurSec
+            : sourceSpanSec;
+
+        let cumFrac = 0;
+        for (let i = 0; i < ttsParts.length; i++) {
+            const partText = ttsParts[i];
+            const isFirst = i === 0;
+            const isLast = i === ttsParts.length - 1;
+            const partEndsSentence = isLast ? endsSentence : true;
+            const partPrevText = isFirst ? prevTranslation : ttsParts[i - 1];
+            const frac = Math.max(1, partText.length) / totalChars;
+
+            const partSrcStart = hasTimestamps ? srcStartSec + spanDur * cumFrac : null;
+            const partSrcEnd = hasTimestamps
+                ? (isLast ? srcEndSec : srcStartSec + spanDur * (cumFrac + frac))
+                : null;
+            cumFrac += frac;
+
+            const partSpeechDur = Math.max(0.4, effSpeechDur * frac);
+            const partSourceSpan = Math.max(0.5, sourceSpanSec * frac);
+            const partSpeakerGap = isFirst ? (speakerGapSec || 0) : 0;
+            const partOriginal = isFirst ? text : '';
+
+            let ttsPromise = Promise.resolve({ audioBlob: null, ttsMs: 0 });
+            if (shouldSynthesize) {
+                const tTts = clock();
+                const activeOpenAiModel = this._openaiTtsFallback
+                    ? FALLBACK_OPENAI_TTS_MODEL
+                    : this._openaiTtsModel;
+                ttsPromise = synthesizeSpeech({
+                    text: partText,
+                    service: this._ttsService,
+                    voiceId: this._voiceId,
+                    targetLang: this._targetLang,
+                    keys: this._keys,
+                    speed,
+                    previousText: partPrevText,
+                    endsSentence: partEndsSentence,
+                    elevenlabsModel: this._elevenlabsModel,
+                    openaiTtsModel: activeOpenAiModel,
+                    onFallbackModel: () => {
+                        this._openaiTtsFallback = true;
+                    },
+                    signal,
+                    fetchImpl: this._fetchImpl,
+                    WebSocketImpl: this._WebSocketImpl,
+                    nowFn: clock,
+                }).then((audioBlob) => ({
+                    audioBlob,
+                    ttsMs: Math.max(0, Math.round(clock() - tTts)),
+                })).catch(() => ({
+                    audioBlob: null,
+                    ttsMs: Math.max(0, Math.round(clock() - tTts)),
+                }));
+            }
+
+            if (this._deliveryQueue.length >= this._maxQueueSize) {
+                this._deliveryQueue.shift();
+            }
+            this._deliveryQueue.push({
+                text: partOriginal,
+                translation: partText,
+                sourceSpanSec: partSourceSpan,
+                speechDurSec: partSpeechDur,
+                srcStartSec: partSrcStart,
+                srcEndSec: partSrcEnd,
+                speakerGapSec: partSpeakerGap,
+                endsSentence: partEndsSentence,
+                shouldSynthesize,
+                tStart,
                 translateMs,
-                ttsMs,
-                totalMs: Math.max(0, Math.round(clock() - tStart)),
-            },
-        });
+                ttsPromise,
+                speed,
+            });
+        }
+
+        if (!this._delivering) {
+            this._drainDeliveryQueue();
+        }
+    }
+
+    async _drainDeliveryQueue() {
+        this._delivering = true;
+        const clock = this._nowFn || nowMs;
+        try {
+            while (this._running && this._deliveryQueue.length > 0) {
+                const entry = this._deliveryQueue.shift();
+                const signal = this._abortController?.signal || null;
+                const { audioBlob, ttsMs } = await entry.ttsPromise;
+                if (!this._running || signal?.aborted) return;
+
+                if (entry.shouldSynthesize && !audioBlob && !this._muted) {
+                    this._onWarning?.('Voice synthesis unavailable for a segment; captions were still delivered.');
+                }
+                if (audioBlob && audioBlob.size > 0) {
+                    // Estimate duration (~160 WPM at 1.0x / speed) for closed-loop rate feedback
+                    const wordCount = Math.max(1, entry.translation.trim().split(/\s+/).length);
+                    const estDurSec = ((wordCount / 160) * 60) / (entry.speed || 1.0) + 0.35;
+                    this._rateController.observe(entry.speechDurSec ?? entry.sourceSpanSec, estDurSec);
+                }
+
+                this._onResult?.({
+                    original: entry.text,
+                    translation: entry.translation,
+                    endsSentence: entry.endsSentence,
+                    srcStartSec: entry.srcStartSec,
+                    srcEndSec: entry.srcEndSec,
+                    speakerGapSec: entry.speakerGapSec,
+                    audioBlob: entry.shouldSynthesize ? audioBlob : null,
+                    metrics: {
+                        translateMs: entry.translateMs,
+                        ttsMs,
+                        totalMs: Math.max(0, Math.round(clock() - entry.tStart)),
+                    },
+                });
+            }
+        } finally {
+            this._delivering = false;
+        }
     }
 }

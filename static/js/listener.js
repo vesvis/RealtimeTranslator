@@ -6,7 +6,7 @@
 (function () {
     'use strict';
 
-    const MAX_QUEUE_SIZE = 12;
+    const MAX_QUEUE_SIZE = 24;
     const MAX_HISTORY_ITEMS = 100;
     const PREFS_KEY = 'rt_listener_prefs';
 
@@ -21,9 +21,7 @@
     let savedVolume = 100;
     let captionSizeRem = 1.125;
 
-    let pendingAudioQueue = [];
-    let isPlaying = false;
-    let currentObjectUrl = null;
+    let player = null;
     let activeTranscriptEntry = null;
     let autoScroll = true;
 
@@ -131,6 +129,50 @@
         el.changeCodeBtn = document.getElementById('changeCodeBtn');
         el.audio = document.getElementById('audioPlayer');
 
+        player = new window.AudioUtils.AdaptiveAudioPlayer({
+            primaryAudioEl: el.audio,
+            maxQueueSize: MAX_QUEUE_SIZE,
+            minChunksBeforeStart: 2,
+            initialBufferSec: 10.5,
+            maxStartupHoldMs: 12000,
+            targetDelaySec: 16.0,
+            minPlaybackRate: 1.0,
+            maxPlaybackRate: 1.07,
+            maxExtraSentenceBreathMs: 500,
+            onItemStart: (item) => {
+                if (activeTranscriptEntry) {
+                    activeTranscriptEntry.classList.remove('is-playing');
+                    activeTranscriptEntry = null;
+                }
+                if (item.text) {
+                    updateTeleprompter(item.text, item.original, item.speaker);
+                    activeTranscriptEntry = appendTranscriptEntry(item.text, item.original, item.speaker, true);
+                }
+                el.audioPlayingChip.classList.remove('hidden');
+            },
+            onItemEnd: (item, { dropped }) => {
+                if (dropped) {
+                    if (item && item.text) appendTranscriptEntry(item.text, item.original, item.speaker, false);
+                    return;
+                }
+                if (activeTranscriptEntry) {
+                    activeTranscriptEntry.classList.remove('is-playing');
+                    activeTranscriptEntry = null;
+                }
+                if (player.getQueueCount() === 0) {
+                    el.audioPlayingChip.classList.add('hidden');
+                }
+            },
+            onQueueChange: () => {
+                updateQueueBadge();
+            },
+            onAutoplayBlocked: () => {
+                audioUnlocked = false;
+                el.audioPlayingChip.classList.add('hidden');
+                el.audioUnlockBanner.classList.remove('hidden');
+            },
+        });
+
         bindEvents();
         applyVolumeUI();
         applyCaptionSize();
@@ -213,16 +255,12 @@
         });
 
         el.jumpLiveBtn.addEventListener('click', () => {
-            if (pendingAudioQueue.length > 1) {
-                const dropped = pendingAudioQueue.splice(0, pendingAudioQueue.length - 1);
-                dropped.forEach((item) => {
-                    if (item.text) appendTranscriptEntry(item.text, item.original, item.speaker, false);
-                });
-            }
+            if (!player) return;
+            const dropped = player.jumpToLive();
+            dropped.forEach((item) => {
+                if (item && item.text) appendTranscriptEntry(item.text, item.original, item.speaker, false);
+            });
             updateQueueBadge();
-            if (!isPlaying && audioUnlocked && !captionsOnly) {
-                playNextInQueue();
-            }
         });
 
         el.fontSmallerBtn.addEventListener('click', () => {
@@ -261,20 +299,6 @@
         el.changeCodeBtn.addEventListener('click', () => {
             disconnectWebSocket();
             showJoinPanel();
-        });
-
-        el.audio.addEventListener('ended', () => {
-            cleanupCurrentAudio();
-            isPlaying = false;
-            updateQueueBadge();
-            playNextInQueue();
-        });
-
-        el.audio.addEventListener('error', () => {
-            cleanupCurrentAudio();
-            isPlaying = false;
-            updateQueueBadge();
-            playNextInQueue();
         });
 
         window.addEventListener('online', () => {
@@ -317,7 +341,9 @@
         if (window.RTTheme) {
             el.muteIcon.innerHTML = window.RTTheme.svg(isMuted || savedVolume === 0 ? 'volume-x' : 'volume', 16);
         }
-        if (el.audio) {
+        if (player) {
+            player.setVolume(savedVolume / 100, isMuted);
+        } else if (el.audio) {
             el.audio.muted = isMuted;
             try {
                 el.audio.volume = Math.max(0, Math.min(1, savedVolume / 100));
@@ -380,17 +406,14 @@
 
     async function unlockAudio() {
         el.audioUnlockBtn.disabled = true;
-        const ok = window.AudioUtils
-            ? await window.AudioUtils.unlockAudioElement(el.audio)
-            : true;
+        const ok = player
+            ? await player.unlock()
+            : (window.AudioUtils ? await window.AudioUtils.unlockAudioElement(el.audio) : true);
         el.audioUnlockBtn.disabled = false;
 
         audioUnlocked = ok || true;
         el.audioUnlockBanner.classList.add('hidden');
-
-        if (!isPlaying && pendingAudioQueue.length > 0 && !captionsOnly) {
-            playNextInQueue();
-        }
+        applyVolumeUI();
     }
 
     function setStatus(kind, text) {
@@ -425,7 +448,6 @@
             websocket = null;
         }
         stopCurrentPlayback();
-        pendingAudioQueue = [];
         updateQueueBadge();
     }
 
@@ -462,16 +484,16 @@
         websocket.onmessage = (event) => {
             if (event.data instanceof ArrayBuffer) {
                 const frame = parseBinaryAudioFrame(event.data);
-                if (frame && frame.meta && frame.meta.type === 'audio') {
-                    handleIncomingAudio(frame.blob, frame.meta.text, frame.meta.original || '', frame.meta.speaker_name);
+                if (frame && frame.meta && (frame.meta.type === 'audio' || frame.meta.type === 'audio_meta')) {
+                    handleIncomingAudio(frame.blob, frame.meta.text, frame.meta.original || '', frame.meta.speaker_name, frame.meta.ends_sentence, frame.meta);
                 }
                 return;
             }
             if (typeof Blob !== 'undefined' && event.data instanceof Blob) {
                 event.data.arrayBuffer().then((buf) => {
                     const frame = parseBinaryAudioFrame(buf);
-                    if (frame && frame.meta && frame.meta.type === 'audio') {
-                        handleIncomingAudio(frame.blob, frame.meta.text, frame.meta.original || '', frame.meta.speaker_name);
+                    if (frame && frame.meta && (frame.meta.type === 'audio' || frame.meta.type === 'audio_meta')) {
+                        handleIncomingAudio(frame.blob, frame.meta.text, frame.meta.original || '', frame.meta.speaker_name, frame.meta.ends_sentence, frame.meta);
                     }
                 }).catch(() => {});
                 return;
@@ -490,8 +512,8 @@
 
             if (data.type === 'session_info' && data.session) {
                 updateSessionInfo(data.session);
-            } else if (data.type === 'audio') {
-                handleIncomingAudio(data.data, data.text, data.original || '', data.speaker_name);
+            } else if (data.type === 'audio' || data.type === 'audio_meta') {
+                handleIncomingAudio(data.data, data.text, data.original || '', data.speaker_name, data.ends_sentence, data);
             } else if (data.type === 'status') {
                 isSessionLive = Boolean(data.is_live);
                 if (!isSessionLive) {
@@ -510,7 +532,7 @@
             el.audioPlayingChip.classList.add('hidden');
             releaseWakeLock();
 
-            pendingAudioQueue = [];
+            stopCurrentPlayback();
             updateQueueBadge();
 
             if (!shouldReconnect) return;
@@ -609,143 +631,85 @@
         }
     }
 
-    function handleIncomingAudio(audioPayload, text, original, speakerName) {
+    function handleIncomingAudio(audioPayload, text, original, speakerName, endsSentence, timingMeta = null) {
         if (isSessionLive) setStatus('live', 'Live');
 
-        if (captionsOnly || !audioPayload) {
+        if (captionsOnly || !audioPayload || !player) {
             updateTeleprompter(text, original, speakerName);
             if (text) appendTranscriptEntry(text, original, speakerName, false);
             return;
         }
+
+        const isSentenceEnd = endsSentence !== undefined ? Boolean(endsSentence) : true;
+        const srcStartSec = timingMeta ? timingMeta.src_start_s : undefined;
+        const srcEndSec = timingMeta ? timingMeta.src_end_s : undefined;
+        const speakerGapSec = timingMeta ? timingMeta.speaker_gap_s : undefined;
 
         if (!audioUnlocked) {
             updateTeleprompter(text, original, speakerName);
             if (text) appendTranscriptEntry(text, original, speakerName, false);
-            if (pendingAudioQueue.length >= 3) pendingAudioQueue.shift();
-            pendingAudioQueue.push({ audio: audioPayload, text: '', original: '', speaker: speakerName });
-            updateQueueBadge();
+            // Keep up to 3 most recent segments ready so unlocking plays right away without duplicating captions
+            if (player.getQueueCount() >= 3) {
+                player.drainQueue().slice(-2).forEach((it) => player.enqueue(it.audioPayload, {
+                    text: '',
+                    original: '',
+                    speaker: it.speaker,
+                    endsSentence: it.endsSentence,
+                    srcStartSec: it.srcStartSec,
+                    srcEndSec: it.srcEndSec,
+                    speakerGapSec: it.speakerGapSec,
+                }));
+            }
+            player.enqueue(audioPayload, {
+                text: '',
+                original: '',
+                speaker: speakerName,
+                endsSentence: isSentenceEnd,
+                srcStartSec,
+                srcEndSec,
+                speakerGapSec,
+            });
             el.audioUnlockBanner.classList.remove('hidden');
             return;
         }
 
-        if (pendingAudioQueue.length >= MAX_QUEUE_SIZE) {
-            const dropped = pendingAudioQueue.shift();
-            if (dropped && dropped.text) {
-                appendTranscriptEntry(dropped.text, dropped.original, dropped.speaker, false);
-            }
-        }
-
-        pendingAudioQueue.push({ audio: audioPayload, text, original, speaker: speakerName });
-        updateQueueBadge();
-
-        if (!isPlaying) {
-            playNextInQueue();
-        }
+        player.enqueue(audioPayload, {
+            text,
+            original,
+            speaker: speakerName,
+            endsSentence: isSentenceEnd,
+            srcStartSec,
+            srcEndSec,
+            speakerGapSec,
+        });
     }
 
     function flushQueueAsCaptions() {
-        while (pendingAudioQueue.length > 0) {
-            const item = pendingAudioQueue.shift();
-            if (item.text) {
+        if (!player) return;
+        const items = player.drainQueue();
+        items.forEach((item) => {
+            if (item && item.text) {
                 updateTeleprompter(item.text, item.original, item.speaker);
                 appendTranscriptEntry(item.text, item.original, item.speaker, false);
             }
-        }
+        });
         updateQueueBadge();
     }
 
     function updateQueueBadge() {
-        const count = pendingAudioQueue.length;
+        const count = player ? player.getQueueCount() : 0;
         el.queueCount.textContent = String(count);
         el.jumpLiveBtn.classList.toggle('hidden', count < 2 || captionsOnly);
     }
 
-    function cleanupCurrentAudio() {
-        if (currentObjectUrl) {
-            URL.revokeObjectURL(currentObjectUrl);
-            currentObjectUrl = null;
+    function stopCurrentPlayback() {
+        if (player) {
+            player.stop({ resetCushion: true });
         }
         el.audioPlayingChip.classList.add('hidden');
         if (activeTranscriptEntry) {
             activeTranscriptEntry.classList.remove('is-playing');
             activeTranscriptEntry = null;
-        }
-    }
-
-    function stopCurrentPlayback() {
-        try {
-            el.audio.pause();
-            el.audio.removeAttribute('src');
-            el.audio.load();
-        } catch {}
-        cleanupCurrentAudio();
-        isPlaying = false;
-    }
-
-    function playNextInQueue() {
-        if (isPlaying || captionsOnly || pendingAudioQueue.length === 0) return;
-
-        if (!audioUnlocked) {
-            el.audioUnlockBanner.classList.remove('hidden');
-            return;
-        }
-
-        const item = pendingAudioQueue.shift();
-        updateQueueBadge();
-        isPlaying = true;
-
-        let url;
-        try {
-            if (typeof Blob !== 'undefined' && item.audio instanceof Blob) {
-                url = URL.createObjectURL(item.audio);
-            } else if (typeof item.audio === 'string' && item.audio) {
-                url = window.AudioUtils
-                    ? window.AudioUtils.base64ToBlobUrl(item.audio, 'audio/mpeg')
-                    : `data:audio/mpeg;base64,${item.audio}`;
-            } else {
-                throw new Error('Empty audio payload');
-            }
-        } catch {
-            if (item.text) {
-                updateTeleprompter(item.text, item.original, item.speaker);
-                appendTranscriptEntry(item.text, item.original, item.speaker, false);
-            }
-            isPlaying = false;
-            playNextInQueue();
-            return;
-        }
-
-        cleanupCurrentAudio();
-        if (url.startsWith('blob:')) currentObjectUrl = url;
-
-        if (item.text) {
-            updateTeleprompter(item.text, item.original, item.speaker);
-            activeTranscriptEntry = appendTranscriptEntry(item.text, item.original, item.speaker, true);
-        }
-
-        el.audio.src = url;
-        el.audio.muted = isMuted;
-        try {
-            el.audio.volume = Math.max(0, Math.min(1, savedVolume / 100));
-        } catch {}
-        el.audioPlayingChip.classList.remove('hidden');
-
-        const playPromise = el.audio.play();
-        if (playPromise && typeof playPromise.catch === 'function') {
-            playPromise.catch((err) => {
-                if (err && err.name === 'NotAllowedError') {
-                    cleanupCurrentAudio();
-                    isPlaying = false;
-                    audioUnlocked = false;
-                    pendingAudioQueue.unshift({ audio: item.audio, text: '', original: '', speaker: item.speaker });
-                    updateQueueBadge();
-                    el.audioUnlockBanner.classList.remove('hidden');
-                } else {
-                    cleanupCurrentAudio();
-                    isPlaying = false;
-                    playNextInQueue();
-                }
-            });
         }
     }
 
