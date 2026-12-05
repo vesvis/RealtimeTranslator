@@ -209,9 +209,96 @@
             padding: 0 16px;
         }
 
+        /* Phones (<768px): one full-height column instead of a fixed dock plus bottom padding.
+           Nav, controls and the in-flow dock keep their natural height; the transcript takes the
+           rest and is the only scroller. If extra panels (Audio and voice, Tabletop) squeeze it to
+           its minimum, <main> scrolls between the nav and the dock. */
+        @media (max-width: 767px) {
+            .app-shell {
+                height: 100vh;
+                height: 100dvh;
+            }
+
+            .app-main {
+                display: flex;
+                flex-direction: column;
+                overflow-y: auto;
+            }
+
+            .personal-shell {
+                flex: 1 0 auto;
+                padding-bottom: 16px;
+            }
+
+            .transcript-wrap {
+                flex: 1 1 0;
+                min-height: 140px;
+            }
+
+            .personal-transcript-feed {
+                position: absolute;
+                inset: 0;
+                height: auto;
+                overscroll-behavior-y: contain;
+            }
+
+            .control-dock {
+                position: static;
+                flex: none;
+            }
+
+            /* Tighter first-visit notice so the transcript keeps its space on small phones */
+            .headphone-notice {
+                gap: 8px;
+                padding: 8px 10px;
+                font-size: 0.84rem;
+            }
+
+            .headphone-notice-body {
+                gap: 8px;
+            }
+
+            .headphone-notice-text {
+                line-height: 1.4;
+            }
+
+            /* Voice summary shares the button row (up to two lines) instead of wrapping below it;
+               the context badge, when shown, gets the next row. */
+            .toolbar-row {
+                display: grid;
+                grid-template-columns: auto auto minmax(0, 1fr);
+            }
+
+            .toolbar-left {
+                display: contents;
+            }
+
+            #contextBadge {
+                grid-column: 1 / -1;
+                justify-self: start;
+            }
+
+            #activeVoiceSummary {
+                grid-row: 1;
+                grid-column: 3;
+                text-align: right;
+                line-height: 1.25;
+                overflow-wrap: break-word;
+                display: -webkit-box;
+                -webkit-box-orient: vertical;
+                -webkit-line-clamp: 2;
+                line-clamp: 2;
+                overflow: hidden;
+            }
+
+            .tabletop-label-prefix {
+                display: none;
+            }
+        }
+
         @media (max-width: 600px) {
             .personal-shell {
-                padding: 12px calc(12px + var(--safe-right)) calc(144px + var(--safe-bottom)) calc(12px + var(--safe-left));
+                padding: 12px calc(12px + var(--safe-right)) 12px calc(12px + var(--safe-left));
             }
         }
     </style>
@@ -272,7 +359,7 @@
                         <button type="button" id="tabletopToggleBtn" class="btn btn-secondary btn-sm" aria-pressed="false"
                             title="Rotate upper prompt 180 degrees for face-to-face desk use">
                             <span data-rt-icon="flip" data-rt-size="14"></span>
-                            <span>180-deg Tabletop</span>
+                            <span><span class="tabletop-label-prefix">180-deg </span>Tabletop</span>
                         </button>
                         <span id="contextBadge" class="badge-chip ok hidden"></span>
                     </div>
@@ -323,6 +410,14 @@
                         <span data-rt-icon="x" data-rt-size="15"></span>
                     </button>
                 </div>
+                <script>
+                    // Hide a dismissed notice before first paint (the module script waits on network imports).
+                    try {
+                        if (localStorage.getItem('rt_personal_headphone_notice_dismissed') === '1') {
+                            document.getElementById('headphoneWarning').classList.replace('show', 'hidden');
+                        }
+                    } catch { /* storage unavailable: keep showing the notice */ }
+                </script>
 
                 <div id="tabletopInterlockBanner" class="banner banner-info hidden" role="status" aria-live="polite">
                     <span>Tabletop view active — speaker audio muted automatically to prevent microphone feedback.</span>
@@ -1191,6 +1286,8 @@
         el.dismissHeadphoneBtn.addEventListener('click', () => {
             el.headphoneWarning.classList.remove('show');
             el.headphoneWarning.classList.add('hidden');
+            // Read by the inline script after the notice markup, so it stays hidden on later visits
+            localStorage.setItem('rt_personal_headphone_notice_dismissed', '1');
         });
 
         el.startBtn.addEventListener('click', () => {
@@ -1218,6 +1315,12 @@
             el.transcriptFeed.scrollTop = el.transcriptFeed.scrollHeight;
             el.scrollLatestBtn.classList.add('hidden');
         });
+
+        // On phones the feed fills the leftover height, so opening panels or Tabletop resizes it;
+        // keep a pinned transcript on its latest line.
+        new ResizeObserver(() => {
+            if (autoScroll) el.transcriptFeed.scrollTop = el.transcriptFeed.scrollHeight;
+        }).observe(el.transcriptFeed);
 
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible' && modeState === 'listening') {
