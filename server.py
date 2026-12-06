@@ -38,7 +38,8 @@ from deepgram import DeepgramClient, DeepgramClientOptions, LiveTranscriptionEve
 from openai import AsyncOpenAI
 
 
-# Load environment variables (for server config only, NOT for default API keys in strict BYOK mode)
+# Load environment variables (server config, plus the Soniox/Inworld server-key fallback; see
+# server_key_fallback_providers). Deepgram, OpenAI and ElevenLabs keys always come from the session.
 load_dotenv(override=True)
 
 # Provider tiers (TRANSLATOR_TIER=premium|budget) - must be imported after load_dotenv()
@@ -945,13 +946,7 @@ class TranslationProcessor:
     async def _notify_warning(self, message: str) -> None:
         session = self.session
         payload = {"type": "warning", "message": message}
-        if session.is_personal:
-            for ws in list(session.listener_ws_set):
-                try:
-                    await ws.send_json(payload)
-                except Exception:
-                    pass
-        elif session.host_ws is not None:
+        if session.host_ws is not None:
             try:
                 await session.host_ws.send_json(payload)
             except Exception:
@@ -983,7 +978,7 @@ class TranslationProcessor:
 
         # Host Mode: send finalized translation (including original source) to the host UI immediately
         host_ws = session.host_ws
-        if not session.is_personal and host_ws is not None:
+        if host_ws is not None:
             try:
                 await host_ws.send_json({
                     "type": "translation",
@@ -995,8 +990,8 @@ class TranslationProcessor:
             except Exception:
                 pass
 
-        # In Host mode, skip TTS and base64 encoding when no listeners are connected
-        if not session.is_personal and not session.listener_ws_set:
+        # Skip TTS when no listeners are connected
+        if not session.listener_ws_set:
             return
 
         # Launch concurrent per-sentence TTS when chunk contains >= 2 substantial sentences
@@ -1102,54 +1097,21 @@ class TranslationProcessor:
             dur_s = _estimate_mp3_duration_s(audio_data)
             session.rate_controller.observe(task.source_span_s, dur_s)
 
-        if session.is_personal:
-            if audio_data:
-                audio_base64 = base64.b64encode(audio_data).decode("utf-8")
-                payload = {
-                    "type": "audio",
-                    "audio": audio_base64,
-                    "text": translation,
-                    "original": task.text,
-                    "speaker": speaker_name,
-                    "ends_sentence": task.ends_sentence,
-                    "src_start_s": task.src_start_s,
-                    "src_end_s": task.src_end_s,
-                    "speaker_gap_s": task.speaker_gap_s,
-                    "spoken_age_ms": _compute_spoken_age_ms(task.spoken_at),
-                }
-            else:
-                payload = {
-                    "type": "translation",
-                    "text": translation,
-                    "original": task.text,
-                    "speaker": speaker_name,
-                    "ends_sentence": task.ends_sentence,
-                    "src_start_s": task.src_start_s,
-                    "src_end_s": task.src_end_s,
-                    "speaker_gap_s": task.speaker_gap_s,
-                    "spoken_age_ms": _compute_spoken_age_ms(task.spoken_at),
-                }
-            for ws in list(session.listener_ws_set):
-                try:
-                    await asyncio.wait_for(ws.send_json(payload), timeout=5.0)
-                except Exception as e:
-                    logger.warning("Error sending to personal client: %s", type(e).__name__)
-        else:
-            await broadcast_audio_to_listeners(
-                session,
-                {
-                    "text": translation,
-                    "original": task.text,
-                    "speaker_id": task.speaker_id,
-                    "speaker_name": speaker_name,
-                    "ends_sentence": task.ends_sentence,
-                    "src_start_s": task.src_start_s,
-                    "src_end_s": task.src_end_s,
-                    "speaker_gap_s": task.speaker_gap_s,
-                },
-                audio_data,
-                spoken_at=task.spoken_at,
-            )
+        await broadcast_audio_to_listeners(
+            session,
+            {
+                "text": translation,
+                "original": task.text,
+                "speaker_id": task.speaker_id,
+                "speaker_name": speaker_name,
+                "ends_sentence": task.ends_sentence,
+                "src_start_s": task.src_start_s,
+                "src_end_s": task.src_end_s,
+                "speaker_gap_s": task.speaker_gap_s,
+            },
+            audio_data,
+            spoken_at=task.spoken_at,
+        )
 
 
 @dataclass
@@ -1157,7 +1119,6 @@ class Session:
     """Represents a translation session."""
     id: str
     name: str = ""
-    is_personal: bool = False
     source_lang: str = "tr"
     target_lang: str = "en"
     source_lang_name: str = "Turkish"
@@ -1251,9 +1212,6 @@ class Session:
 sessions: Dict[str, Session] = {}
 # Recently retired 6-digit codes kept on cooldown: code -> monotonic expiry timestamp
 _recently_ended_codes: Dict[str, float] = {}
-# Active ephemeral personal sessions (for clean shutdown)
-_active_personal_sessions: Set[int] = set()
-_personal_sessions_by_id: Dict[int, Session] = {}
 # Per-session-id connect locks so concurrent host connections serialize cleanly
 _connect_locks: Dict[str, asyncio.Lock] = {}
 # Lock serializing 6-digit code allocation & eviction
@@ -1280,15 +1238,12 @@ def sanitize_session_name(raw: Any) -> str:
     return cleaned[:MAX_SESSION_NAME_CHARS]
 
 
-def validate_session_id(session_id: str, *, allow_reserved: bool = False) -> str:
+def validate_session_id(session_id: str) -> str:
     """Strictly validate a server-issued 6-digit numeric room code."""
     if not isinstance(session_id, str) or not session_id.strip():
         raise HTTPException(status_code=400, detail="Room code required")
 
     cleaned = session_id.strip()
-    if allow_reserved and cleaned.upper() == "PERSONAL":
-        return "PERSONAL"
-
     if not SESSION_ID_RE.fullmatch(cleaned):
         raise HTTPException(status_code=400, detail="Invalid 6-digit room code")
 
@@ -1467,6 +1422,21 @@ def check_api_keys(user_keys: dict) -> bool:
         missing.append("openai")
 
     return not missing
+
+
+def server_key_fallback_providers() -> List[str]:
+    """Providers for which a session without its own key gets the server's key from the environment.
+
+    Mirrors the providers.resolve_key call sites: Soniox when it is the STT provider (check_api_keys,
+    make_stt) and Inworld when it is the default voice service (generate_speech, /api/voices/inworld).
+    Returns provider names only, never key values.
+    """
+    candidates = []
+    if providers.STT_PROVIDER == "soniox":
+        candidates.append("soniox")
+    if providers.TTS_PROVIDER == "inworld":
+        candidates.append("inworld")
+    return [name for name in candidates if providers.resolve_key(None, name)]
 
 
 # ============== Translation Buffer ==============
@@ -1826,10 +1796,6 @@ class TranslationBuffer:
         if self.pending_text:
             return f"{queued} {self.pending_text}".strip()
         return queued
-
-    def get_word_count(self) -> int:
-        content = self.get_buffer_content()
-        return _effective_word_units(content) if content else 0
 
     def get_time_elapsed(self) -> float:
         return self._age()
@@ -2371,7 +2337,7 @@ async def notify_host_status(session: Session) -> None:
 
 async def discard_session_if_idle(session: Optional[Session], *, force: bool = False) -> bool:
     """Remove a host session that has neither a host nor listeners once its reservation expires (or when forced)."""
-    if session is None or session.is_personal:
+    if session is None:
         return False
     if session.host_ws is not None or session.listener_ws_set:
         return False
@@ -2841,7 +2807,14 @@ async def lifespan(app: FastAPI):
     print("   Host:     http://localhost:8000/host")
     print("   Personal: http://localhost:8000/personal")
     print(f"{'='*50}\n")
-    print("Running in strict BYOK mode - Keys required per session")
+    server_key_providers = server_key_fallback_providers()
+    if server_key_providers:
+        print(
+            "API keys: from each session (BYOK), except the server's own keys from the environment "
+            f"are used for: {', '.join(server_key_providers)} (when a session sends none)"
+        )
+    else:
+        print("API keys: strict BYOK - every provider key comes from the session")
     print(
         f"Tier: {d['tier'].upper()}  |  speech-to-text: {d['stt_provider']}  |  "
         f"translation: {d['translation_model']}  |  default voice service: {d['tts_provider']}"
@@ -2852,12 +2825,10 @@ async def lifespan(app: FastAPI):
     finally:
         sweeper_task.cancel()
         await asyncio.gather(sweeper_task, return_exceptions=True)
-        # Stop all active host & personal session processors and close clients
-        all_sessions = list(sessions.values()) + list(_personal_sessions_by_id.values())
+        # Stop all active session processors and close clients
+        all_sessions = list(sessions.values())
         sessions.clear()
         _recently_ended_codes.clear()
-        _personal_sessions_by_id.clear()
-        _active_personal_sessions.clear()
         for sess in all_sessions:
             sess.processor.stop()
             await sess.close_openai_client()
@@ -3308,248 +3279,6 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
             await notify_host_status(session)
             await discard_session_if_idle(session)
         _release_ip_ws_slot(ip)
-
-
-@app.websocket("/ws/personal")
-async def personal_translation_ws(websocket: WebSocket):
-    """WebSocket endpoint for Personal Mode translation."""
-    if not is_ws_origin_allowed(websocket):
-        await websocket.accept()
-        await websocket.close(code=4403, reason="Origin not allowed")
-        return
-
-    ip = _client_ip(websocket)
-    if not _acquire_ip_ws_slot(ip):
-        await websocket.accept()
-        await websocket.close(code=4029, reason="Too many connections")
-        return
-
-    await websocket.accept()
-    logger.info("Personal Mode: Client connected")
-
-    stt_connection = None
-    session: Optional[Session] = None
-    watchdog_task: Optional[asyncio.Task] = None
-    keepalive_task: Optional[asyncio.Task] = None
-    stt_closing = False
-    stt_error_sent = False
-    stt_dead_event = asyncio.Event()
-
-    try:
-        try:
-            raw_config = await asyncio.wait_for(websocket.receive_json(), timeout=WS_CONFIG_TIMEOUT)
-        except asyncio.TimeoutError:
-            await websocket.send_json({"type": "error", "message": "Timed out waiting for configuration."})
-            await websocket.close(code=4008, reason="Config timeout")
-            return
-        except Exception:
-            await websocket.send_json({"type": "error", "message": "Invalid configuration message."})
-            await websocket.close(code=4000, reason="Invalid config")
-            return
-
-        parsed, err = parse_ws_config(raw_config)
-        if err or parsed is None:
-            await websocket.send_json({"type": "error", "message": err or "Invalid config"})
-            await websocket.close(code=4000, reason="Invalid config")
-            return
-
-        config_msg = parsed["raw"]
-        user_keys = parsed["api_keys"]
-        user_context = parsed["context"]
-        profile_name = parsed["profile_name"]
-        stt_keywords = parsed["stt_keywords"]
-
-        if not check_api_keys(user_keys):
-            logger.info("Personal Mode: Rejected missing API keys")
-            await websocket.send_json({"type": "error", "message": MISSING_KEYS_MESSAGE})
-            await websocket.close(code=4003, reason="Missing API Keys")
-            return
-
-        source_lang_code, target_lang_code, source_lang_name, target_lang_name, dg_lang_code = resolve_langs(config_msg)
-        tts_service = resolve_tts_service(config_msg.get("tts_service"), user_keys)
-
-        local_config = {
-            "source_lang": source_lang_code,
-            "target_lang": target_lang_code,
-            "source_lang_name": source_lang_name,
-            "target_lang_name": target_lang_name,
-            "tts_service": tts_service,
-            "voice_id": parsed["voice_id"],
-            "user_context": user_context,
-        }
-
-        session = Session(id="PERSONAL", is_personal=True)
-        session.api_keys = user_keys
-        session.config = local_config
-        session.listener_ws_set.add(websocket)
-        _personal_sessions_by_id[id(session)] = session
-        _active_personal_sessions.add(id(session))
-
-        send_stt_error = make_stt_error_sender(websocket)
-
-        async def _report_stt_failure(message: str) -> None:
-            nonlocal stt_error_sent
-            if stt_closing or stt_error_sent:
-                return
-            stt_error_sent = True
-            stt_dead_event.set()
-            await send_stt_error(message)
-
-        stt_connection = make_stt(
-            user_keys,
-            source_lang_code,
-            diarize=False,
-            interim=True,
-            on_error=_report_stt_failure,
-            stt_keywords=stt_keywords,
-            stt_context_text=user_context,
-            stt_topic=profile_name,
-        )
-
-        transcript_buffer = TranslationBuffer()
-        current_speaker = 0
-
-        async def enqueue_segment(flushed: FlushResult) -> None:
-            if session is not None and flushed.content:
-                await session.processor.enqueue(
-                    flushed.content,
-                    flushed.speaker_id,
-                    flushed.history,
-                    source_span_s=flushed.source_span_s,
-                    ends_sentence=flushed.ends_sentence,
-                    src_start_s=flushed.src_start_s,
-                    src_end_s=flushed.src_end_s,
-                    speaker_gap_s=flushed.speaker_gap_s,
-                    spoken_at=flushed.spoken_at,
-                )
-
-        async def on_transcript(self, result, **kwargs):
-            nonlocal current_speaker
-            alt = result.channel.alternatives[0]
-            transcript = alt.transcript
-            is_final = result.is_final
-            if not transcript:
-                return
-
-            # Mark active speech on EVERY interim or final so normal speaking isn't treated as silence
-            transcript_buffer.mark_activity()
-
-            confidence = getattr(alt, "confidence", None)
-            if confidence is not None and confidence < 0.7 and is_final:
-                try:
-                    await websocket.send_json({
-                        "type": "warning",
-                        "message": "Low audio quality detected. Try moving closer to the speaker or reducing background noise.",
-                        "confidence": round(confidence, 2),
-                    })
-                except Exception:
-                    pass
-
-            speaker_id = min(extract_speaker_id(alt, default=current_speaker), 2)
-
-            if is_final:
-                if speaker_id != current_speaker and transcript_buffer.has_pending():
-                    prev_flushed = transcript_buffer.flush_with_meta(force_all=True)
-                    if prev_flushed.content:
-                        await enqueue_segment(prev_flushed)
-
-                current_speaker = speaker_id
-                src_start_s, src_end_s = extract_speech_timestamps(result, alt)
-                transcript_buffer.add_segment(transcript, speaker_id, start_s=src_start_s, end_s=src_end_s)
-
-                flushed = transcript_buffer.poll_flush()
-                if flushed:
-                    if flushed.content:
-                        await enqueue_segment(flushed)
-                else:
-                    buffer_content = transcript_buffer.get_buffer_content()
-                    try:
-                        await websocket.send_json({
-                            "type": "transcript",
-                            "text": buffer_content,
-                            "buffering": True,
-                            "word_count": transcript_buffer.get_word_count(),
-                            "time_elapsed": round(transcript_buffer.get_time_elapsed(), 1),
-                        })
-                    except Exception:
-                        pass
-            else:
-                buffer_content = transcript_buffer.get_buffer_content()
-                current = f"{buffer_content} {transcript}" if buffer_content else transcript
-                try:
-                    await websocket.send_json({
-                        "type": "transcript",
-                        "text": current,
-                        "interim": True,
-                    })
-                except Exception:
-                    pass
-
-        async def on_stt_error(*args, **kwargs):
-            await _report_stt_failure(f"Speech recognition error ({providers.STT_PROVIDER}).")
-
-        async def on_stt_close(*args, **kwargs):
-            await _report_stt_failure(f"Speech recognition disconnected ({providers.STT_PROVIDER}).")
-
-        stt_connection.on(LiveTranscriptionEvents.Transcript, on_transcript)
-        stt_connection.on(LiveTranscriptionEvents.Error, on_stt_error)
-        stt_connection.on(LiveTranscriptionEvents.Close, on_stt_close)
-
-        options = stt_options(dg_lang_code, diarize=False, interim=True)
-        addons = stt_addons(stt_keywords)
-        connected, stt_err = await start_stt_connection(stt_connection, options, addons)
-        if not connected:
-            await websocket.send_json({
-                "type": "error",
-                "message": stt_err or f"Failed to connect to speech recognition ({providers.STT_PROVIDER}). Check the API key.",
-            })
-            return
-
-        logger.info("Personal Mode: STT connected (%s -> %s)", source_lang_code, target_lang_code)
-        await websocket.send_json({"type": "ready"})
-
-        watchdog_task = asyncio.create_task(_buffer_watchdog_loop(transcript_buffer, enqueue_segment))
-        if providers.STT_PROVIDER == "deepgram":
-            keepalive_task = asyncio.create_task(_deepgram_keepalive_loop(stt_connection))
-
-        async def handle_ping() -> None:
-            await websocket.send_json({"type": "pong"})
-
-        await pump_audio(websocket, stt_connection, stt_dead_event, handle_ping)
-
-    except WebSocketDisconnect:
-        logger.info("Personal Mode: Client disconnected")
-    except Exception as e:
-        logger.error("Personal Mode error: %s", type(e).__name__)
-        try:
-            await websocket.send_json({
-                "type": "error",
-                "message": "Something went wrong on the server. Please try again.",
-            })
-        except Exception:
-            pass
-    finally:
-        stt_closing = True
-        for t in (watchdog_task, keepalive_task):
-            if t is not None and not t.done():
-                t.cancel()
-        if watchdog_task or keepalive_task:
-            await asyncio.gather(*(t for t in (watchdog_task, keepalive_task) if t), return_exceptions=True)
-
-        if stt_connection is not None:
-            try:
-                await stt_connection.finish()
-            except Exception:
-                pass
-
-        if session is not None:
-            _personal_sessions_by_id.pop(id(session), None)
-            _active_personal_sessions.discard(id(session))
-            session.processor.stop()
-            await session.close_openai_client()
-
-        _release_ip_ws_slot(ip)
-        logger.info("Personal Mode: Connection closed")
 
 
 @app.websocket("/ws/host/{session_id}")

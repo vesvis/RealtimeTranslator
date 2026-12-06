@@ -42,7 +42,7 @@ def test_api_isolation() -> bool:
         ("human-chosen word", "LECTURE"),
         ("too short numeric code", "12345"),
         ("too long numeric code", "1234567"),
-        ("reserved PERSONAL ID", "PERSONAL"),
+        ("formerly reserved PERSONAL ID", "PERSONAL"),
     ]:
         # Use raw Session/PreparedRequest so requests does not normalize %2F
         r = requests.get(f"{BASE_URL}/api/session/{raw_id}", timeout=5)
@@ -160,37 +160,20 @@ async def test_ws_host_auth_or_byok(host_login_required: bool) -> None:
         check(False, "", f"/ws/host/* test raised unexpected error: {e}")
 
 
-async def test_ws_personal_byok() -> None:
-    print("\nTesting WebSocket /ws/personal Strict BYOK...")
+async def test_ws_personal_removed() -> None:
+    """The unauthenticated /ws/personal endpoint was removed: the WebSocket handshake must be refused."""
+    print("\nTesting removed WebSocket /ws/personal...")
     uri = f"{WS_URL}/ws/personal"
     try:
-        async with websockets.connect(uri) as ws:
-            await ws.send(json.dumps({
-                "type": "config",
-                "api_keys": {},
-                "source_lang": "tr",
-                "target_lang": "en",
-            }))
-            raw = await asyncio.wait_for(ws.recv(), timeout=5)
-            data = json.loads(raw)
-            check(
-                data.get("type") == "error" and "Missing API Keys" in data.get("message", ""),
-                "/ws/personal rejected missing API keys",
-                f"Expected Missing API Keys error on /ws/personal, got: {data}",
-            )
-            try:
-                await asyncio.wait_for(ws.recv(), timeout=3)
-            except websockets.exceptions.ConnectionClosed as closed:
-                check(
-                    closed.code == 4003,
-                    "/ws/personal closed with 4003 (Missing API Keys)",
-                    f"Expected close code 4003 on /ws/personal, got {closed.code}",
-                )
-    except websockets.exceptions.ConnectionClosed as e:
+        async with websockets.connect(uri):
+            check(False, "", "/ws/personal accepted a WebSocket connection (endpoint should be removed)")
+    except websockets.exceptions.InvalidHandshake as e:
+        # websockets<14 exposes .status_code; newer versions expose .response.status_code
+        status = getattr(e, "status_code", None) or getattr(getattr(e, "response", None), "status_code", None)
         check(
-            e.code == 4003,
-            "/ws/personal closed immediately with 4003",
-            f"Expected close code 4003, got {e.code}",
+            isinstance(status, int) and 400 <= status < 500,
+            f"Removed /ws/personal refuses the WebSocket handshake (HTTP {status})",
+            f"/ws/personal handshake failed with unexpected status {status}: {e}",
         )
     except Exception as e:
         check(False, "", f"/ws/personal test raised unexpected error: {e}")
@@ -198,7 +181,7 @@ async def test_ws_personal_byok() -> None:
 
 async def test_ws_disallowed_origin() -> None:
     print("\nTesting WebSocket Origin Enforcement...")
-    for path in ("/ws/personal", "/ws/host/999999", "/ws/listener/999999"):
+    for path in ("/ws/host/999999", "/ws/listener/999999"):
         uri = f"{WS_URL}{path}"
         try:
             async with websockets.connect(uri, origin="https://evil.example.com") as ws:
@@ -223,7 +206,7 @@ async def test_ws_disallowed_origin() -> None:
 
 async def run_ws_tests(host_login_required: bool) -> None:
     await test_ws_host_auth_or_byok(host_login_required)
-    await test_ws_personal_byok()
+    await test_ws_personal_removed()
     await test_ws_disallowed_origin()
 
 

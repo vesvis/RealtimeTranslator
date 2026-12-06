@@ -20,6 +20,17 @@ Source: `app-review-round6.md`. One fix agent per item, sequentially, each commi
     - 7 in-memory regressions of `server.py`/`providers.py` each fail a new test.
     - The new tests pass with a conflicting tier environment.
     - `/health` returns 200 and `verify_security.py` passes.
+- [x] **Fix 2 — Remove the unauthenticated `/ws/personal` endpoint (D1)**:
+  - `server.py`:
+    - Deleted the `/ws/personal` handler (no page used it; it never called `verify_host_token` and could spend the server's Soniox/Inworld keys).
+    - Removed what only it used: `Session.is_personal` and its branches (`_notify_warning`, `_process_task`, the base64 JSON path in `_deliver_audio`, `discard_session_if_idle`), `_active_personal_sessions` / `_personal_sessions_by_id` and their shutdown cleanup, `validate_session_id(allow_reserved=...)` (the reserved `PERSONAL` id), and `TranslationBuffer.get_word_count`.
+    - The startup banner no longer claims strict BYOK unconditionally. New `server_key_fallback_providers()` names the providers (soniox and/or inworld) whose server key from the environment would be used, never the key itself. The fallback behaviour is unchanged.
+  - `verify_security.py`: the `/ws/personal` BYOK check now asserts the handshake is refused (HTTP 4xx); `/ws/personal` left the Origin check list; the `PERSONAL` room-code check stays (relabelled as formerly reserved).
+  - New `tests/test_security_surface.py`: only `/ws/host` and `/ws/listener` exist, `PERSONAL` is not a room code, the fallback-provider list for each stack, and the banner (names providers, never prints key values, claims strict BYOK only when no server key would be used).
+  - **Verified:**
+    - `python -m unittest discover -s tests -v`: 16 tests OK, parity passes (16 cases, 14 minimum-content, 1 known drift).
+    - `/health` 200 and `verify_security.py` all pass (`/ws/personal` handshake refused with HTTP 403).
+    - The new `verify_security.py` check fails against the pre-change `server.py`.
 
 ---
 
