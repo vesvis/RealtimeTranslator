@@ -1,3 +1,28 @@
+# Round 6 Review Fixes (2026-12-06)
+
+Source: `app-review-round6.md`. One fix agent per item, sequentially, each committed on its own.
+
+- [x] **Fix 1 — Test safety net (F1, F2)**:
+  - `tests/test_buffer_sync.py`:
+    - Always runs the static JS checks next to the live Node run, and the static checks now include the filler-word list.
+    - Compares `FlushResult.history` between Python and JS.
+    - Takes `--js-engine PATH`.
+    - Supports `known_drift` fixture entries: reported, not failing, and failing once the drift is gone.
+  - `tests/shared_buffer_cases.json`:
+    - 6 new buffer cases: an 8-flush history cap, `lakin`/`therefore` clause splits, shared abbreviations, a 45-word run-on at the 42-word limit, and a sentence-silence flush.
+    - 6 lone-filler cases. `Iı` is marked known drift: Python keeps it, JS drops it (F3).
+  - New `tests/test_pipeline_delivery.py` covers FIFO order, the per-item voice deadline with cancel, dead-listener pruning with the host count, and the voice-failure warning.
+  - New `tests/test_providers_fallback.py` covers the 404 fallback with sticky skip, the 400 `max_tokens` retry, and a 429 being raised.
+  - `tests/_pinned_env.py` pins the tier settings so a local `.env` can't change results. The test command is in `AGENTS.md`.
+  - **Verified:**
+    - `python -m unittest discover -s tests -v`: 8 tests OK. Parity: 16 cases and 14 minimum-content checks, 1 known drift.
+    - All 14 of the reviewer's JS mutations now fail the parity run (the live run used to catch 5). A temporary copy with `hardMaxWords = 48` fails it.
+    - 7 in-memory regressions of `server.py`/`providers.py` each fail a new test.
+    - The new tests pass with a conflicting tier environment.
+    - `/health` returns 200 and `verify_security.py` passes.
+
+---
+
 # Task Plan: Mobile UX Fixes for iPhone (2026-12-05)
 
 Source: screen recording of the live app on an iPhone 16 (393×852pt, Safari, ~660pt usable with Safari's bars).

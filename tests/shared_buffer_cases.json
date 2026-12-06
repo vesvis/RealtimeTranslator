@@ -2485,6 +2485,529 @@
           "max_speaker_gap_s": 0.001
         }
       ]
+    },
+    {
+      "id": "f1_history_cap_eight_flushes",
+      "description": "Eight 12-word sentences, each flushed on arrival (sent_words >= batch_threshold=12). FlushResult.history (the [PREVIOUS_SOURCE] input) grows to 6 and is then capped: the 8th flush carries sentences 2-7, not 1-7.",
+      "watchdog_step_s": 0.25,
+      "end_t": 34.0,
+      "events": [
+        {
+          "t": 4.0,
+          "type": "final",
+          "text": "Bu kitapta anlatılan meseleler insanın kalbine ve aklına aynı anda hitap eder.",
+          "speaker": 0,
+          "start_s": 0.5,
+          "end_s": 4.0
+        },
+        {
+          "t": 8.0,
+          "type": "final",
+          "text": "Her bir delil kendi başına okuyucuyu derin bir tefekküre davet eden penceredir.",
+          "speaker": 0,
+          "start_s": 4.5,
+          "end_s": 8.0
+        },
+        {
+          "t": 12.0,
+          "type": "final",
+          "text": "Kainattaki düzen ve intizam tesadüfle açıklanamayacak kadar ince bir ölçüyle gerçekten kurulmuştur.",
+          "speaker": 0,
+          "start_s": 8.5,
+          "end_s": 12.0
+        },
+        {
+          "t": 16.0,
+          "type": "final",
+          "text": "Talebeler dersten sonra okudukları bahisleri kendi aralarında uzun uzun tekrar müzakere ettiler.",
+          "speaker": 0,
+          "start_s": 12.5,
+          "end_s": 16.0
+        },
+        {
+          "t": 20.0,
+          "type": "final",
+          "text": "Hoca efendi her cümleyi dikkatle açıklayarak misallerle zihinlere yerleşmesini sağladı ve bitirdi.",
+          "speaker": 0,
+          "start_s": 16.5,
+          "end_s": 20.0
+        },
+        {
+          "t": 24.0,
+          "type": "final",
+          "text": "Bu sohbetlerde dile getirilen hakikatler zamanla bütün şehre ve köylere yayılmaya başladı.",
+          "speaker": 0,
+          "start_s": 20.5,
+          "end_s": 24.0
+        },
+        {
+          "t": 28.0,
+          "type": "final",
+          "text": "Akşam olduğunda herkes evine dönerken öğrendiklerini düşünerek sessizce ve yavaş yavaş yürüdü.",
+          "speaker": 0,
+          "start_s": 24.5,
+          "end_s": 28.0
+        },
+        {
+          "t": 32.0,
+          "type": "final",
+          "text": "Ertesi gün aynı saatte yeniden toplanıp kaldıkları yerden okumaya beraber devam ettiler.",
+          "speaker": 0,
+          "start_s": 28.5,
+          "end_s": 32.0
+        }
+      ],
+      "expected_flushes": [
+        {
+          "text": "Bu kitapta anlatılan meseleler insanın kalbine ve aklına aynı anda hitap eder.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 4.0,
+          "max_t": 4.0,
+          "src_start_s": 0.5,
+          "src_end_s": 4.0,
+          "spoken_at": -0.1
+        },
+        {
+          "text": "Her bir delil kendi başına okuyucuyu derin bir tefekküre davet eden penceredir.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 8.0,
+          "max_t": 8.0,
+          "src_start_s": 4.5,
+          "src_end_s": 8.0,
+          "spoken_at": 3.9
+        },
+        {
+          "text": "Kainattaki düzen ve intizam tesadüfle açıklanamayacak kadar ince bir ölçüyle gerçekten kurulmuştur.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 12.0,
+          "max_t": 12.0,
+          "src_start_s": 8.5,
+          "src_end_s": 12.0,
+          "spoken_at": 7.9
+        },
+        {
+          "text": "Talebeler dersten sonra okudukları bahisleri kendi aralarında uzun uzun tekrar müzakere ettiler.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 16.0,
+          "max_t": 16.0,
+          "src_start_s": 12.5,
+          "src_end_s": 16.0,
+          "spoken_at": 11.9
+        },
+        {
+          "text": "Hoca efendi her cümleyi dikkatle açıklayarak misallerle zihinlere yerleşmesini sağladı ve bitirdi.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 20.0,
+          "max_t": 20.0,
+          "src_start_s": 16.5,
+          "src_end_s": 20.0,
+          "spoken_at": 15.9
+        },
+        {
+          "text": "Bu sohbetlerde dile getirilen hakikatler zamanla bütün şehre ve köylere yayılmaya başladı.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 24.0,
+          "max_t": 24.0,
+          "src_start_s": 20.5,
+          "src_end_s": 24.0,
+          "spoken_at": 19.9
+        },
+        {
+          "text": "Akşam olduğunda herkes evine dönerken öğrendiklerini düşünerek sessizce ve yavaş yavaş yürüdü.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 28.0,
+          "max_t": 28.0,
+          "src_start_s": 24.5,
+          "src_end_s": 28.0,
+          "spoken_at": 23.9,
+          "history": [
+            "Bu kitapta anlatılan meseleler insanın kalbine ve aklına aynı anda hitap eder.",
+            "Her bir delil kendi başına okuyucuyu derin bir tefekküre davet eden penceredir.",
+            "Kainattaki düzen ve intizam tesadüfle açıklanamayacak kadar ince bir ölçüyle gerçekten kurulmuştur.",
+            "Talebeler dersten sonra okudukları bahisleri kendi aralarında uzun uzun tekrar müzakere ettiler.",
+            "Hoca efendi her cümleyi dikkatle açıklayarak misallerle zihinlere yerleşmesini sağladı ve bitirdi.",
+            "Bu sohbetlerde dile getirilen hakikatler zamanla bütün şehre ve köylere yayılmaya başladı."
+          ]
+        },
+        {
+          "text": "Ertesi gün aynı saatte yeniden toplanıp kaldıkları yerden okumaya beraber devam ettiler.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 32.0,
+          "max_t": 32.0,
+          "src_start_s": 28.5,
+          "src_end_s": 32.0,
+          "spoken_at": 27.9,
+          "history": [
+            "Her bir delil kendi başına okuyucuyu derin bir tefekküre davet eden penceredir.",
+            "Kainattaki düzen ve intizam tesadüfle açıklanamayacak kadar ince bir ölçüyle gerçekten kurulmuştur.",
+            "Talebeler dersten sonra okudukları bahisleri kendi aralarında uzun uzun tekrar müzakere ettiler.",
+            "Hoca efendi her cümleyi dikkatle açıklayarak misallerle zihinlere yerleşmesini sağladı ve bitirdi.",
+            "Bu sohbetlerde dile getirilen hakikatler zamanla bütün şehre ve köylere yayılmaya başladı.",
+            "Akşam olduğunda herkes evine dönerken öğrendiklerini düşünerek sessizce ve yavaş yavaş yürüdü."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "f1_clause_split_lakin",
+      "description": "27-word unpunctuated Turkish run-on in 5-word finals: at 27 words (>= clause_split_words=26) it splits before the clause conjunction 'lakin'; the rest flushes after 2.6s of true silence.",
+      "watchdog_step_s": 0.25,
+      "end_t": 12.0,
+      "events": [
+        {
+          "t": 1.0,
+          "type": "final",
+          "text": "Bu mesele çok eski zamanlardan",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 1.0
+        },
+        {
+          "t": 2.0,
+          "type": "final",
+          "text": "beri alimler arasında uzun uzun",
+          "speaker": 0,
+          "start_s": 1.0,
+          "end_s": 2.0
+        },
+        {
+          "t": 3.0,
+          "type": "final",
+          "text": "tartışılan önemli bir konudur lakin",
+          "speaker": 0,
+          "start_s": 2.0,
+          "end_s": 3.0
+        },
+        {
+          "t": 4.0,
+          "type": "final",
+          "text": "bugün hala tam olarak anlaşılmış",
+          "speaker": 0,
+          "start_s": 3.0,
+          "end_s": 4.0
+        },
+        {
+          "t": 5.0,
+          "type": "final",
+          "text": "değildir ve bu yüzden dikkatle",
+          "speaker": 0,
+          "start_s": 4.0,
+          "end_s": 5.0
+        },
+        {
+          "t": 6.0,
+          "type": "final",
+          "text": "ele alınmalıdır",
+          "speaker": 0,
+          "start_s": 5.0,
+          "end_s": 6.0
+        }
+      ],
+      "expected_flushes": [
+        {
+          "text": "Bu mesele çok eski zamanlardan beri alimler arasında uzun uzun tartışılan önemli bir konudur",
+          "ends_sentence": false,
+          "speaker": 0,
+          "min_t": 6.0,
+          "max_t": 6.0,
+          "src_start_s": 0.0,
+          "src_end_s": 3.111,
+          "spoken_at": -0.6
+        },
+        {
+          "text": "lakin bugün hala tam olarak anlaşılmış değildir ve bu yüzden dikkatle ele alınmalıdır",
+          "ends_sentence": false,
+          "speaker": 0,
+          "min_t": 8.75,
+          "max_t": 8.75,
+          "src_start_s": 3.111,
+          "src_end_s": 6.0,
+          "spoken_at": 2.511111
+        }
+      ]
+    },
+    {
+      "id": "f1_clause_split_therefore",
+      "description": "27-word unpunctuated English run-on in 5-word finals: at 27 words it splits before the clause conjunction 'therefore'; the rest flushes after 2.6s of true silence.",
+      "watchdog_step_s": 0.25,
+      "end_t": 12.0,
+      "events": [
+        {
+          "t": 1.0,
+          "type": "final",
+          "text": "The scholars studied this question",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 1.0
+        },
+        {
+          "t": 2.0,
+          "type": "final",
+          "text": "for many long years in",
+          "speaker": 0,
+          "start_s": 1.0,
+          "end_s": 2.0
+        },
+        {
+          "t": 3.0,
+          "type": "final",
+          "text": "great detail therefore we now",
+          "speaker": 0,
+          "start_s": 2.0,
+          "end_s": 3.0
+        },
+        {
+          "t": 4.0,
+          "type": "final",
+          "text": "know much more about the",
+          "speaker": 0,
+          "start_s": 3.0,
+          "end_s": 4.0
+        },
+        {
+          "t": 5.0,
+          "type": "final",
+          "text": "subject than our ancestors ever",
+          "speaker": 0,
+          "start_s": 4.0,
+          "end_s": 5.0
+        },
+        {
+          "t": 6.0,
+          "type": "final",
+          "text": "did before",
+          "speaker": 0,
+          "start_s": 5.0,
+          "end_s": 6.0
+        }
+      ],
+      "expected_flushes": [
+        {
+          "text": "The scholars studied this question for many long years in great detail",
+          "ends_sentence": false,
+          "speaker": 0,
+          "min_t": 6.0,
+          "max_t": 6.0,
+          "src_start_s": 0.0,
+          "src_end_s": 2.667,
+          "spoken_at": -0.6
+        },
+        {
+          "text": "therefore we now know much more about the subject than our ancestors ever did before",
+          "ends_sentence": false,
+          "speaker": 0,
+          "min_t": 8.75,
+          "max_t": 8.75,
+          "src_start_s": 2.667,
+          "src_end_s": 6.0,
+          "spoken_at": 2.066667
+        }
+      ]
+    },
+    {
+      "id": "f1_runon_45_words_hard_max",
+      "description": "45-word Turkish run-on with no punctuation and no clause conjunction, in 5-word finals each second. Nothing splits it, so it flushes whole at the 9th final (45 words >= hard_max_words=42), before clause_split_age (10.5s), the 13s ceiling or true silence.",
+      "watchdog_step_s": 0.25,
+      "end_t": 14.0,
+      "events": [
+        {
+          "t": 1.0,
+          "type": "final",
+          "text": "bu kainattaki her zerre kendi",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 1.0
+        },
+        {
+          "t": 2.0,
+          "type": "final",
+          "text": "vazifesini kusursuz bir şekilde yerine",
+          "speaker": 0,
+          "start_s": 1.0,
+          "end_s": 2.0
+        },
+        {
+          "t": 3.0,
+          "type": "final",
+          "text": "getirirken aynı zamanda bütün kainatın",
+          "speaker": 0,
+          "start_s": 2.0,
+          "end_s": 3.0
+        },
+        {
+          "t": 4.0,
+          "type": "final",
+          "text": "nizamına uygun hareket eder ve",
+          "speaker": 0,
+          "start_s": 3.0,
+          "end_s": 4.0
+        },
+        {
+          "t": 5.0,
+          "type": "final",
+          "text": "bu muazzam intizam içinde hiçbir",
+          "speaker": 0,
+          "start_s": 4.0,
+          "end_s": 5.0
+        },
+        {
+          "t": 6.0,
+          "type": "final",
+          "text": "şey tesadüfe bırakılmamış olup her",
+          "speaker": 0,
+          "start_s": 5.0,
+          "end_s": 6.0
+        },
+        {
+          "t": 7.0,
+          "type": "final",
+          "text": "şey bir ölçü ile takdir",
+          "speaker": 0,
+          "start_s": 6.0,
+          "end_s": 7.0
+        },
+        {
+          "t": 8.0,
+          "type": "final",
+          "text": "edilmiş ve hikmetle yaratılmış olarak",
+          "speaker": 0,
+          "start_s": 7.0,
+          "end_s": 8.0
+        },
+        {
+          "t": 9.0,
+          "type": "final",
+          "text": "bize sonsuz bir kudreti gösterir",
+          "speaker": 0,
+          "start_s": 8.0,
+          "end_s": 9.0
+        }
+      ],
+      "expected_flushes": [
+        {
+          "text": "bu kainattaki her zerre kendi vazifesini kusursuz bir şekilde yerine getirirken aynı zamanda bütün kainatın nizamına uygun hareket eder ve bu muazzam intizam içinde hiçbir şey tesadüfe bırakılmamış olup her şey bir ölçü ile takdir edilmiş ve hikmetle yaratılmış olarak bize sonsuz bir kudreti gösterir",
+          "ends_sentence": false,
+          "speaker": 0,
+          "min_t": 9.0,
+          "max_t": 9.0,
+          "src_start_s": 0.0,
+          "src_end_s": 9.0,
+          "spoken_at": -0.6
+        }
+      ]
+    },
+    {
+      "id": "f1_sentence_silence_flush",
+      "description": "One complete 8-word sentence (>= min_sentence_flush_words=6, < batch_threshold=12) with nothing pending flushes after sentence_silence_flush_s=1.5s of silence (t=3.5s), before the sentence_age_flush_s=4.2s age rule (t=4.1s) or true silence (t=4.6s).",
+      "watchdog_step_s": 0.25,
+      "end_t": 6.0,
+      "events": [
+        {
+          "t": 2.0,
+          "type": "final",
+          "text": "Bu ders bugün burada güzel bir şekilde tamamlandı.",
+          "speaker": 0,
+          "start_s": 0.5,
+          "end_s": 2.0
+        }
+      ],
+      "expected_flushes": [
+        {
+          "text": "Bu ders bugün burada güzel bir şekilde tamamlandı.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 3.5,
+          "max_t": 3.5,
+          "src_start_s": 0.5,
+          "src_end_s": 2.0,
+          "spoken_at": -0.1
+        }
+      ]
+    },
+    {
+      "id": "f1_shared_abbreviations",
+      "description": "Abbreviations in both NON_SPLIT_ABBREVS lists (mrs., mr., st., ms., s.a.v., a.s., hz., r.a., vb., a.s.m., vs.) never end a sentence, while the real sentence end still splits.",
+      "watchdog_step_s": 0.25,
+      "end_t": 10.0,
+      "events": [
+        {
+          "t": 3.0,
+          "type": "final",
+          "text": "Mrs. Smith and Mr. Jones walked to St. Paul's Cathedral together with Ms. Brown.",
+          "speaker": 0,
+          "start_s": 0.0,
+          "end_s": 3.0
+        },
+        {
+          "t": 7.0,
+          "type": "final",
+          "text": "Peygamberimiz s.a.v. ile İsa a.s. ve Hz. Ömer r.a. hakkında tefsir vb. eserler okundu.",
+          "speaker": 0,
+          "start_s": 4.0,
+          "end_s": 7.0
+        }
+      ],
+      "single_sentence_checks": [
+        "Mrs. Smith and Mr. Jones walked to St. Paul's Cathedral together with Ms. Brown.",
+        "Peygamberimiz s.a.v. ile İsa a.s. ve Hz. Ömer r.a. hakkında tefsir vb. eserler okundu.",
+        "Resul-i Ekrem a.s.m. ile ilgili siyer vs. kitaplar da derste okundu."
+      ],
+      "split_sentence_checks": [
+        {
+          "input": "Mrs. Smith and Mr. Jones walked to St. Paul's Cathedral together with Ms. Brown. Next one.",
+          "expected_split": [
+            "Mrs. Smith and Mr. Jones walked to St. Paul's Cathedral together with Ms. Brown.",
+            "Next one."
+          ],
+          "expected_queue": [
+            "Mrs. Smith and Mr. Jones walked to St. Paul's Cathedral together with Ms. Brown.",
+            "Next one."
+          ],
+          "expected_pending": ""
+        },
+        {
+          "input": "Resul-i Ekrem a.s.m. ile ilgili siyer vs. kitaplar da derste okundu. Sonra devam.",
+          "expected_split": [
+            "Resul-i Ekrem a.s.m. ile ilgili siyer vs. kitaplar da derste okundu.",
+            "Sonra devam."
+          ],
+          "expected_queue": [
+            "Resul-i Ekrem a.s.m. ile ilgili siyer vs. kitaplar da derste okundu.",
+            "Sonra devam."
+          ],
+          "expected_pending": ""
+        }
+      ],
+      "expected_flushes": [
+        {
+          "text": "Mrs. Smith and Mr. Jones walked to St. Paul's Cathedral together with Ms. Brown.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 3.0,
+          "max_t": 3.0,
+          "src_start_s": 0.0,
+          "src_end_s": 3.0,
+          "spoken_at": -0.6
+        },
+        {
+          "text": "Peygamberimiz s.a.v. ile İsa a.s. ve Hz. Ömer r.a. hakkında tefsir vb. eserler okundu.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 7.0,
+          "max_t": 7.0,
+          "src_start_s": 4.0,
+          "src_end_s": 7.0,
+          "spoken_at": 3.4
+        }
+      ]
     }
   ],
   "minimum_content_cases": [
@@ -2527,6 +3050,37 @@
       "text": "   ",
       "expected": false,
       "note": "Whitespace-only string"
+    },
+    {
+      "text": "şey",
+      "expected": false,
+      "note": "Lone Turkish filler"
+    },
+    {
+      "text": "Şey...",
+      "expected": false,
+      "note": "Lone Turkish filler, capitalised, with an ellipsis"
+    },
+    {
+      "text": "ıı",
+      "expected": false,
+      "note": "Lone Turkish hesitation filler"
+    },
+    {
+      "text": "Ee,",
+      "expected": false,
+      "note": "Lone Turkish filler with a comma"
+    },
+    {
+      "text": "şey dedim",
+      "expected": true,
+      "note": "A filler word inside real speech is kept"
+    },
+    {
+      "text": "Iı",
+      "expected": true,
+      "note": "Capital-I hesitation",
+      "known_drift": "Known drift (app-review-round6.md F3): JS hasMinimumContent also lowercases with the Turkish locale, so 'Iı' becomes the filler 'ıı' and is dropped; Python's str.lower() gives 'iı', which is not a filler, so Python keeps it."
     }
   ]
 }

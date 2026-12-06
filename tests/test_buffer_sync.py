@@ -3,17 +3,25 @@ Shared cross-language TranslationBuffer & text-filter sync test suite.
 
 Runs every case in tests/shared_buffer_cases.json against:
   1. server.py (Python: TranslationBuffer, has_minimum_content, sentence extraction)
-     using a deterministic mocked clock (server.time.monotonic).
+     using a deterministic mocked clock (server.time.monotonic), plus the FlushResult
+     contract checks.
   2. static/js/personal-engine.js (JS: TranslationBuffer, hasMinimumContent) via
-     Node.js ESM when `node` is available, asserting exact Python == JS parity.
-     When `node` is unavailable on the machine, runs static regex/constant/feature
-     parity checks against static/js/personal-engine.js.
+     Node.js ESM when `node` is available, asserting exact Python == JS parity
+     (including FlushResult.history, the [PREVIOUS_SOURCE] input).
+  3. Static regex/constant/feature parity checks against static/js/personal-engine.js.
+     These always run, with or without Node.
 
+A fixture case (or minimum_content case) may carry "known_drift": "<reason>". Its
+expected values come from Python; the JS differences are reported as known drift
+instead of failing, and the run fails if the drift disappears so the marker gets removed.
+
+Usage: python tests/test_buffer_sync.py [--js-engine PATH]
 Exit code: 0 if all checks pass, non-zero on any mismatch.
 """
 
 from __future__ import annotations
 
+import argparse
 import inspect
 import json
 import os
@@ -21,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import unittest
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from unittest.mock import patch
@@ -96,6 +105,7 @@ def _normalize_python_flush(res: Any, t: float) -> Optional[Dict[str, Any]]:
         "speaker_gap_s": float(res.speaker_gap_s) if res.speaker_gap_s is not None else None,
         "speech_dur_s": float(res.speech_dur_s) if res.speech_dur_s is not None else None,
         "spoken_at": float(res.spoken_at) if res.spoken_at is not None else None,
+        "history": [str(h) for h in res.history],
     }
 
 
@@ -333,6 +343,12 @@ def validate_case_result(case: Dict[str, Any], result: Dict[str, Any], runtime_l
                             f"[{runtime_label}:{cid}] flush[{idx}] spoken_at={act['spoken_at']}, "
                             f"expected {exp['spoken_at']}"
                         )
+                if "history" in exp and act.get("history") != exp["history"]:
+                    errors.append(
+                        f"[{runtime_label}:{cid}] flush[{idx}] history mismatch:\n"
+                        f"  got:      {act.get('history')!r}\n"
+                        f"  expected: {exp['history']!r}"
+                    )
 
     if "invariants" in case:
         inv = case["invariants"]
@@ -492,13 +508,34 @@ def validate_case_result(case: Dict[str, Any], result: Dict[str, Any], runtime_l
     return errors
 
 
-def validate_suite_result(fixture: Dict[str, Any], suite_result: Dict[str, Any], runtime_label: str) -> List[str]:
+def _known_drift_ids(fixture: Dict[str, Any]) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Return ({case_id: reason}, {minimum_content text: reason}) for fixture entries marked known_drift."""
+    cases = {c["id"]: str(c["known_drift"]) for c in fixture["cases"] if c.get("known_drift")}
+    texts = {
+        m["text"]: str(m["known_drift"])
+        for m in fixture.get("minimum_content_cases", [])
+        if m.get("known_drift")
+    }
+    return cases, texts
+
+
+def validate_suite_result(
+    fixture: Dict[str, Any],
+    suite_result: Dict[str, Any],
+    runtime_label: str,
+    skip_case_ids: Set[str] = frozenset(),
+    skip_texts: Set[str] = frozenset(),
+) -> List[str]:
     errors: List[str] = []
     cases_by_id = {c["id"]: c for c in fixture["cases"]}
     for res in suite_result["cases"]:
+        if res["id"] in skip_case_ids:
+            continue
         errors.extend(validate_case_result(cases_by_id[res["id"]], res, runtime_label))
 
     for item in suite_result.get("minimum_content", []):
+        if item["text"] in skip_texts:
+            continue
         if item["actual"] != item["expected"]:
             errors.append(
                 f"[{runtime_label}:has_minimum_content] text={item['text']!r}: "
@@ -584,6 +621,7 @@ function normalizeFlush(res, t) {
         speaker_gap_s: speakerGap != null ? Number(speakerGap) : null,
         speech_dur_s: speechDur != null ? Number(speechDur) : null,
         spoken_at: spokenAtMs != null ? round6(Number(spokenAtMs) / 1000) : null,
+        history: Array.isArray(res.history) ? res.history.map(String) : null,
     };
 }
 
@@ -708,14 +746,18 @@ def _get_node_version(node_bin: str) -> str:
     return "unknown"
 
 
-def run_node_suite(node_bin: Optional[str] = None) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """Run the shared fixture against static/js/personal-engine.js using Node.js ESM."""
+def run_node_suite(
+    node_bin: Optional[str] = None,
+    js_engine_path: Optional[Path] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Run the shared fixture against static/js/personal-engine.js (or js_engine_path) using Node.js ESM."""
     node_bin = node_bin or _find_node_binary()
     if not node_bin:
         return None, None
+    engine_path = Path(js_engine_path) if js_engine_path is not None else JS_ENGINE_PATH
 
     proc = subprocess.run(
-        [node_bin, "--input-type=module", "-e", JS_HARNESS, str(FIXTURE_PATH), str(JS_ENGINE_PATH)],
+        [node_bin, "--input-type=module", "-e", JS_HARNESS, str(FIXTURE_PATH), str(engine_path)],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -729,27 +771,17 @@ def run_node_suite(node_bin: Optional[str] = None) -> Tuple[Optional[Dict[str, A
         return None, f"Failed to parse Node ESM runner JSON output ({exc}): {proc.stdout!r}"
 
 
-def compare_python_and_js(py_suite: Dict[str, Any], js_suite: Dict[str, Any]) -> List[str]:
-    """Assert strict Python == JS parity across all cases, flushes, sentence checks, and filters."""
+def _compare_case(cid: str, py_c: Dict[str, Any], js_c: Dict[str, Any]) -> List[str]:
+    """Compare one case's Python and JS results field by field (flushes, history, sentence checks)."""
     errors: List[str] = []
-
-    py_cases = {c["id"]: c for c in py_suite["cases"]}
-    js_cases = {c["id"]: c for c in js_suite["cases"]}
-    if set(py_cases) != set(js_cases):
-        errors.append(f"[PARITY] Case ID mismatch: python={sorted(py_cases)} js={sorted(js_cases)}")
-        return errors
-
-    for cid, py_c in py_cases.items():
-        js_c = js_cases[cid]
-        py_f = py_c["flushes"]
-        js_f = js_c["flushes"]
-        if len(py_f) != len(js_f):
-            errors.append(
-                f"[PARITY:{cid}] flush count mismatch: python={len(py_f)} vs js={len(js_f)}\n"
-                f"  python={py_f}\n  js={js_f}"
-            )
-            continue
-
+    py_f = py_c["flushes"]
+    js_f = js_c["flushes"]
+    if len(py_f) != len(js_f):
+        errors.append(
+            f"[PARITY:{cid}] flush count mismatch: python={len(py_f)} vs js={len(js_f)}\n"
+            f"  python={py_f}\n  js={js_f}"
+        )
+    else:
         for idx, (pf, jf) in enumerate(zip(py_f, js_f)):
             if pf["text"] != jf["text"]:
                 errors.append(
@@ -784,19 +816,53 @@ def compare_python_and_js(py_suite: Dict[str, Any], js_suite: Dict[str, Any]) ->
                     errors.append(
                         f"[PARITY:{cid}] flush[{idx}] {field} value mismatch: python={pv} vs js={jv}"
                     )
+            # history is the [PREVIOUS_SOURCE] context sent to the translator with this flush
+            if pf.get("history") != jf.get("history"):
+                errors.append(
+                    f"[PARITY:{cid}] flush[{idx}] history mismatch:\n"
+                    f"  python={pf.get('history')!r}\n  js=    {jf.get('history')!r}"
+                )
 
-        if py_c["single_sentence_results"] != js_c["single_sentence_results"]:
-            errors.append(
-                f"[PARITY:{cid}] single_sentence_results mismatch:\n"
-                f"  python={py_c['single_sentence_results']}\n  js={js_c['single_sentence_results']}"
-            )
-        if py_c.get("split_sentence_results", []) != js_c.get("split_sentence_results", []):
-            errors.append(
-                f"[PARITY:{cid}] split_sentence_results mismatch:\n"
-                f"  python={py_c.get('split_sentence_results')}\n  js={js_c.get('split_sentence_results')}"
-            )
+    if py_c["single_sentence_results"] != js_c["single_sentence_results"]:
+        errors.append(
+            f"[PARITY:{cid}] single_sentence_results mismatch:\n"
+            f"  python={py_c['single_sentence_results']}\n  js={js_c['single_sentence_results']}"
+        )
+    if py_c.get("split_sentence_results", []) != js_c.get("split_sentence_results", []):
+        errors.append(
+            f"[PARITY:{cid}] split_sentence_results mismatch:\n"
+            f"  python={py_c.get('split_sentence_results')}\n  js={js_c.get('split_sentence_results')}"
+        )
+    return errors
 
-    for p_item, j_item in zip(py_suite["minimum_content"], js_suite["minimum_content"]):
+
+def compare_python_and_js(
+    py_suite: Dict[str, Any],
+    js_suite: Dict[str, Any],
+    skip_case_ids: Set[str] = frozenset(),
+    skip_texts: Set[str] = frozenset(),
+) -> List[str]:
+    """Assert strict Python == JS parity across all cases, flushes, history, sentence checks, and filters."""
+    errors: List[str] = []
+
+    py_cases = {c["id"]: c for c in py_suite["cases"]}
+    js_cases = {c["id"]: c for c in js_suite["cases"]}
+    if set(py_cases) != set(js_cases):
+        errors.append(f"[PARITY] Case ID mismatch: python={sorted(py_cases)} js={sorted(js_cases)}")
+        return errors
+
+    for cid, py_c in py_cases.items():
+        if cid in skip_case_ids:
+            continue
+        errors.extend(_compare_case(cid, py_c, js_cases[cid]))
+
+    py_min, js_min = py_suite["minimum_content"], js_suite["minimum_content"]
+    if [p["text"] for p in py_min] != [j["text"] for j in js_min]:
+        errors.append("[PARITY:has_minimum_content] Python and JS ran different minimum_content cases")
+        return errors
+    for p_item, j_item in zip(py_min, js_min):
+        if p_item["text"] in skip_texts:
+            continue
         if p_item["actual"] != j_item["actual"]:
             errors.append(
                 f"[PARITY:has_minimum_content] text={p_item['text']!r}: "
@@ -806,7 +872,60 @@ def compare_python_and_js(py_suite: Dict[str, Any], js_suite: Dict[str, Any]) ->
     return errors
 
 
-# ============== Static JS Parity Fallback (When `node` Is Unavailable) ==============
+def check_known_drift(
+    fixture: Dict[str, Any],
+    py_suite: Dict[str, Any],
+    js_suite: Dict[str, Any],
+) -> Tuple[List[str], List[str]]:
+    """Return (errors, notes) for fixture entries marked known_drift.
+
+    A note is recorded while Python and JS still differ; an error is raised once they agree,
+    so the stale known_drift marker gets removed and the entry becomes a normal parity check.
+    """
+    errors: List[str] = []
+    notes: List[str] = []
+    drift_cases, drift_texts = _known_drift_ids(fixture)
+    cases_by_id = {c["id"]: c for c in fixture["cases"]}
+    py_cases = {c["id"]: c for c in py_suite["cases"]}
+    js_cases = {c["id"]: c for c in js_suite["cases"]}
+
+    for cid, reason in drift_cases.items():
+        if cid not in py_cases or cid not in js_cases:
+            errors.append(f"[KNOWN-DRIFT:{cid}] case missing from the Python or JS results")
+            continue
+        diffs = validate_case_result(cases_by_id[cid], js_cases[cid], "js") + _compare_case(
+            cid, py_cases[cid], js_cases[cid]
+        )
+        if diffs:
+            notes.append(f"[KNOWN-DRIFT:{cid}] {reason} ({len(diffs)} difference(s); first: {diffs[0]})")
+        else:
+            errors.append(
+                f"[KNOWN-DRIFT RESOLVED:{cid}] Python and JS now agree; remove its known_drift marker."
+            )
+
+    js_min = {j["text"]: j for j in js_suite["minimum_content"]}
+    for p_item in py_suite["minimum_content"]:
+        text = p_item["text"]
+        if text not in drift_texts:
+            continue
+        j_item = js_min.get(text)
+        if j_item is None:
+            errors.append(f"[KNOWN-DRIFT:has_minimum_content] text={text!r} missing from the JS results")
+        elif p_item["actual"] != j_item["actual"]:
+            notes.append(
+                f"[KNOWN-DRIFT:has_minimum_content] text={text!r}: python={p_item['actual']} vs "
+                f"js={j_item['actual']}. {drift_texts[text]}"
+            )
+        else:
+            errors.append(
+                f"[KNOWN-DRIFT RESOLVED:has_minimum_content] text={text!r}: Python and JS now agree "
+                f"({p_item['actual']}); remove its known_drift marker."
+            )
+
+    return errors, notes
+
+
+# ============== Static JS Parity Checks (Always Run) ==============
 
 
 def _extract_conjunction_tokens(pattern_str: str) -> Set[str]:
@@ -818,13 +937,14 @@ def _extract_conjunction_tokens(pattern_str: str) -> Set[str]:
     return {tok.lower() for tok in re.findall(r"[A-Za-zÇĞİÖŞÜçğıöşü]+", cleaned)}
 
 
-def run_static_js_parity_checks() -> List[str]:
-    """Verify JS regex, constructor defaults, and feature parity statically when node is absent."""
+def run_static_js_parity_checks(js_engine_path: Optional[Path] = None) -> List[str]:
+    """Verify JS regex, constructor defaults, word lists and feature parity statically (no Node needed)."""
     errors: List[str] = []
-    if not JS_ENGINE_PATH.is_file():
-        return [f"[STATIC-JS] Missing {JS_ENGINE_PATH}"]
+    engine_path = Path(js_engine_path) if js_engine_path is not None else JS_ENGINE_PATH
+    if not engine_path.is_file():
+        return [f"[STATIC-JS] Missing {engine_path}"]
 
-    js_text = JS_ENGINE_PATH.read_text(encoding="utf-8")
+    js_text = engine_path.read_text(encoding="utf-8")
 
     # 1. TranslationBuffer constructor default parity (Python vs JS)
     ctor_match = re.search(
@@ -905,6 +1025,17 @@ def run_static_js_parity_checks() -> List[str]:
             errors.append(
                 f"[STATIC-JS] NON_SPLIT_ABBREVS mismatch: "
                 f"python-only={sorted(py_abbrevs - js_abbrevs)}, js-only={sorted(js_abbrevs - py_abbrevs)}"
+            )
+    filler_m = re.search(r"const\s+FILLER_WORDS\s*=\s*new\s+Set\s*\(\s*\[(?P<body>[^\]]*)\]\s*\)", js_text, re.DOTALL)
+    if not filler_m:
+        errors.append("[STATIC-JS] Missing FILLER_WORDS Set in personal-engine.js")
+    else:
+        js_fillers = {m.group(1) for m in re.finditer(r"['\"]([^'\"]+)['\"]", filler_m.group("body"))}
+        py_fillers = set(server._FILLER_INTERJECTIONS)
+        if js_fillers != py_fillers:
+            errors.append(
+                f"[STATIC-JS] FILLER_WORDS mismatch: "
+                f"python-only={sorted(py_fillers - js_fillers)}, js-only={sorted(js_fillers - py_fillers)}"
             )
     splitter_fn_m = re.search(r"export\s+function\s+splitNextSentence\s*\([^)]*\)\s*\{(?P<body>.*?)\n\}", js_text, re.DOTALL)
     if not splitter_fn_m:
@@ -1026,12 +1157,31 @@ def run_python_contract_checks() -> List[str]:
 # ============== CLI Entrypoint ==============
 
 
-def main() -> int:
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Python == JS TranslationBuffer parity checks.")
+    parser.add_argument(
+        "--js-engine",
+        type=Path,
+        default=None,
+        help="Path to the JS engine to check (default: static/js/personal-engine.js).",
+    )
+    args = parser.parse_args(argv)
+    js_engine_path: Path = args.js_engine if args.js_engine is not None else JS_ENGINE_PATH
+    # Turkish text in the report must not crash a non-UTF-8 console (e.g. cp1252 on Windows)
+    try:
+        sys.stdout.reconfigure(errors="backslashreplace")
+    except (AttributeError, ValueError):
+        pass
+
     fixture = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
     all_errors: List[str] = []
+    drift_notes: List[str] = []
+    drift_cases, drift_texts = _known_drift_ids(fixture)
+    n_cases = len(fixture["cases"])
+    n_min = len(fixture.get("minimum_content_cases", []))
 
-    print(f"Loaded {len(fixture['cases'])} buffer cases and "
-          f"{len(fixture.get('minimum_content_cases', []))} minimum-content cases from {FIXTURE_PATH.name}")
+    print(f"Loaded {n_cases} buffer cases and {n_min} minimum-content cases from {FIXTURE_PATH.name}")
+    print(f"JS engine under test: {js_engine_path}")
 
     # 1. Python (server.py)
     py_suite = run_python_suite(fixture)
@@ -1039,49 +1189,56 @@ def main() -> int:
     py_errors.extend(run_python_contract_checks())
     all_errors.extend(py_errors)
     if not py_errors:
-        print(f"[PASS] Python (server.py): all {len(fixture['cases'])} cases + minimum_content checks passed.")
+        print(f"[PASS] Python (server.py): all {n_cases} cases + minimum_content + contract checks passed.")
     else:
         print(f"[FAIL] Python (server.py): {len(py_errors)} error(s).")
 
-    # 2. JS (static/js/personal-engine.js) — live Node ESM or static parity fallback
+    # 2. JS live parity via Node ESM (when Node is installed)
     node_bin = _find_node_binary()
     if node_bin:
         node_version = _get_node_version(node_bin)
-        print(
-            f"[INFO] Found node {node_version} at {node_bin}; running live ESM parity suite "
-            f"against {JS_ENGINE_PATH.name}..."
-        )
-        js_suite, node_err = run_node_suite(node_bin)
+        print(f"[INFO] Found node {node_version} at {node_bin}; running live ESM parity suite...")
+        js_suite, node_err = run_node_suite(node_bin, js_engine_path)
         if node_err is not None or js_suite is None:
             all_errors.append(node_err or "[JS] Unknown Node runner failure")
-            print("[FAIL] JS (personal-engine.js): Node runner failed.")
+            print("[FAIL] JS live parity: Node runner failed.")
         else:
-            js_errors = validate_suite_result(fixture, js_suite, "js")
-            parity_errors = compare_python_and_js(py_suite, js_suite)
+            skip_ids, skip_texts = set(drift_cases), set(drift_texts)
+            js_errors = validate_suite_result(fixture, js_suite, "js", skip_ids, skip_texts)
+            parity_errors = compare_python_and_js(py_suite, js_suite, skip_ids, skip_texts)
+            drift_errors, drift_notes = check_known_drift(fixture, py_suite, js_suite)
             all_errors.extend(js_errors)
             all_errors.extend(parity_errors)
-            if not js_errors and not parity_errors:
+            all_errors.extend(drift_errors)
+            if not js_errors and not parity_errors and not drift_errors:
                 print(
-                    f"[PASS] JS (personal-engine.js, node {node_version}): all {len(fixture['cases'])} cases + "
-                    f"{len(fixture.get('minimum_content_cases', []))} minimum_content checks passed "
-                    f"with exact LIVE Python == JS parity."
+                    f"[PASS] JS live parity (node {node_version}): all {n_cases} cases + {n_min} minimum_content "
+                    f"checks match Python exactly (flushes, timing, history), "
+                    f"{len(drift_notes)} known drift(s) reported below."
                 )
             else:
                 print(
-                    f"[FAIL] JS (personal-engine.js, node {node_version}): {len(js_errors)} case error(s), "
-                    f"{len(parity_errors)} parity mismatch(es)."
+                    f"[FAIL] JS live parity (node {node_version}): {len(js_errors)} case error(s), "
+                    f"{len(parity_errors)} parity mismatch(es), {len(drift_errors)} known-drift error(s)."
                 )
     else:
         print(
-            "[INFO] 'node' not found on PATH or standard Windows locations; running static regex/constant/feature "
-            f"parity checks against {JS_ENGINE_PATH.name} (install Node.js for full live JS execution parity)."
+            "[SKIP] 'node' not found on PATH or standard Windows locations; live JS parity NOT run. "
+            "Install Node.js for full live JS execution parity."
         )
-        static_errors = run_static_js_parity_checks()
-        all_errors.extend(static_errors)
-        if not static_errors:
-            print("[PASS] Static JS parity checks (personal-engine.js) passed.")
-        else:
-            print(f"[FAIL] Static JS parity checks: {len(static_errors)} mismatch(es).")
+
+    # 3. Static JS parity checks: always run, with or without Node
+    static_errors = run_static_js_parity_checks(js_engine_path)
+    all_errors.extend(static_errors)
+    if not static_errors:
+        print("[PASS] Static JS parity checks (constants, regexes, word lists, features) passed.")
+    else:
+        print(f"[FAIL] Static JS parity checks: {len(static_errors)} mismatch(es).")
+
+    if drift_notes:
+        print("\n--- KNOWN DRIFT (not failing; fix the code, then remove the fixture's known_drift marker) ---")
+        for note in drift_notes:
+            print(f"  * {note}")
 
     if all_errors:
         print("\n--- FAILURE DETAILS ---")
@@ -1091,6 +1248,13 @@ def main() -> int:
 
     print("\nALL BUFFER SYNC CHECKS PASSED.")
     return 0
+
+
+class BufferSyncParityTest(unittest.TestCase):
+    """Lets `python -m unittest discover -s tests` run the full parity script."""
+
+    def test_python_js_buffer_parity(self) -> None:
+        self.assertEqual(main([]), 0, "buffer parity checks failed; see the output above")
 
 
 if __name__ == "__main__":

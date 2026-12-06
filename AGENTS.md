@@ -83,6 +83,9 @@ python -m py_compile server.py providers.py verify_security.py
 # Import & active provider stack check
 python -c "import providers, server; print(providers.describe())"
 
+# Run all tests (fakes only, no keys or network); detailed parity report: python tests/test_buffer_sync.py
+python -m unittest discover -s tests -v
+
 # Run local server
 uvicorn server:app --host 127.0.0.1 --port 8000
 
