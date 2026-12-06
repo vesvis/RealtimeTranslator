@@ -4,7 +4,11 @@ services:
     runtime: python
     buildCommand: pip install -r requirements.txt
     # Single worker required: active sessions are kept in process memory.
-    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT --ws-ping-interval 30 --ws-ping-timeout 60 --ws-max-size 1048576 --proxy-headers --forwarded-allow-ips "*"
+    # --no-proxy-headers: uvicorn must not rewrite the client address from X-Forwarded-For (with
+    # --forwarded-allow-ips "*" it used the leftmost entry, which the client writes). The app picks
+    # the client IP itself (CLIENT_IP_HEADER / TRUSTED_PROXY_HOPS below). Nothing in the app needs the
+    # forwarded scheme: the WebSocket Origin check compares hosts using the Origin's own scheme.
+    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT --ws-ping-interval 30 --ws-ping-timeout 60 --ws-max-size 1048576 --no-proxy-headers
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.0
@@ -12,6 +16,24 @@ services:
         value: "true"
       - key: TRANSLATOR_TIER
         value: premium
+      # Client IP for the per-IP limits (server.py _client_ip). Render doesn't document its proxy
+      # headers. Its article https://render.com/articles/how-render-handles-ddos-attacks says all
+      # traffic passes through Cloudflare, then Render's load balancer; users report that Render keeps
+      # client-written X-Forwarded-For entries and appends, giving "<client-written...>, <client>,
+      # <Cloudflare edge>". So 1 hop would key everyone on Cloudflare edge IPs, and 2 hops trusts a
+      # layout Render doesn't promise. Cloudflare sets CF-Connecting-IP to the address that connected
+      # to it, so use that; if it is ever missing, use the 1 entry Render's load balancer appends.
+      - key: CLIENT_IP_HEADER
+        value: CF-Connecting-IP
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
+      # Production check after deploying (it locks your own IP out of room lookups for a minute):
+      #   for i in $(seq 11); do curl -s -o /dev/null -w "%{http_code} " -H "X-Forwarded-For: 198.51.100.1" -H "CF-Connecting-IP: 198.51.100.1" https://YOUR-HOST/api/session/999999; done
+      #   curl -s -o /dev/null -w "%{http_code}\n" -H "X-Forwarded-For: 198.51.100.2" -H "CF-Connecting-IP: 198.51.100.2" https://YOUR-HOST/api/session/999999
+      # Expect ten 404s, then 429, then 429 again. A 404 on the last request means the client IP can
+      # be faked: delete CLIENT_IP_HEADER (TRUSTED_PROXY_HOPS=1 alone can't be faked, but may group
+      # users by Cloudflare edge IP), or try TRUSTED_PROXY_HOPS=2 and keep it only if this check passes.
+      # verify_security.py (VERIFY_BASE_URL / VERIFY_WS_URL pointed at the site) runs the same check last.
       # Optional: set ALLOWED_ORIGINS (comma-separated) in Render dashboard to lock WS origins,
       # and SONIOX_API_KEY / INWORLD_API_KEY if deploying with TRANSLATOR_TIER=budget.
     healthCheckPath: /health

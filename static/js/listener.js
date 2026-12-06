@@ -31,6 +31,10 @@
 
     let reconnectTimeout = null;
     let reconnectAttempt = 0;
+    // Close code 4029 (room full or a per-IP limit on shared Wi-Fi) is retried on its own, slower
+    // schedule. The server accepts before closing, so this resets only once a join succeeds.
+    const BUSY_RETRY_DELAYS_MS = [15000, 30000, 60000];
+    let busyRetryAttempt = 0;
     let heartbeatInterval = null;
     let wakeLockSentinel = null;
     let shouldReconnect = true;
@@ -397,6 +401,7 @@
         }
 
         setupMediaSession(code);
+        busyRetryAttempt = 0;
         connectWebSocket(code);
     }
 
@@ -509,6 +514,7 @@
             if (data.type === 'ping' || data.type === 'pong') return;
 
             if (data.type === 'session_info' && data.session) {
+                busyRetryAttempt = 0;
                 updateSessionInfo(data.session);
             } else if (data.type === 'audio' || data.type === 'audio_meta') {
                 handleIncomingAudio(data.data, data.text, data.original || '', data.speaker_name, data.ends_sentence, data, receiveTimeMs);
@@ -548,8 +554,11 @@
             }
 
             if (event.code === 4029) {
-                setStatus('offline', 'Unavailable');
-                showError(event.reason || 'Too many attempts or this room is full. Wait a minute and try again.');
+                const busyDelay = BUSY_RETRY_DELAYS_MS[Math.min(busyRetryAttempt, BUSY_RETRY_DELAYS_MS.length - 1)];
+                busyRetryAttempt++;
+                setStatus('connecting', 'Busy — retrying');
+                showInfo(`Busy — retrying in ${Math.round(busyDelay / 1000)} s...`);
+                scheduleReconnect(busyDelay);
                 return;
             }
 

@@ -15,6 +15,7 @@ import asyncio
 import time
 import base64
 import hashlib
+import ipaddress
 import logging
 import math
 import re
@@ -79,7 +80,15 @@ ALLOWED_ORIGINS: Set[str] = {
 
 MAX_SESSIONS = _int_env("MAX_SESSIONS", 100)
 MAX_LISTENERS_PER_SESSION = _int_env("MAX_LISTENERS_PER_SESSION", 200)
+# Host sockets per IP (each one can open a paid speech-recognition stream).
 MAX_WS_PER_IP = _int_env("MAX_WS_PER_IP", 20)
+# Listener sockets per IP, counted separately: a lecture hall or mosque often puts every phone
+# behind one public IP, so this must fit a whole room.
+MAX_LISTENER_WS_PER_IP = _int_env("MAX_LISTENER_WS_PER_IP", MAX_LISTENERS_PER_SESSION)
+# Where the client IP comes from (see _client_ip). Defaults trust no header: the socket peer is used.
+TRUSTED_PROXY_HOPS = _int_env("TRUSTED_PROXY_HOPS", 0, minimum=0)
+CLIENT_IP_HEADER = os.getenv("CLIENT_IP_HEADER", "").strip().lower()
+LISTENER_JOIN_MEMORY_SECONDS = 2 * 3600.0
 WS_CONFIG_TIMEOUT = 10.0
 MAX_CONTEXT_CHARS = 8000
 MAX_PROFILE_NAME_CHARS = 120
@@ -213,33 +222,143 @@ class RateLimiter:
         return True
 
 
+class RecentRoomJoins:
+    """Per-IP memory of the room codes an IP joined recently.
+
+    Lets a miss-limited network (shared Wi-Fi) still join or rejoin rooms that someone on it
+    already joined. Bounded: max_ips IPs, max_codes_per_ip codes each (oldest dropped first),
+    and entries older than ttl_seconds are swept at most once a minute.
+    """
+
+    def __init__(
+        self,
+        ttl_seconds: float = LISTENER_JOIN_MEMORY_SECONDS,
+        max_ips: int = 5000,
+        max_codes_per_ip: int = 20,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self.ttl = ttl_seconds
+        self.max_ips = max_ips
+        self.max_codes_per_ip = max_codes_per_ip
+        self._clock = clock
+        self._joins: Dict[str, Dict[str, float]] = {}
+        self._last_sweep = clock()
+
+    def _sweep(self, now: float) -> None:
+        for ip in list(self._joins):
+            fresh = {code: t for code, t in self._joins[ip].items() if now - t < self.ttl}
+            if fresh:
+                self._joins[ip] = fresh
+            else:
+                del self._joins[ip]
+        self._last_sweep = now
+
+    def record(self, ip: str, code: str) -> None:
+        now = self._clock()
+        if now - self._last_sweep >= 60.0:
+            self._sweep(now)
+        codes = self._joins.pop(ip, {})  # re-insert so the least recently used IP is evicted first
+        codes.pop(code, None)
+        codes[code] = now
+        while len(codes) > self.max_codes_per_ip:
+            codes.pop(next(iter(codes)))
+        self._joins[ip] = codes
+        while len(self._joins) > self.max_ips:
+            self._joins.pop(next(iter(self._joins)))
+
+    def contains(self, ip: str, code: str) -> bool:
+        joined_at = self._joins.get(ip, {}).get(code)
+        return joined_at is not None and self._clock() - joined_at < self.ttl
+
+
 _key_test_limiter = RateLimiter(limit=20, window_seconds=60.0)
 _voices_limiter = RateLimiter(limit=30, window_seconds=60.0)
 _session_info_limiter = RateLimiter(limit=60, window_seconds=60.0)
 _session_create_limiter = RateLimiter(limit=20, window_seconds=60.0)
 _listener_miss_limiter = RateLimiter(limit=10, window_seconds=60.0)
+# Codes a miss-limited IP tries that it has not joined before; when these run out, the
+# remembered codes are refused too, so they can't be found by guessing at full speed.
+_listener_limited_probe_limiter = RateLimiter(limit=30, window_seconds=60.0)
 _host_auth_fail_limiter = RateLimiter(limit=10, window_seconds=60.0)
+_recent_listener_joins = RecentRoomJoins()
 
-_ws_connections_by_ip: Dict[str, int] = defaultdict(int)
+_ws_connections_by_ip: Dict[str, int] = defaultdict(int)  # host sockets
+_listener_ws_connections_by_ip: Dict[str, int] = defaultdict(int)
+
+
+def _parse_ip(value: Optional[str]) -> Optional[str]:
+    """Normalize one IP address (optionally "[v6]:port" or "v4:port"); None if it isn't one."""
+    text = (value or "").strip()
+    if text.startswith("[") and "]" in text:
+        text = text[1:text.index("]")]
+    elif text.count(":") == 1:
+        text = text.split(":", 1)[0]
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    mapped = getattr(addr, "ipv4_mapped", None)
+    return str(mapped or addr)
 
 
 def _client_ip(conn: Any) -> str:
-    return conn.client.host if getattr(conn, "client", None) else "unknown"
+    """The client IP that keys every per-IP limit. Never log it.
+
+    Sources, in order (configured per deployment, see render.yaml):
+    1. CLIENT_IP_HEADER (e.g. CF-Connecting-IP), when set and its last value is a valid IP. Only
+       safe when the edge in front of us always overwrites that header.
+    2. TRUSTED_PROXY_HOPS = N > 0: the Nth X-Forwarded-For entry from the right, i.e. the client
+       address our own N proxies appended. Entries further left are written by the client and ignored.
+    3. Otherwise (N = 0, header missing or too short, or a garbage value): the socket peer.
+    """
+    headers = getattr(conn, "headers", None)
+    if headers is not None:
+        if CLIENT_IP_HEADER:
+            values = headers.getlist(CLIENT_IP_HEADER)
+            ip = _parse_ip(values[-1]) if values else None
+            if ip:
+                return ip
+        if TRUSTED_PROXY_HOPS > 0:
+            entries = [e for v in headers.getlist("x-forwarded-for") for e in v.split(",")]
+            if len(entries) >= TRUSTED_PROXY_HOPS:
+                ip = _parse_ip(entries[-TRUSTED_PROXY_HOPS])
+                if ip:
+                    return ip
+    client = getattr(conn, "client", None)
+    peer = client.host if client else None
+    return _parse_ip(peer) or peer or "unknown"
 
 
-def _acquire_ip_ws_slot(ip: str) -> bool:
-    if _ws_connections_by_ip[ip] >= MAX_WS_PER_IP:
+def _acquire_ip_ws_slot(ip: str, listener: bool = False) -> bool:
+    counts = _listener_ws_connections_by_ip if listener else _ws_connections_by_ip
+    if counts[ip] >= (MAX_LISTENER_WS_PER_IP if listener else MAX_WS_PER_IP):
         return False
-    _ws_connections_by_ip[ip] += 1
+    counts[ip] += 1
     return True
 
 
-def _release_ip_ws_slot(ip: str) -> None:
-    remaining = _ws_connections_by_ip.get(ip, 0) - 1
+def _release_ip_ws_slot(ip: str, listener: bool = False) -> None:
+    counts = _listener_ws_connections_by_ip if listener else _ws_connections_by_ip
+    remaining = counts.get(ip, 0) - 1
     if remaining <= 0:
-        _ws_connections_by_ip.pop(ip, None)
+        counts.pop(ip, None)
     else:
-        _ws_connections_by_ip[ip] = remaining
+        counts[ip] = remaining
+
+
+def _listener_lookup_blocked(ip: str, session_id: str) -> bool:
+    """Whether the invalid-code limiter stops this IP from looking up session_id.
+
+    Checked before the room lookup, so a limited guesser gains nothing from a hit. A limited IP
+    may still join codes it joined in the last two hours (classmates on the same Wi-Fi, phones
+    reconnecting) while its budget for other codes lasts.
+    """
+    if not _listener_miss_limiter.is_limited(ip):
+        return False
+    if _recent_listener_joins.contains(ip, session_id):
+        return _listener_limited_probe_limiter.is_limited(ip)
+    _listener_limited_probe_limiter.allow(ip)  # count the refused code; stops growing at the limit
+    return True
 
 
 def _normalize_host_netloc(host: str, scheme: str) -> str:
@@ -3210,7 +3329,7 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
         return
 
     ip = _client_ip(websocket)
-    if not _acquire_ip_ws_slot(ip):
+    if not _acquire_ip_ws_slot(ip, listener=True):
         await websocket.accept()
         await websocket.close(code=4029, reason="Too many connections")
         return
@@ -3225,14 +3344,14 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
             await websocket.close(code=4000, reason="Invalid room code")
             return
 
-        if _listener_miss_limiter.is_limited(ip):
+        if _listener_lookup_blocked(ip, session_id):
             await websocket.accept()
             await websocket.close(code=4029, reason="Too many invalid attempts. Please wait a minute.")
             return
 
         session = get_session(session_id)
         if not session:
-            _listener_miss_limiter.record(ip)
+            _listener_miss_limiter.allow(ip)  # records the miss; stops growing once the IP is limited
             await websocket.accept()
             await websocket.close(code=4004, reason="Session not found")
             return
@@ -3246,6 +3365,7 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
         session.listener_ws_set.add(websocket)
         session.had_activity = True
         added = True
+        _recent_listener_joins.record(ip, session_id)
 
         await notify_host_status(session)
         logger.info("Listener connected to %s (%d total)", session_id, len(session.listener_ws_set))
@@ -3278,7 +3398,7 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
             logger.info("Listener disconnected from %s (%d remaining)", session.id, len(session.listener_ws_set))
             await notify_host_status(session)
             await discard_session_if_idle(session)
-        _release_ip_ws_slot(ip)
+        _release_ip_ws_slot(ip, listener=True)
 
 
 @app.websocket("/ws/host/{session_id}")

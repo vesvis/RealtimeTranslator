@@ -31,6 +31,19 @@ Source: `app-review-round6.md`. One fix agent per item, sequentially, each commi
     - `python -m unittest discover -s tests -v`: 16 tests OK, parity passes (16 cases, 14 minimum-content, 1 known drift).
     - `/health` 200 and `verify_security.py` all pass (`/ws/personal` handshake refused with HTTP 403).
     - The new `verify_security.py` check fails against the pre-change `server.py`.
+- [x] **Fix 3 — Trusted client IP and per-IP limits that fit shared Wi-Fi (A1, A2)**:
+  - `server.py`:
+    - `_client_ip` no longer trusts uvicorn's rewrite. It uses `CLIENT_IP_HEADER` when set and valid, else the `TRUSTED_PROXY_HOPS`-th `X-Forwarded-For` entry from the right, else the socket peer. Values are validated and normalized with `ipaddress` (IPv6, `[v6]:port`, `v4:port`, IPv4-mapped); garbage falls back. Defaults: no header, 0 hops (socket peer). IPs are never logged.
+    - Listener sockets have their own per-IP cap, `MAX_LISTENER_WS_PER_IP` (default `MAX_LISTENERS_PER_SESSION`, 200); host sockets keep `MAX_WS_PER_IP` (20).
+    - The invalid-code limiter is still checked before the room lookup, but `RecentRoomJoins` remembers, per IP, the codes joined in the last 2 hours (at most 5000 IPs × 20 codes, swept every minute). A limited IP may still join those. Other codes it tries while limited use a budget of 30 per minute; once that runs out the exemption stops too, so the remembered codes can't be found by guessing at full speed. Misses no longer grow the limiter's list once an IP is limited.
+  - `render.yaml`: `--no-proxy-headers` instead of `--proxy-headers --forwarded-allow-ips "*"` (nothing reads the forwarded scheme), `CLIENT_IP_HEADER=CF-Connecting-IP` and `TRUSTED_PROXY_HOPS=1`, with the reasoning and the production check in comments. Render doesn't document its proxy headers, so the owner must run that check after deploying.
+  - `static/js/listener.js`: close code 4029 now shows "Busy — retrying in N s..." and retries after 15 s, 30 s, then every 60 s; the count resets once a join succeeds. Other close codes are unchanged.
+  - `verify_security.py`: new last check sends 11 unknown codes with one faked client IP (`X-Forwarded-For` leftmost, `CF-Connecting-IP`, `True-Client-IP`) and one with another; the last must be 429. `VERIFY_TRUSTED_PROXY_HOPS` (default 1) sets how many fixed proxy entries go on the right.
+  - New `tests/test_client_ip_limits.py` (20 tests): `_client_ip` sources, spoofed leftmost entries, 1 and 2 hops, split header lines, missing/short header, garbage, IPv6; separate listener/host caps; join memory expiry, pruning and bounds; limited IP rejoins a known room, is refused a new code, loses the exemption after 30 more guesses, and misses stay bounded (fake WebSockets through `listener_websocket`).
+  - **Verified:**
+    - `python -m unittest discover -s tests -v`: 36 tests OK. Each of 8 in-memory mutations of the new server code fails at least one new test.
+    - Server on 127.0.0.1:8791 (`TRUSTED_PROXY_HOPS=1`, `--no-proxy-headers`): `/health` 200, `verify_security.py` all pass; listener WS with rotating leftmost XFF gives ten 4004 then 4029. The new check also passes with default uvicorn settings and fails against the old `--proxy-headers` + `FORWARDED_ALLOW_IPS=*` setup.
+    - Browser: `/listen` with `listener.js` force-refreshed contains the retry; with the loopback IP miss-limited, `/listen/482917` shows "Busy — retrying in 15 s...", then "30 s" after the first retry; 0 console errors.
 
 ---
 

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import random
 import sys
 import requests
 import websockets
@@ -210,12 +211,43 @@ async def run_ws_tests(host_login_required: bool) -> None:
     await test_ws_disallowed_origin()
 
 
+def test_faked_client_ip_headers() -> None:
+    """Faked client-IP headers must not reset the per-IP invalid-code limiter.
+
+    Sends 11 unknown room codes with one fake client IP, then one more with a different fake IP;
+    the last must still be 429. The rightmost X-Forwarded-For entries stand in for what the
+    server's own proxies append (VERIFY_TRUSTED_PROXY_HOPS, default 1, should match the server's
+    TRUSTED_PROXY_HOPS), so they stay fixed; only the client-written values change. Runs last because
+    it uses up the invalid-code allowance of whatever IP the server sees for about a minute.
+    """
+    print("\nTesting faked client-IP headers against the invalid-code limiter...")
+    hops = max(1, int(os.getenv("VERIFY_TRUSTED_PROXY_HOPS", "1")))
+    proxy_appended = [f"203.0.113.{random.randint(1, 254)}"] + [f"10.0.0.{i + 1}" for i in range(hops - 1)]
+
+    def miss(fake_ip: str) -> int:
+        headers = {
+            "X-Forwarded-For": ", ".join([fake_ip] + proxy_appended),
+            "CF-Connecting-IP": fake_ip,
+            "True-Client-IP": fake_ip,
+        }
+        return requests.get(f"{BASE_URL}/api/session/999999", headers=headers, timeout=5).status_code
+
+    first = [miss("198.51.100.1") for _ in range(11)]
+    last = miss("198.51.100.2")
+    check(
+        first[-1] == 429 and last == 429,
+        "Invalid-code limiter holds when the faked client IP changes (429)",
+        f"Faked client-IP headers reset the invalid-code limiter: statuses {first} then {last}",
+    )
+
+
 if __name__ == "__main__":
     host_login_req = test_api_isolation()
     try:
         asyncio.run(run_ws_tests(host_login_req))
     except KeyboardInterrupt:
         sys.exit(130)
+    test_faked_client_ip_headers()
 
     if failures:
         print(f"\nFAILED: {failures} security check(s) failed.")
