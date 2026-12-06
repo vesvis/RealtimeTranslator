@@ -1522,6 +1522,70 @@ export function constructPayload(history = [], current = '', targetHistory = [],
     return parts.join('\n');
 }
 
+// OpenAI prompt_cache_key for requests that start with `systemPrompt` on `model` ('' if none): a short hash
+// only (never the text, a key or an id), the same as providers.py prompt_cache_key. '' where WebCrypto is
+// unavailable (an insecure page); the request then goes without one.
+export async function promptCacheKey(model, systemPrompt) {
+    const subtle = globalThis.crypto?.subtle;
+    if (!systemPrompt || typeof systemPrompt !== 'string' || !subtle || typeof TextEncoder === 'undefined') {
+        return '';
+    }
+    try {
+        const digest = await subtle.digest('SHA-256', new TextEncoder().encode(`${model}\n${systemPrompt}`));
+        const hex = Array.from(new Uint8Array(digest).slice(0, 8), (b) => b.toString(16).padStart(2, '0')).join('');
+        return `rt-${hex}`;
+    } catch {
+        return '';
+    }
+}
+
+function tokenCount(value) {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
+}
+
+// Token counts from a chat completion's `usage` (same as providers.py parse_usage); missing fields count 0.
+export function parseUsage(usage) {
+    const promptDetails = usage?.prompt_tokens_details;
+    const completionDetails = usage?.completion_tokens_details;
+    return {
+        prompt: tokenCount(usage?.prompt_tokens),
+        cached: tokenCount(promptDetails?.cached_tokens),
+        cacheWrite: tokenCount(promptDetails?.cache_write_tokens),
+        completion: tokenCount(usage?.completion_tokens),
+        reasoning: tokenCount(completionDetails?.reasoning_tokens),
+    };
+}
+
+// Running token totals of one session's chat completions: counts only, never text (the same totals and
+// summary() as providers.py TokenUsage).
+export class TokenUsage {
+    constructor() {
+        this.requests = 0;
+        this.prompt = 0;
+        this.cached = 0;
+        this.cacheWrite = 0;
+        this.completion = 0;
+        this.reasoning = 0;
+    }
+
+    // Count one answered request and its `usage` (an object or nothing).
+    add(usage) {
+        this.requests += 1;
+        for (const [name, count] of Object.entries(parseUsage(usage))) {
+            this[name] += count;
+        }
+    }
+
+    summary() {
+        // Integer percent, rounded half up with integer maths so Python and JS print the same.
+        const hit = this.prompt
+            ? `${Math.floor((this.cached * 100 + Math.floor(this.prompt / 2)) / this.prompt)}%`
+            : 'n/a';
+        return `requests=${this.requests} prompt=${this.prompt} cached=${this.cached} cache_hit=${hit} `
+            + `cache_write=${this.cacheWrite} completion=${this.completion} reasoning=${this.reasoning}`;
+    }
+}
+
 function getModelQuirks(model) {
     if (!modelQuirks.has(model)) {
         const newer = /^(gpt-[5-9]|o\d)/.test(model);
@@ -1529,6 +1593,7 @@ function getModelQuirks(model) {
             temperature: true,
             maxKey: newer ? 'max_completion_tokens' : 'max_tokens',
             reasoning: newer,
+            cacheKey: true,
         });
     }
     return modelQuirks.get(model);
@@ -1584,13 +1649,16 @@ async function chatOnce({
     signal,
     fetchImpl,
     retryBackoffMs = TRANSLATION_RETRY_BACKOFF_MS,
+    usage = null,
 }) {
     const q = getModelQuirks(model);
+    const systemPrompt = messages?.[0]?.role === 'system' ? messages[0].content : '';
+    const cacheKey = await promptCacheKey(model, systemPrompt);
     let lastError = null;
     let quirkAttempts = 0;
     let transientRetries = 0;
 
-    while (quirkAttempts < 4) {
+    while (quirkAttempts < 5) {  // one try per parameter a model can turn out to reject, plus one
         if (signal?.aborted) {
             throw signal.reason || new Error('Aborted');
         }
@@ -1606,6 +1674,9 @@ async function chatOnce({
         }
         if (q.reasoning) {
             body.reasoning_effort = 'none';
+        }
+        if (cacheKey && q.cacheKey) {
+            body.prompt_cache_key = cacheKey;
         }
 
         const { signal: reqSignal, cleanup } = createCombinedSignal(signal, timeoutMs);
@@ -1672,6 +1743,7 @@ async function chatOnce({
         }
 
         if (hasOkData) {
+            usage?.add(okData?.usage);
             const content = okData?.choices?.[0]?.message?.content;
             return typeof content === 'string' ? content.trim() : '';
         }
@@ -1682,7 +1754,10 @@ async function chatOnce({
         if (res.status === 400) {
             quirkAttempts += 1;
             const lower = errMsg.toLowerCase();
-            if (lower.includes('max_tokens') && q.maxKey === 'max_tokens') {
+            if (lower.includes('prompt_cache_key') && q.cacheKey) {
+                q.cacheKey = false;
+                continue;
+            } else if (lower.includes('max_tokens') && q.maxKey === 'max_tokens') {
                 q.maxKey = 'max_completion_tokens';
                 continue;
             } else if (lower.includes('temperature') && q.temperature) {
@@ -1733,6 +1808,7 @@ export async function translateSegment({
     onWarning = null,
     fetchImpl = globalThis.fetch,
     nowFn = nowMs,
+    usage = null,
 } = {}) {
     const key = cleanKey(apiKey);
     if (!key) {
@@ -1774,6 +1850,7 @@ export async function translateSegment({
         timeoutMs,
         signal,
         fetchImpl,
+        usage,
     });
 
     try {
@@ -2420,6 +2497,8 @@ export class PersonalTranslatorSession {
         });
         this._rateController = new ClosedLoopRateController();
         this._targetHistory = [];
+        // Translation token totals since start(), logged once by stop()
+        this._usage = new TokenUsage();
 
         this._stt = null;
         this._watchdogTimer = null;
@@ -2453,6 +2532,7 @@ export class PersonalTranslatorSession {
         this._deliveryQueue = [];
         this._activeDeliveryEntry = null;
         this._targetHistory = [];
+        this._usage = new TokenUsage();
         this._rateController = new ClosedLoopRateController();
         this._openaiTtsFallback = false;
         this._processing = false;
@@ -2550,6 +2630,13 @@ export class PersonalTranslatorSession {
         if (this._abortController) {
             this._abortController.abort();
             this._abortController = null;
+        }
+
+        // One line per session with the token counts (no text): whether prompt caching is hitting.
+        const usage = this._usage;
+        this._usage = new TokenUsage();
+        if (usage.requests > 0) {
+            console.info(`Translation usage (Personal session): ${usage.summary()}`);
         }
 
         const stt = this._stt;
@@ -2718,6 +2805,7 @@ export class PersonalTranslatorSession {
             },
             fetchImpl: this._fetchImpl,
             nowFn: clock,
+            usage: this._usage,
         });
 
         const translateMs = Math.max(0, Math.round(clock() - tStart));

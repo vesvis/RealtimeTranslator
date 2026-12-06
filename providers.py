@@ -19,6 +19,7 @@ from SONIOX_API_KEY / INWORLD_API_KEY in the environment.
 import os
 import re
 import json
+import math
 import time
 import base64
 import hashlib
@@ -161,14 +162,77 @@ def _quirks_for(model: str) -> dict:
             "max_key": "max_completion_tokens" if newer else "max_tokens",
             # Newer models reason by default (slow); "none" keeps live translation fast.
             "reasoning": newer,
+            "cache_key": True,
         }
     return _model_quirks[model]
 
 
-async def _chat_once(client, model: str, messages: list, temperature: float, max_tokens: int) -> str:
+def prompt_cache_key(model: str, system_prompt: str) -> str:
+    """OpenAI `prompt_cache_key` for requests that start with `system_prompt` on `model` ("" if none).
+
+    A short hash only (never the text, a key or an id), so a session's requests, which share that
+    prefix, are routed to the same prompt cache. personal-engine.js promptCacheKey gives the same key.
+    """
+    if not system_prompt:
+        return ""
+    digest = hashlib.sha256(f"{model}\n{system_prompt}".encode("utf-8", "replace")).hexdigest()
+    return f"rt-{digest[:16]}"
+
+
+def _token_count(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        return 0
+    return int(value)
+
+
+def _usage_field(obj, name: str):
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
+def parse_usage(usage) -> dict:
+    """Token counts from a chat completion's `usage` (an SDK object or a dict); missing fields count 0."""
+    prompt_details = _usage_field(usage, "prompt_tokens_details")
+    completion_details = _usage_field(usage, "completion_tokens_details")
+    return {
+        "prompt": _token_count(_usage_field(usage, "prompt_tokens")),
+        "cached": _token_count(_usage_field(prompt_details, "cached_tokens")),
+        "cache_write": _token_count(_usage_field(prompt_details, "cache_write_tokens")),
+        "completion": _token_count(_usage_field(usage, "completion_tokens")),
+        "reasoning": _token_count(_usage_field(completion_details, "reasoning_tokens")),
+    }
+
+
+class TokenUsage:
+    """Running token totals of one session's chat completions: counts only, never text.
+
+    personal-engine.js TokenUsage keeps the same totals and gives the same summary().
+    """
+
+    def __init__(self) -> None:
+        self.requests = 0
+        self.prompt = self.cached = self.cache_write = self.completion = self.reasoning = 0
+
+    def add(self, usage) -> None:
+        """Count one answered request and its `usage` (an SDK object, a dict or None)."""
+        self.requests += 1
+        for name, count in parse_usage(usage).items():
+            setattr(self, name, getattr(self, name) + count)
+
+    def summary(self) -> str:
+        # Integer percent, rounded half up with integer maths so Python and JS print the same.
+        hit = f"{(self.cached * 100 + self.prompt // 2) // self.prompt}%" if self.prompt else "n/a"
+        return (f"requests={self.requests} prompt={self.prompt} cached={self.cached} cache_hit={hit} "
+                f"cache_write={self.cache_write} completion={self.completion} reasoning={self.reasoning}")
+
+
+async def _chat_once(client, model: str, messages: list, temperature: float, max_tokens: int,
+                     usage: Optional[TokenUsage] = None) -> str:
     q = _quirks_for(model)
+    first = messages[0] if messages else None
+    system_prompt = first.get("content") if isinstance(first, dict) and first.get("role") == "system" else ""
+    cache_key = prompt_cache_key(model, system_prompt if isinstance(system_prompt, str) else "")
     last_error = None
-    for _ in range(4):
+    for _ in range(5):  # one try per parameter a model can turn out to reject, plus one
         kwargs = {"model": model, "messages": messages}
         extra = {}
         if q["temperature"]:
@@ -179,10 +243,14 @@ async def _chat_once(client, model: str, messages: list, temperature: float, max
             extra["max_completion_tokens"] = max_tokens
         if q["reasoning"]:
             extra["reasoning_effort"] = "none"
+        if cache_key and q["cache_key"]:
+            extra["prompt_cache_key"] = cache_key
         if extra:
             kwargs["extra_body"] = extra
         try:
             response = await client.chat.completions.create(**kwargs)
+            if usage is not None:
+                usage.add(getattr(response, "usage", None))
             return (response.choices[0].message.content or "").strip()
         except Exception as e:
             last_error = e
@@ -190,7 +258,9 @@ async def _chat_once(client, model: str, messages: list, temperature: float, max
                 raise
             msg = str(e).lower()
             # Adapt to what this model accepts, remember it, and try again.
-            if "max_tokens" in msg and q["max_key"] == "max_tokens":
+            if "prompt_cache_key" in msg and q["cache_key"]:
+                q["cache_key"] = False
+            elif "max_tokens" in msg and q["max_key"] == "max_tokens":
                 q["max_key"] = "max_completion_tokens"
             elif "temperature" in msg and q["temperature"]:
                 q["temperature"] = False
@@ -231,13 +301,15 @@ def _mark_rejected(client, model: str) -> None:
 
 
 async def chat_complete(client, messages: list, temperature: float = 0.3, max_tokens: int = 500,
-                        model: Optional[str] = None, api_key: Optional[str] = None) -> str:
+                        model: Optional[str] = None, api_key: Optional[str] = None,
+                        usage: Optional[TokenUsage] = None) -> str:
     """Run a chat completion on the tier's translation model, falling back once if it is rejected.
 
     Pass an existing AsyncOpenAI as `client` to reuse its connection pool. If `client` is None,
     a short-lived one is built from `api_key` and closed afterwards.
     A primary model rejected with 403/404 is skipped for an hour (per API key) so later
     sentences do not pay a failed round-trip.
+    `usage`, if given, adds up the token counts of the answered request (see TokenUsage).
     """
     owns_client = client is None
     if owns_client:
@@ -249,9 +321,9 @@ async def chat_complete(client, messages: list, temperature: float = 0.3, max_to
         model = model or TRANSLATION_MODEL
         fallback = FALLBACK_TRANSLATION_MODEL
         if model != fallback and _is_rejected(client, model):
-            return await _chat_once(client, fallback, messages, temperature, max_tokens)
+            return await _chat_once(client, fallback, messages, temperature, max_tokens, usage)
         try:
-            return await _chat_once(client, model, messages, temperature, max_tokens)
+            return await _chat_once(client, model, messages, temperature, max_tokens, usage)
         except Exception as e:
             status = getattr(e, "status_code", None)
             if model != fallback and status in (400, 403, 404):
@@ -260,7 +332,7 @@ async def chat_complete(client, messages: list, temperature: float = 0.3, max_to
                       f"Falling back to '{fallback}'.")
                 if status in (403, 404):
                     _mark_rejected(client, model)
-                return await _chat_once(client, fallback, messages, temperature, max_tokens)
+                return await _chat_once(client, fallback, messages, temperature, max_tokens, usage)
             raise
     finally:
         if owns_client:

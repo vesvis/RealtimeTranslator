@@ -1403,6 +1403,9 @@ class Session:
     context_buffer_size: int = 6
     rate_controller: ClosedLoopRateController = field(default_factory=ClosedLoopRateController)
     openai_tts_fallback: bool = False
+    # Translation token totals for the room, logged once when it ends (see log_session_usage)
+    token_usage: providers.TokenUsage = field(default_factory=providers.TokenUsage, repr=False)
+    usage_logged: bool = field(default=False, repr=False)
 
     # Ownership, reservation lifecycle & concurrency
     host_ws: Optional[WebSocket] = None
@@ -2311,6 +2314,7 @@ async def translate_text(
             temperature=0.2,
             max_tokens=500,
             model=session.config.get("translation_model") or providers.TRANSLATION_MODEL,
+            usage=session.token_usage,
         )
 
         if not translation:
@@ -2723,6 +2727,19 @@ async def notify_host_status(session: Session) -> None:
         pass
 
 
+def log_session_usage(session: Session) -> None:
+    """Log the room's translation token totals (counts only) once, when the room ends.
+
+    Called where a room is discarded and at shutdown, never from a host connection's cleanup: a room
+    outlives reconnects and takeovers, so its totals are logged once whichever connection ended last.
+    """
+    if session.usage_logged:
+        return
+    session.usage_logged = True
+    if session.token_usage.requests:
+        logger.info("Translation usage for room %s: %s", session.id, session.token_usage.summary())
+
+
 async def discard_session_if_idle(session: Optional[Session], *, force: bool = False) -> bool:
     """Remove a host session that has neither a host nor listeners once its reservation expires (or when forced)."""
     if session is None:
@@ -2740,6 +2757,7 @@ async def discard_session_if_idle(session: Optional[Session], *, force: bool = F
     if lock is not None and not lock.locked():
         _connect_locks.pop(session.id, None)
     session.processor.stop()
+    log_session_usage(session)
     await session.close_openai_client()
     return True
 
@@ -3220,6 +3238,7 @@ async def lifespan(app: FastAPI):
         _recently_ended_codes.clear()
         for sess in all_sessions:
             sess.processor.stop()
+            log_session_usage(sess)
             await sess.close_openai_client()
         await providers.close_http_client()
 
