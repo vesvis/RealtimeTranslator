@@ -21,6 +21,10 @@
     let savedVolume = 100;
     let captionSizeRem = 1.125;
 
+    // Phones and tablets have hardware volume buttons (and iOS ignores page volume),
+    // so the slider is hidden there and playback stays at full in-app volume.
+    const usesHardwareVolume = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+
     let player = null;
     let activeTranscriptEntry = null;
     let autoScroll = true;
@@ -110,7 +114,6 @@
         el.muteIcon = document.getElementById('muteIcon');
         el.volumeSlider = document.getElementById('volumeSlider');
         el.volumeValue = document.getElementById('volumeValue');
-        el.iosVolumeHint = document.getElementById('iosVolumeHint');
         el.captionsOnlyBtn = document.getElementById('captionsOnlyBtn');
         el.bilingualBtn = document.getElementById('bilingualBtn');
         el.jumpLiveBtn = document.getElementById('jumpLiveBtn');
@@ -178,7 +181,7 @@
         applyCaptionSize();
         applyCaptionsOnlyUI();
         applyBilingualUI();
-        detectIosVolumeLimitation();
+        el.listenerDock.classList.toggle('hw-volume', usesHardwareVolume);
 
         const extracted = extractSessionCode();
         sessionCode = extracted.code;
@@ -325,15 +328,8 @@
         });
     }
 
-    function detectIosVolumeLimitation() {
-        const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-        if (isIOS && el.iosVolumeHint) {
-            el.iosVolumeHint.classList.remove('hidden');
-        }
-    }
-
     function applyVolumeUI() {
+        const playbackVolume = usesHardwareVolume ? 100 : savedVolume;
         el.volumeSlider.value = String(isMuted ? 0 : savedVolume);
         el.volumeValue.textContent = isMuted ? 'Muted' : `${savedVolume}%`;
         el.muteBtn.setAttribute('aria-pressed', String(isMuted));
@@ -342,11 +338,11 @@
             el.muteIcon.innerHTML = window.RTTheme.svg(isMuted || savedVolume === 0 ? 'volume-x' : 'volume', 16);
         }
         if (player) {
-            player.setVolume(savedVolume / 100, isMuted);
+            player.setVolume(playbackVolume / 100, isMuted);
         } else if (el.audio) {
             el.audio.muted = isMuted;
             try {
-                el.audio.volume = Math.max(0, Math.min(1, savedVolume / 100));
+                el.audio.volume = Math.max(0, Math.min(1, playbackVolume / 100));
             } catch {}
         }
     }

@@ -216,11 +216,15 @@
             flex-wrap: wrap;
         }
 
-        .ios-volume-hint {
-            max-width: 840px;
-            margin: 6px auto 0;
-            font-size: 0.8rem;
-            color: var(--ink-muted);
+        /* Touch devices: hardware volume buttons replace the slider; only Mute remains */
+        .listener-dock.hw-volume .volume-slider,
+        .listener-dock.hw-volume .volume-value {
+            display: none;
+        }
+
+        .listener-dock.hw-volume .volume-group {
+            flex: none;
+            min-width: 0;
         }
 
         .join-card-box {
@@ -266,6 +270,41 @@
                 flex: 1;
                 padding: 6px 8px;
                 font-size: 0.82rem;
+            }
+
+            /* Mute shares the caption-controls row instead of taking a row of its own */
+            .listener-dock.hw-volume .dock-inner {
+                flex-wrap: nowrap;
+            }
+
+            .listener-dock.hw-volume .volume-group {
+                width: auto;
+            }
+
+            .listener-dock.hw-volume .dock-actions {
+                width: auto;
+                flex: 1;
+                min-width: 0;
+            }
+
+            .listener-dock.hw-volume .dock-actions .btn {
+                white-space: nowrap;
+            }
+
+            .listener-dock.hw-volume #fontSmallerBtn,
+            .listener-dock.hw-volume #fontLargerBtn {
+                flex: none;
+            }
+        }
+
+        /* Narrowest phones (360px class): keep Mute and all caption controls on one row */
+        @media (max-width: 380px) {
+            .listener-dock.hw-volume #captionsOnlyBtn > [data-rt-icon] {
+                display: none;
+            }
+
+            .listener-dock.hw-volume .dock-actions .btn {
+                padding: 6px 7px;
             }
         }
     </style>
@@ -398,7 +437,6 @@
                     <button type="button" id="fontLargerBtn" class="btn btn-secondary btn-sm" aria-label="Increase caption size">A+</button>
                 </div>
             </div>
-            <p id="iosVolumeHint" class="ios-volume-hint hidden">Use your device hardware buttons to adjust volume on iOS. Tap the speaker button to mute.</p>
         </div>
 
         <audio id="audioPlayer" playsinline preload="auto"></audio>
