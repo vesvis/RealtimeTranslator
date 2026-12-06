@@ -38,6 +38,9 @@
     let heartbeatInterval = null;
     let wakeLockSentinel = null;
     let shouldReconnect = true;
+    // Stages the server reports as stopped ('translation' | 'voice' -> text). Cleared on every
+    // (re)connect and room status message; the server resends any still down right after both.
+    const serviceNotices = new Map();
 
     const el = {};
 
@@ -129,6 +132,7 @@
         el.fontSmallerBtn = document.getElementById('fontSmallerBtn');
         el.fontLargerBtn = document.getElementById('fontLargerBtn');
 
+        el.serviceNotice = document.getElementById('serviceNotice');
         el.infoMessage = document.getElementById('infoMessage');
         el.errorMessage = document.getElementById('errorMessage');
         el.errorText = document.getElementById('errorText');
@@ -439,6 +443,28 @@
         el.errorMessage.classList.add('show');
     }
 
+    function handleServiceStatus(data) {
+        if (data.stage !== 'translation' && data.stage !== 'voice') return;
+        if (data.ok) {
+            serviceNotices.delete(data.stage);
+        } else {
+            serviceNotices.set(data.stage, data.message || (data.stage === 'voice'
+                ? 'Voice unavailable — captions continue'
+                : 'Translation temporarily unavailable'));
+        }
+        renderServiceNotices();
+    }
+
+    function clearServiceNotices() {
+        serviceNotices.clear();
+        renderServiceNotices();
+    }
+
+    function renderServiceNotices() {
+        el.serviceNotice.textContent = [...serviceNotices.values()].join(' · ');
+        el.serviceNotice.classList.toggle('show', serviceNotices.size > 0);
+    }
+
     function disconnectWebSocket() {
         shouldReconnect = false;
         clearTimeout(reconnectTimeout);
@@ -472,6 +498,7 @@
             isConnected = true;
             reconnectAttempt = 0;
             hideBanners();
+            clearServiceNotices();
             setStatus('connecting', 'Connected — waiting for speaker');
             requestWakeLock();
 
@@ -518,8 +545,11 @@
                 updateSessionInfo(data.session);
             } else if (data.type === 'audio' || data.type === 'audio_meta') {
                 handleIncomingAudio(data.data, data.text, data.original || '', data.speaker_name, data.ends_sentence, data, receiveTimeMs);
+            } else if (data.type === 'service_status') {
+                handleServiceStatus(data);
             } else if (data.type === 'status') {
                 isSessionLive = Boolean(data.is_live);
+                clearServiceNotices();
                 if (!isSessionLive) {
                     setStatus('connecting', data.message || 'Host paused — waiting');
                     el.audioPlayingChip.classList.add('hidden');

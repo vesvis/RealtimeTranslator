@@ -27,7 +27,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Dict, List, Optional, Set, Tuple
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Header, Request
@@ -102,6 +102,11 @@ MAX_SESSION_NAME_CHARS = 80
 SESSION_QUEUE_MAXSIZE = 20
 TTS_ITEM_DEADLINE_S = 10.0
 TRANSLATION_TIMEOUT_S = 12.0
+# A chunk whose translation failed for a transient reason is put in front of the next chunk when it
+# is short (speech and words) and the next chunk starts soon after the failure; otherwise it is dropped.
+CARRY_MAX_WORDS = 40
+CARRY_MAX_SPEECH_S = 15.0
+CARRY_MAX_AGE_S = 15.0
 SESSION_IDLE_TTL_SECONDS = _int_env("SESSION_IDLE_TTL_SECONDS", 3600)
 SESSION_CODE_COOLDOWN_SECONDS = _int_env("SESSION_CODE_COOLDOWN_SECONDS", 1800)
 MAX_PENDING_SESSIONS_PER_HOST = _int_env("MAX_PENDING_SESSIONS_PER_HOST", 5)
@@ -893,6 +898,39 @@ def _split_tts_sentences(translation: str, min_words: int = 7) -> List[str]:
     return merged
 
 
+# Fixed texts for a stage ("translation" or "voice") that stopped for a reason retrying won't fix.
+# Built only from our own labels (see providers.ProviderFailure), never from a provider's response.
+LISTENER_FAULT_MESSAGES = {
+    "translation": "Translation temporarily unavailable",
+    "voice": "Voice unavailable — captions continue",
+}
+
+
+def _host_fault_message(stage: str, failure: providers.ProviderFailure) -> str:
+    who = failure.provider
+    if stage == "translation":
+        if failure.kind == "quota":
+            return (
+                f"Translation has stopped: the {who} account has run out of credit. Add credit in your "
+                f"{who} billing settings; translation resumes on its own once it works again."
+            )
+        return (
+            f"Translation has stopped: {who} did not accept the API key. "
+            "Check the key in Settings, then start the broadcast again."
+        )
+    if failure.kind == "quota":
+        return f"Voice has stopped: the {who} account has run out of credit. Listeners still get captions."
+    return f"Voice has stopped: {who} did not accept the API key. Listeners still get captions; check the key in Settings."
+
+
+def _service_status(stage: str, message: Optional[str]) -> dict:
+    """Host/listener message for a stage going down (with a message) or working again (None)."""
+    payload: Dict[str, Any] = {"type": "service_status", "stage": stage, "ok": message is None}
+    if message is not None:
+        payload["message"] = message
+    return payload
+
+
 class TranslationProcessor:
     """Per-session pipelined processor: sequential translation + concurrent TTS with FIFO delivery."""
 
@@ -911,6 +949,12 @@ class TranslationProcessor:
         self._worker_task: Optional[asyncio.Task] = None
         self._delivery_task: Optional[asyncio.Task] = None
         self._in_flight_tts: Set[asyncio.Task] = set()
+        # Stages that stopped for a reason retrying won't fix: stage -> host message. Each is reported
+        # once when it starts and once when the stage works again.
+        self._faults: Dict[str, str] = {}
+        # The last chunk whose translation failed for a transient reason (see _take_carry).
+        self._carry: Optional[ProcessingTask] = None
+        self._carry_failed_at = 0.0
 
     def start(self) -> None:
         if not self.is_running:
@@ -995,6 +1039,7 @@ class TranslationProcessor:
             try:
                 task, translation, speaker_name, tts_task, deadline = item
                 audio_data: Optional[bytes] = None
+                voice_failure: Optional[providers.ProviderFailure] = None
                 if tts_task.done():
                     try:
                         audio_data = tts_task.result()
@@ -1009,6 +1054,8 @@ class TranslationProcessor:
                             type(e).__name__,
                         )
                         audio_data = None
+                        if isinstance(e, providers.ProviderFailure):
+                            voice_failure = e
                 else:
                     remaining = max(0.0, deadline - time.monotonic())
                     try:
@@ -1052,7 +1099,9 @@ class TranslationProcessor:
                             type(e).__name__,
                         )
                         audio_data = None
-                await self._deliver_audio(task, translation, speaker_name, audio_data)
+                        if isinstance(e, providers.ProviderFailure):
+                            voice_failure = e
+                await self._deliver_audio(task, translation, speaker_name, audio_data, voice_failure)
             except asyncio.CancelledError:
                 if tts_task is not None and not tts_task.done():
                     tts_task.cancel()
@@ -1062,22 +1111,102 @@ class TranslationProcessor:
             finally:
                 self._delivery_queue.task_done()
 
-    async def _notify_warning(self, message: str) -> None:
-        session = self.session
-        payload = {"type": "warning", "message": message}
-        if session.host_ws is not None:
+    async def _send_host(self, payload: dict) -> None:
+        host_ws = self.session.host_ws
+        if host_ws is not None:
             try:
-                await session.host_ws.send_json(payload)
+                await host_ws.send_json(payload)
             except Exception:
                 pass
 
+    async def _notify_warning(self, message: str) -> None:
+        await self._send_host({"type": "warning", "message": message})
+
+    def reset_faults(self) -> None:
+        """Forget failure state when a host (re)connects, which may bring new keys. A stage that is
+        still down is reported again on its next failure."""
+        self._faults.clear()
+        self._carry = None
+
+    def fault_notices(self) -> List[dict]:
+        """Listener notices for the stages that are down now, for a listener joining mid-outage."""
+        return [_service_status(stage, LISTENER_FAULT_MESSAGES[stage]) for stage in self._faults]
+
+    async def resend_faults(self) -> None:
+        """Send the stages that are down now again, after the room's "live" status message (which
+        clears listeners' notices). Covers a fault an older task reported during the host connect."""
+        for stage, message in list(self._faults.items()):
+            await self._send_host(_service_status(stage, message))
+            await broadcast_to_listeners(self.session, _service_status(stage, LISTENER_FAULT_MESSAGES[stage]))
+
+    async def _report_fault(self, stage: str, failure: providers.ProviderFailure) -> None:
+        """Tell the host (sticky error) and listeners (status) once that a stage stopped."""
+        if stage in self._faults:
+            return
+        self._faults[stage] = _host_fault_message(stage, failure)
+        logger.warning("Session %s: %s stopped (%s %s failure)", self.session.id, stage, failure.provider, failure.kind)
+        await self._send_host(_service_status(stage, self._faults[stage]))
+        await broadcast_to_listeners(self.session, _service_status(stage, LISTENER_FAULT_MESSAGES[stage]))
+
+    async def _report_recovered(self, stage: str) -> None:
+        if self._faults.pop(stage, None) is None:
+            return
+        logger.info("Session %s: %s works again", self.session.id, stage)
+        await self._send_host(_service_status(stage, None))
+        await broadcast_to_listeners(self.session, _service_status(stage, None))
+
+    def _drop_untranslated(self, task: ProcessingTask, reason: str) -> None:
+        logger.info(
+            "Session %s: dropped an untranslated chunk (%d words, %.1f s): %s",
+            self.session.id, _effective_word_units(task.text), task.source_span_s, reason,
+        )
+
+    def _keep_carry(self, task: ProcessingTask) -> None:
+        """Remember a chunk whose translation failed transiently, if it is short enough to carry."""
+        if _effective_word_units(task.text) > CARRY_MAX_WORDS or task.source_span_s > CARRY_MAX_SPEECH_S:
+            self._drop_untranslated(task, "too long to carry")
+            return
+        self._carry = task
+        self._carry_failed_at = time.monotonic()
+
+    def _take_carry(self, task: ProcessingTask) -> ProcessingTask:
+        """Put the recently failed chunk in front of this one, keeping its earlier spoken_at."""
+        carry, self._carry = self._carry, None
+        if carry is None:
+            return task
+        if time.monotonic() - self._carry_failed_at > CARRY_MAX_AGE_S:
+            self._drop_untranslated(carry, "the next chunk came too late")
+            return task
+        if carry.speaker_id != task.speaker_id:
+            self._drop_untranslated(carry, "the next chunk is another speaker")
+            return task
+        # The buffer already lists the failed chunk as this task's newest [PREVIOUS_SOURCE] entry, and
+        # rule 2 forbids re-translating that. Take it out so it is translated once, in [TARGET_BATCH].
+        history = list(task.history)
+        for i in range(len(history) - 1, -1, -1):
+            if history[i] == carry.text:
+                del history[i]
+                break
+        return replace(
+            task,
+            text=f"{carry.text} {task.text}".strip(),
+            history=history,
+            source_span_s=carry.source_span_s + task.source_span_s,
+            src_start_s=carry.src_start_s if carry.src_start_s is not None else task.src_start_s,
+            speaker_gap_s=carry.speaker_gap_s,
+            spoken_at=carry.spoken_at if carry.spoken_at is not None else task.spoken_at,
+        )
+
     async def _process_task(self, task: ProcessingTask) -> None:
+        session = self.session
+        if not session:
+            return
+        task = self._take_carry(task)
         text = task.text
         speaker_id = task.speaker_id
         history = task.history
-        session = self.session
 
-        if not session or not has_minimum_content(text):
+        if not has_minimum_content(text):
             return
 
         speaker_name = get_speaker_name(speaker_id, session=session)
@@ -1087,10 +1216,17 @@ class TranslationProcessor:
         # Capture previous translation before updating context (for ElevenLabs prosody stitching)
         prev_translation = session.translation_context[-1][1] if session.translation_context else None
 
-        translation = await translate_text(text, session, history=history)
+        try:
+            translation = await translate_text(text, session, history=history)
+        except providers.ProviderFailure as failure:
+            self._drop_untranslated(task, "translation stopped")
+            await self._report_fault("translation", failure)
+            return
         if not translation:
+            self._keep_carry(task)
             await self._notify_warning("Translation failed for a segment. Please check your OpenAI key or connection.")
             return
+        await self._report_recovered("translation")
 
         if LOG_TRANSCRIPTS:
             logger.info("[%s/%s] TGT: %s", session.id, speaker_name, translation)
@@ -1205,14 +1341,19 @@ class TranslationProcessor:
         translation: str,
         speaker_name: str,
         audio_data: Optional[bytes],
+        voice_failure: Optional[providers.ProviderFailure] = None,
     ) -> None:
         session = self.session
         if not session:
             return
 
         if audio_data is None:
-            await self._notify_warning("Voice synthesis unavailable for a segment; captions were still delivered.")
+            if voice_failure is not None:
+                await self._report_fault("voice", voice_failure)
+            else:
+                await self._notify_warning("Voice synthesis unavailable for a segment; captions were still delivered.")
         else:
+            await self._report_recovered("voice")
             dur_s = _estimate_mp3_duration_s(audio_data)
             session.rate_controller.observe(task.source_span_s, dur_s)
 
@@ -2103,7 +2244,11 @@ def construct_payload(history: list, current: str, target_history: Optional[list
 
 
 async def translate_text(text: str, session: Session, history: Optional[list] = None) -> Optional[str]:
-    """Translate text using OpenAI with source+target continuity prompting. Returns None on failure."""
+    """Translate text using OpenAI with source+target continuity prompting.
+
+    Returns None on a transient failure. Raises providers.ProviderFailure when retrying can't help
+    (key rejected, or the account is out of credit).
+    """
     client = session.get_openai_client()
     if client is None:
         logger.warning("Translation skipped (%s): missing OpenAI key", session.id)
@@ -2142,6 +2287,9 @@ async def translate_text(text: str, session: Session, history: Optional[list] = 
     except Exception as e:
         status = getattr(e, "status_code", None)
         logger.warning("Translation error (%s): %s (HTTP %s)", session.id, type(e).__name__, status)
+        kind = providers.classify_exception(e)
+        if kind:
+            raise providers.ProviderFailure("OpenAI", kind) from None
         return None
 
 
@@ -2250,6 +2398,9 @@ async def generate_openai_audio(
     except Exception as e:
         status = getattr(e, "status_code", None)
         logger.warning("OpenAI TTS error: %s (HTTP %s)", type(e).__name__, status)
+        kind = providers.classify_exception(e)
+        if kind:
+            raise providers.ProviderFailure("OpenAI", kind) from None
         return None
 
 
@@ -2274,8 +2425,9 @@ async def generate_deepgram_audio(text: str, voice_id: str, api_key: str) -> Opt
                 await asyncio.sleep(providers._TTS_RETRY_BACKOFFS[attempt])
                 continue
             logger.warning("Deepgram TTS error (%s): HTTP %s", voice_id, r.status_code)
+            providers.raise_if_fatal("Deepgram", r.status_code, r.text)
             return None
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, providers.ProviderFailure):
             raise
         except Exception as e:
             if attempt < len(providers._TTS_RETRY_BACKOFFS) and providers.is_retryable_tts_exception(e):
@@ -2294,7 +2446,11 @@ async def generate_speech(
     previous_text: Optional[str] = None,
     ends_sentence: bool = True,
 ) -> Optional[bytes]:
-    """Generate speech using the configured service with closed-loop adaptive pacing."""
+    """Generate speech using the configured service with closed-loop adaptive pacing.
+
+    Returns None on a transient failure; raises providers.ProviderFailure when the voice provider
+    rejected the key or the account is out of credit.
+    """
     service = session.config.get("tts_service", providers.TTS_PROVIDER)
     target_lang = session.config.get("target_lang", "en")
 
@@ -2354,7 +2510,11 @@ async def generate_speech(
             dg_key = session.api_keys.get("deepgram")
             if not dg_key or dg_key == "dummy_key":
                 return None
-            audio = await generate_deepgram_audio(text, voice_id, dg_key)
+            dg_failure: Optional[providers.ProviderFailure] = None
+            try:
+                audio = await generate_deepgram_audio(text, voice_id, dg_key)
+            except providers.ProviderFailure as e:
+                audio, dg_failure = None, e
             if audio is None and target_lang != "en":
                 oai_client = session.get_openai_client()
                 if oai_client is not None:
@@ -2362,11 +2522,13 @@ async def generate_speech(
                     return await generate_openai_audio(
                         text, "onyx", oai_client, speed=adaptive_speed, session=session, ends_sentence=ends_sentence
                     )
+            if dg_failure is not None:
+                raise dg_failure
             return audio
 
         logger.warning("Unknown TTS service: %s", service)
         return None
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, providers.ProviderFailure):
         raise
     except Exception as e:
         logger.warning("TTS error (%s): %s", service, type(e).__name__)
@@ -3442,6 +3604,8 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
             "type": "session_info",
             "session": session.to_dict(),
         })
+        for notice in session.processor.fault_notices():
+            await websocket.send_json(notice)
 
         while True:
             try:
@@ -3749,6 +3913,9 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             if user_context:
                 session.config["user_context"] = user_context
 
+            # A new connection may bring new keys: forget earlier failures (re-detected on the next one)
+            session.processor.reset_faults()
+
             # Reset speaker_map cleanly so prior voice engines never leak across reconnects
             session.speaker_map.clear()
             if parsed["speakers"]:
@@ -3767,6 +3934,7 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
         if session.listener_ws_set:
             await broadcast_to_listeners(session, {"type": "session_info", "session": session.to_dict()})
         await broadcast_to_listeners(session, {"type": "status", "is_live": True})
+        await session.processor.resend_faults()
 
         watchdog_task = asyncio.create_task(_buffer_watchdog_loop(transcript_buffer, enqueue_segment))
         if providers.STT_PROVIDER == "deepgram":

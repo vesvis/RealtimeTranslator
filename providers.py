@@ -712,23 +712,78 @@ def is_retryable_tts_status(status_code: Optional[int], body_text: str = "") -> 
     return 500 <= status_code < 600
 
 
+def _status_and_body(exc: BaseException) -> Tuple[Optional[int], str]:
+    """HTTP status and response text of an SDK/HTTP exception, or (None, "") when it has no status."""
+    status = getattr(exc, "status_code", None)
+    if not isinstance(status, int):
+        return None, ""
+    body = ""
+    resp = getattr(exc, "response", None)
+    if resp is not None:
+        try:
+            body = resp.text or ""
+        except Exception:
+            body = ""
+    return status, body or str(exc)
+
+
 def is_retryable_tts_exception(exc: Exception) -> bool:
     """Return True for transient network/timeout errors or retryable HTTP status exceptions."""
-    status = getattr(exc, "status_code", None)
-    if isinstance(status, int):
-        body = ""
-        resp = getattr(exc, "response", None)
-        if resp is not None:
-            try:
-                body = resp.text or ""
-            except Exception:
-                body = ""
-        if not body:
-            body = str(exc)
+    status, body = _status_and_body(exc)
+    if status is not None:
         return is_retryable_tts_status(status, body)
     if isinstance(exc, (httpx.TransportError, asyncio.TimeoutError, TimeoutError, ConnectionError)):
         return True
     return type(exc).__name__ in ("APIConnectionError", "APITimeoutError")
+
+
+# ============== Failures that retrying won't fix ==============
+
+_QUOTA_WORDS: Tuple[str, ...] = ("quota", "billing", "credit")
+
+
+class ProviderFailure(Exception):
+    """A provider call failed in a way retrying can't fix: kind "auth" (key rejected) or "quota"
+    (account out of credit). Holds only fixed labels, never the provider's response."""
+
+    def __init__(self, provider: str, kind: str) -> None:
+        super().__init__(f"{provider} {kind} failure")
+        self.provider = provider
+        self.kind = kind
+
+
+def classify_failure(status_code: Optional[int], body_text: str = "") -> Optional[str]:
+    """Return "quota" or "auth" for a failure that won't fix itself, or None for a transient one.
+
+    "quota": HTTP 402, or 401/403/429 whose body names quota, billing or credit (ElevenLabs reports
+    used-up credit as 401 quota_exceeded). "auth": any other 401 or 403. Timeouts, network errors,
+    5xx and plain 429 rate limits (even ones that link to a billing page) are transient.
+    """
+    if not isinstance(status_code, int):
+        return None
+    if status_code == 402:
+        return "quota"
+    lower = (body_text or "").lower()
+    if status_code in (401, 403, 429) and (
+        any(marker in lower for marker in _NON_RETRYABLE_429_MARKERS)
+        or ("rate limit" not in lower and any(word in lower for word in _QUOTA_WORDS))
+    ):
+        return "quota"
+    if status_code in (401, 403):
+        return "auth"
+    return None
+
+
+def classify_exception(exc: BaseException) -> Optional[str]:
+    """classify_failure for an SDK/HTTP exception; None when it carries no HTTP status."""
+    return classify_failure(*_status_and_body(exc))
+
+
+def raise_if_fatal(provider: str, status_code: Optional[int], body_text: str = "") -> None:
+    """Raise ProviderFailure when an HTTP failure won't fix itself; return for transient ones."""
+    kind = classify_failure(status_code, body_text)
+    if kind:
+        raise ProviderFailure(provider, kind)
 
 
 # ============== Text-to-speech: ElevenLabs (REST) ==============
@@ -740,7 +795,10 @@ _ELEVENLABS_VOICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 async def elevenlabs_tts(api_key: str, voice_id: str, text: str, speed: float = 1.0,
                          language_code: Optional[str] = None, model: Optional[str] = None,
                          previous_text: Optional[str] = None) -> Optional[bytes]:
-    """Generate MP3 speech with ElevenLabs using the configured model."""
+    """Generate MP3 speech with ElevenLabs using the configured model.
+
+    Returns None on a transient failure; raises ProviderFailure for a rejected key or no credit.
+    """
     if not voice_id or not _ELEVENLABS_VOICE_ID_RE.match(voice_id):
         print("⚠️  ElevenLabs TTS Error: invalid voice_id")
         return None
@@ -778,8 +836,9 @@ async def elevenlabs_tts(api_key: str, voice_id: str, text: str, speed: float = 
                 await asyncio.sleep(_TTS_RETRY_BACKOFFS[attempt])
                 continue
             print(f"ElevenLabs TTS Error ({model}): HTTP {r.status_code}")
+            raise_if_fatal("ElevenLabs", r.status_code, r.text)
             return None
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ProviderFailure):
             raise
         except Exception as e:
             if attempt < len(_TTS_RETRY_BACKOFFS) and is_retryable_tts_exception(e):
@@ -886,7 +945,10 @@ def _split_for_tts(text: str, limit: int) -> List[str]:
 
 async def inworld_tts(api_key: str, voice_id: str, text: str, language: Optional[str] = None,
                       speaking_rate: float = 1.0, model: Optional[str] = None) -> Optional[bytes]:
-    """Generate MP3 speech with Inworld."""
+    """Generate MP3 speech with Inworld.
+
+    Returns None on a transient failure; raises ProviderFailure for a rejected key or no credit.
+    """
     model = model or INWORLD_MODEL
     # Plain text only: strip any legacy section markers cleanly.
     text = re.sub(r"\s*\|\|\s*", " ", text)
@@ -928,8 +990,9 @@ async def inworld_tts(api_key: str, voice_id: str, text: str, language: Optional
                     await asyncio.sleep(_TTS_RETRY_BACKOFFS[attempt])
                     continue
                 print(f"Inworld TTS Error ({model}): HTTP {r.status_code}")
+                raise_if_fatal("Inworld", r.status_code, r.text)
                 return None
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, ProviderFailure):
                 raise
             except Exception as e:
                 if attempt < len(_TTS_RETRY_BACKOFFS) and is_retryable_tts_exception(e):

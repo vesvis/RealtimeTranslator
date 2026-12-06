@@ -524,6 +524,12 @@
                     </div>
                 </div>
 
+                <!-- Translation / voice stopped (no credit, key rejected): stays until the server reports it works again -->
+                <div id="serviceBanner" class="banner banner-warning" role="alert">
+                    <span id="serviceText"></span>
+                    <a href="/settings" class="btn btn-secondary btn-sm">Settings</a>
+                </div>
+
                 <!-- Podium Tally & Broadcast Bar -->
                 <section class="panel tally-bar" aria-label="Broadcast status and share link">
                     <div class="tally-left">
@@ -790,6 +796,8 @@
             reconnectBtn: document.getElementById('reconnectBtn'),
             errorSetupLink: document.getElementById('errorSetupLink'),
             errorSettingsLink: document.getElementById('errorSettingsLink'),
+            serviceBanner: document.getElementById('serviceBanner'),
+            serviceText: document.getElementById('serviceText'),
             toast: document.getElementById('toast'),
             contextBadge: document.getElementById('contextBadge'),
             statusIndicator: document.getElementById('statusIndicator'),
@@ -894,6 +902,9 @@
         let wakeLockPending = false;
         let toastTimer = null;
         let lastFocusedBeforeModal = null;
+        const WARNING_REPEAT_MS = 30000;
+        const warningShownAt = new Map(); // warning text -> when it was last shown
+        const serviceAlerts = new Map(); // 'translation' | 'voice' -> sticky message while that stage is down
 
         let availableVoices = [];
         let speakerCount = 0;
@@ -926,6 +937,35 @@
 
         function hideError() {
             el.errorBanner.classList.remove('show');
+        }
+
+        // A failing segment (timeout, network): one toast per distinct message per 30 s, so a run
+        // of failures doesn't flash the same toast again and again.
+        function showWarning(msg) {
+            if (!msg) return;
+            const now = Date.now();
+            if (now - (warningShownAt.get(msg) || 0) < WARNING_REPEAT_MS) return;
+            warningShownAt.set(msg, now);
+            showToast(msg);
+        }
+
+        // A stage that stopped for a reason retrying won't fix: a sticky banner until the server
+        // reports that stage works again.
+        function handleServiceStatus(data) {
+            if (data.stage !== 'translation' && data.stage !== 'voice') return;
+            const wasDown = serviceAlerts.has(data.stage);
+            if (data.ok) {
+                serviceAlerts.delete(data.stage);
+                if (wasDown) showToast(data.stage === 'voice' ? 'Voice is working again.' : 'Translation is working again.');
+            } else {
+                serviceAlerts.set(data.stage, data.message || `The ${data.stage} service stopped working.`);
+            }
+            renderServiceAlerts();
+        }
+
+        function renderServiceAlerts() {
+            el.serviceText.textContent = [...serviceAlerts.values()].join(' ');
+            el.serviceBanner.classList.toggle('show', serviceAlerts.size > 0);
         }
 
         function formatElapsed(ms) {
@@ -1583,6 +1623,8 @@
         async function startBroadcast() {
             if (broadcastState !== 'idle') return;
             hideError();
+            serviceAlerts.clear(); // the server forgets them on connect and re-reports a stage still down
+            renderServiceAlerts();
             stopMicTest();
             stopStandbyPoll();
 
@@ -1691,6 +1733,10 @@
                         updateDraftTranscript(data.text, data.speaker);
                     } else if (data.type === 'translation') {
                         finalizeTranscriptEntry(data.text, data.speaker);
+                    } else if (data.type === 'warning') {
+                        showWarning(data.message);
+                    } else if (data.type === 'service_status') {
+                        handleServiceStatus(data);
                     } else if (data.type === 'error') {
                         if (data.code === 'session_not_found') {
                             currentRoomCode = '';
