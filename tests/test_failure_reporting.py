@@ -125,7 +125,8 @@ class ScriptedTranslation:
         self.plan: Dict[str, Any] = {}
         self.calls: List[tuple] = []
 
-    async def __call__(self, text: str, session: Any, history: Optional[list] = None) -> Optional[str]:
+    async def __call__(self, text: str, session: Any, history: Optional[list] = None,
+                       ends_sentence: Optional[bool] = None) -> Optional[str]:
         self.calls.append((text, list(history or [])))
         await asyncio.sleep(0.005)
         action = self.plan.get(text, "ok")

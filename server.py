@@ -694,15 +694,17 @@ def build_system_prompt(source_lang: str, target_lang: str, user_instructions: s
         f"- [PREVIOUS_TRANSLATION]: What you ALREADY spoke aloud in {target_lang} (read-only continuity anchor).\n"
         f"- [TARGET_BATCH]: The NEW spoken {source_lang} text to translate now.\n\n"
         f"**SPOKEN INTERPRETATION & CONTINUITY MECHANICS:**\n"
-        f"1. Read the full [TARGET_BATCH] and locate its main verbs before crafting clear, eloquent, complete {target_lang} sentences.\n"
+        f"1. Read the full [TARGET_BATCH] and locate its main verbs before crafting clear, eloquent {target_lang} sentences. When the batch is finished (unfinished=no), make every sentence complete; rule 5 covers unfinished batches.\n"
         f"2. Continue seamlessly from [PREVIOUS_TRANSLATION]. Never re-translate [PREVIOUS_SOURCE]; translate everything in [TARGET_BATCH] faithfully, preserving intentional emphasis or rhetorical repetition while maintaining consistent terminology and flow.\n"
         f"3. Silently remove stuttering, false starts, filler words, and speech-recognition repetitions.\n"
         f"4. Carefully infer and repair speech-to-text mishearings using both [PREVIOUS_SOURCE] and the domain glossary.\n"
-        f"5. If [TARGET_BATCH] ends mid-clause before a main verb arrives, render ONLY the spoken portion cleanly without inventing unstated claims and without trailing ellipses ('...').\n\n"
+        f"5. Batches are cut by time, not at sentence ends. The [TARGET_BATCH] tag says whether the batch picks up a sentence the previous batch left open (continues=yes) and whether the speaker was still mid-sentence when it was cut (unfinished=yes):\n"
+        f"   - unfinished=yes: translate ONLY what was said, as the opening of a sentence that is still going. Never invent an ending, a verb or an unstated claim; if the main verb has not been spoken yet, leave it out (it may still turn out negative). End with a comma, never a period or trailing ellipses ('...').\n"
+        f"   - continues=yes: carry on the open sentence from [PREVIOUS_TRANSLATION], starting in lowercase where {target_lang} allows, without restating what was already translated.\n\n"
         f"{style_section}\n\n"
         f"**OUTPUT FORMAT (REQUIRED FOR LIVE VOICE SYNTHESIS):**\n"
         f"- Output ONLY the translation of [TARGET_BATCH] in {target_lang} as clean, natural spoken prose (no markdown, bullets, notes, or '||' markers).\n"
-        f"- Write smooth, well-connected sentences with natural punctuation (commas and periods) suitable for fluid live speech synthesis.\n"
+        f"- Write smooth, well-connected sentences with natural punctuation (commas and periods; an unfinished=yes batch ends with a comma) suitable for fluid live speech synthesis.\n"
     )
 
 
@@ -1218,7 +1220,8 @@ class TranslationProcessor:
         prev_translation = session.translation_context[-1][1] if session.translation_context else None
 
         try:
-            translation = await translate_text(text, session, history=history)
+            # After _take_carry: a merged task's text, history (carried chunk removed) and ends_sentence
+            translation = await translate_text(text, session, history=history, ends_sentence=task.ends_sentence)
         except providers.ProviderFailure as failure:
             self._drop_untranslated(task, "translation stopped")
             await self._report_fault("translation", failure)
@@ -2224,8 +2227,29 @@ class TranslationBuffer:
 # ============== Translation & TTS Pipeline ==============
 
 
-def construct_payload(history: list, current: str, target_history: Optional[list] = None) -> str:
-    """Construct a structured payload with prior source and prior spoken translation for seamless continuity."""
+def batch_flags(current: str, history: Optional[list], ends_sentence: Optional[bool] = None) -> Tuple[bool, bool]:
+    """(continues, unfinished) for a [TARGET_BATCH]. continues: the newest [PREVIOUS_SOURCE] item stopped
+    mid-sentence, so this batch picks that sentence up. unfinished: this batch stops mid-sentence; the
+    buffer's `ends_sentence` decides when given, else the same sentence-end check on `current`."""
+    last = str(history[-1]).strip() if history else ""
+    continues = bool(last) and not _ENDS_SENTENCE_RE.search(last)
+    if ends_sentence is None:
+        text = (current or "").strip()
+        ends_sentence = bool(_ENDS_SENTENCE_RE.search(text)) if text else True
+    return continues, not ends_sentence
+
+
+def construct_payload(
+    history: list,
+    current: str,
+    target_history: Optional[list] = None,
+    *,
+    continues: bool = False,
+    unfinished: bool = False,
+) -> str:
+    """Construct a structured payload with prior source and prior spoken translation for seamless continuity.
+
+    The [TARGET_BATCH] tag carries the batch_flags() result (see rule 5 of build_system_prompt)."""
     payload_parts = []
     if history:
         payload_parts.append("[PREVIOUS_SOURCE]")
@@ -2240,15 +2264,23 @@ def construct_payload(history: list, current: str, target_history: Optional[list
         payload_parts.append("[/PREVIOUS_TRANSLATION]")
         payload_parts.append("")
 
-    payload_parts.append("[TARGET_BATCH]")
+    payload_parts.append(
+        f"[TARGET_BATCH continues={'yes' if continues else 'no'} unfinished={'yes' if unfinished else 'no'}]"
+    )
     payload_parts.append(current)
     payload_parts.append("[/TARGET_BATCH]")
     return "\n".join(payload_parts)
 
 
-async def translate_text(text: str, session: Session, history: Optional[list] = None) -> Optional[str]:
+async def translate_text(
+    text: str,
+    session: Session,
+    history: Optional[list] = None,
+    ends_sentence: Optional[bool] = None,
+) -> Optional[str]:
     """Translate text using OpenAI with source+target continuity prompting.
 
+    `ends_sentence` is the buffer's verdict for this batch (None: judged from the text).
     Returns None on a transient failure. Raises providers.ProviderFailure when retrying can't help
     (key rejected, or the account is out of credit).
     """
@@ -2264,7 +2296,11 @@ async def translate_text(text: str, session: Session, history: Optional[list] = 
 
         system_prompt = build_system_prompt(source_lang, target_lang, user_instructions)
         target_history = [tgt for _, tgt in session.translation_context[-4:] if tgt]
-        user_content = construct_payload(history=history or [], current=text, target_history=target_history)
+        continues, unfinished = batch_flags(text, history, ends_sentence)
+        user_content = construct_payload(
+            history=history or [], current=text, target_history=target_history,
+            continues=continues, unfinished=unfinished,
+        )
 
         translation = await providers.chat_complete(
             client,

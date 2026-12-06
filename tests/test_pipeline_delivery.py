@@ -67,7 +67,8 @@ class FakeTranslation:
     def __init__(self) -> None:
         self.calls: List[str] = []
 
-    async def __call__(self, text: str, session: Any, history: Optional[list] = None) -> Optional[str]:
+    async def __call__(self, text: str, session: Any, history: Optional[list] = None,
+                       ends_sentence: Optional[bool] = None) -> Optional[str]:
         self.calls.append(text)
         await asyncio.sleep(0.005)
         translation = f"EN: {text}"

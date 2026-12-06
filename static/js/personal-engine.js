@@ -97,15 +97,17 @@ export function buildSystemPrompt(sourceLangName, targetLangName, userInstructio
         `- [PREVIOUS_TRANSLATION]: What you ALREADY spoke aloud in ${targetLangName} (read-only continuity anchor).\n` +
         `- [TARGET_BATCH]: The NEW spoken ${sourceLangName} text to translate now.\n\n` +
         `**SPOKEN INTERPRETATION & CONTINUITY MECHANICS:**\n` +
-        `1. Read the full [TARGET_BATCH] and locate its main verbs before crafting clear, eloquent, complete ${targetLangName} sentences.\n` +
-        `2. Continue seamlessly from [PREVIOUS_TRANSLATION]. Maintain consistent terminology, pronouns, and rhetorical flow. Never re-translate [PREVIOUS_SOURCE]; translate everything in [TARGET_BATCH] faithfully, preserving intentional emphasis or rhetorical repetition while maintaining consistent terminology and flow.\n` +
+        `1. Read the full [TARGET_BATCH] and locate its main verbs before crafting clear, eloquent ${targetLangName} sentences. When the batch is finished (unfinished=no), make every sentence complete; rule 5 covers unfinished batches.\n` +
+        `2. Continue seamlessly from [PREVIOUS_TRANSLATION]. Never re-translate [PREVIOUS_SOURCE]; translate everything in [TARGET_BATCH] faithfully, preserving intentional emphasis or rhetorical repetition while maintaining consistent terminology and flow.\n` +
         `3. Silently remove stuttering, false starts, filler words, and speech-recognition repetitions.\n` +
         `4. Carefully infer and repair speech-to-text mishearings using both [PREVIOUS_SOURCE] and the domain glossary.\n` +
-        `5. If [TARGET_BATCH] ends mid-clause before a main verb arrives, render ONLY the spoken portion cleanly without inventing unstated claims and without trailing ellipses ('...').\n\n` +
+        `5. Batches are cut by time, not at sentence ends. The [TARGET_BATCH] tag says whether the batch picks up a sentence the previous batch left open (continues=yes) and whether the speaker was still mid-sentence when it was cut (unfinished=yes):\n` +
+        `   - unfinished=yes: translate ONLY what was said, as the opening of a sentence that is still going. Never invent an ending, a verb or an unstated claim; if the main verb has not been spoken yet, leave it out (it may still turn out negative). End with a comma, never a period or trailing ellipses ('...').\n` +
+        `   - continues=yes: carry on the open sentence from [PREVIOUS_TRANSLATION], starting in lowercase where ${targetLangName} allows, without restating what was already translated.\n\n` +
         `${styleSection}\n\n` +
         `**OUTPUT FORMAT (REQUIRED FOR LIVE VOICE SYNTHESIS):**\n` +
         `- Output ONLY the translation of [TARGET_BATCH] in ${targetLangName} as clean, natural spoken prose (no markdown, bullets, notes, or '||' markers).\n` +
-        `- Write smooth, well-connected sentences with natural punctuation (commas and periods) suitable for fluid live speech synthesis.\n`
+        `- Write smooth, well-connected sentences with natural punctuation (commas and periods; an unfinished=yes batch ends with a comma) suitable for fluid live speech synthesis.\n`
     );
 }
 
@@ -1480,7 +1482,23 @@ export class DeepgramLiveSTT {
 
 // ============== Direct OpenAI Translation ==============
 
-export function constructPayload(history = [], current = '', targetHistory = []) {
+// { continues, unfinished } for a [TARGET_BATCH] (same as server.py batch_flags). continues: the newest
+// [PREVIOUS_SOURCE] item stopped mid-sentence, so this batch picks that sentence up. unfinished: this
+// batch stops mid-sentence; the buffer's endsSentence decides when given, else the same check on `current`.
+export function batchFlags(current = '', history = [], endsSentence = null) {
+    const list = Array.isArray(history) ? history : [];
+    const last = list.length > 0 ? String(list[list.length - 1] ?? '').trim() : '';
+    const continues = last !== '' && !ENDS_SENTENCE_RE.test(last);
+    let ends = endsSentence;
+    if (typeof ends !== 'boolean') {
+        const text = String(current ?? '').trim();
+        ends = text ? ENDS_SENTENCE_RE.test(text) : true;
+    }
+    return { continues, unfinished: !ends };
+}
+
+// The [TARGET_BATCH] tag carries the batchFlags() result (see rule 5 of buildSystemPrompt).
+export function constructPayload(history = [], current = '', targetHistory = [], { continues = false, unfinished = false } = {}) {
     const parts = [];
     if (Array.isArray(history) && history.length > 0) {
         parts.push('[PREVIOUS_SOURCE]');
@@ -1498,7 +1516,7 @@ export function constructPayload(history = [], current = '', targetHistory = [])
         parts.push('[/PREVIOUS_TRANSLATION]');
         parts.push('');
     }
-    parts.push('[TARGET_BATCH]');
+    parts.push(`[TARGET_BATCH continues=${continues ? 'yes' : 'no'} unfinished=${unfinished ? 'yes' : 'no'}]`);
     parts.push(current);
     parts.push('[/TARGET_BATCH]');
     return parts.join('\n');
@@ -1699,6 +1717,7 @@ async function chatOnce({
 export async function translateSegment({
     text,
     history = [],
+    endsSentence = null,
     targetHistory = [],
     sourceLangName = 'Turkish',
     targetLangName = 'English',
@@ -1732,7 +1751,10 @@ export async function translateSegment({
         : '';
 
     const systemPrompt = buildSystemPrompt(sourceLangName, targetLangName, safeContext);
-    const userContent = constructPayload(history, String(text).trim(), targetHistory);
+    const current = String(text).trim();
+    const userContent = constructPayload(
+        history, current, targetHistory, batchFlags(current, history, endsSentence),
+    );
     const messages = [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userContent },
@@ -2682,6 +2704,7 @@ export class PersonalTranslatorSession {
         const translation = await translateSegment({
             text,
             history,
+            endsSentence,
             targetHistory: this._targetHistory.slice(-4),
             sourceLangName: this._sourceLangName,
             targetLangName: this._targetLangName,

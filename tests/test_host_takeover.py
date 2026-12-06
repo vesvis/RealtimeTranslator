@@ -218,7 +218,8 @@ class HostTakeoverTestBase(unittest.IsolatedAsyncioTestCase):
         self.stts.append(stt)
         return stt
 
-    async def fake_translate(self, text: str, session: Any, history: Optional[list] = None) -> str:
+    async def fake_translate(self, text: str, session: Any, history: Optional[list] = None,
+                             ends_sentence: Optional[bool] = None) -> str:
         self.translated.append(text)
         return f"EN: {text}"
 
