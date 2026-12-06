@@ -36,6 +36,17 @@
     const BUSY_RETRY_DELAYS_MS = [15000, 30000, 60000];
     let busyRetryAttempt = 0;
     let heartbeatInterval = null;
+    // Dead-socket watchdog: the page pings every HEARTBEAT_INTERVAL_MS and the server answers "pong",
+    // so even a silent room sends something. No message of any kind for SILENCE_LIMIT_MS means the
+    // socket is half-dead (e.g. after a Wi-Fi to cellular handover): it is dropped and reconnected.
+    const HEARTBEAT_INTERVAL_MS = 25000;
+    const SILENCE_LIMIT_MS = 60000;
+    const WATCHDOG_TICK_MS = 5000;
+    let watchdogInterval = null;
+    let lastMessageAt = 0;
+    // Closes that end the visit: 4000 (invalid code) and 4004 (room not found). They stop playback
+    // and release the wake lock; every other close is retried and keeps both.
+    const TERMINAL_CLOSE_CODES = new Set([4000, 4004]);
     let wakeLockSentinel = null;
     let shouldReconnect = true;
     // Stages the server reports as stopped ('translation' | 'voice' -> text). Cleared on every
@@ -468,7 +479,7 @@
     function disconnectWebSocket() {
         shouldReconnect = false;
         clearTimeout(reconnectTimeout);
-        clearInterval(heartbeatInterval);
+        stopHeartbeat();
         releaseWakeLock();
         if (websocket) {
             try { websocket.close(); } catch {}
@@ -480,7 +491,7 @@
 
     function connectWebSocket(code) {
         clearTimeout(reconnectTimeout);
-        clearInterval(heartbeatInterval);
+        stopHeartbeat();
 
         if (websocket) {
             try { websocket.close(); } catch {}
@@ -491,25 +502,27 @@
 
         setStatus('connecting', reconnectAttempt > 0 ? `Reconnecting (${reconnectAttempt})...` : 'Connecting...');
 
-        websocket = new WebSocket(wsUrl);
-        websocket.binaryType = 'arraybuffer';
+        const ws = new WebSocket(wsUrl);
+        ws.binaryType = 'arraybuffer';
+        websocket = ws;
+        startHeartbeat(ws);
 
-        websocket.onopen = () => {
+        // Every handler ignores a socket that has since been replaced, so a late event from an old
+        // socket can't stop playback or schedule a second reconnect.
+        ws.onopen = () => {
+            if (ws !== websocket) return;
+            lastMessageAt = Date.now();
             isConnected = true;
             reconnectAttempt = 0;
             hideBanners();
             clearServiceNotices();
             setStatus('connecting', 'Connected — waiting for speaker');
             requestWakeLock();
-
-            heartbeatInterval = setInterval(() => {
-                if (websocket && websocket.readyState === WebSocket.OPEN) {
-                    websocket.send('ping');
-                }
-            }, 25000);
         };
 
-        websocket.onmessage = (event) => {
+        ws.onmessage = (event) => {
+            if (ws !== websocket) return;
+            lastMessageAt = Date.now();
             const receiveTimeMs = window.AudioUtils.nowMs();
 
             if (event.data instanceof ArrayBuffer) {
@@ -560,50 +573,86 @@
             }
         };
 
-        websocket.onclose = (event) => {
-            isConnected = false;
-            clearInterval(heartbeatInterval);
-            el.audioPlayingChip.classList.add('hidden');
-            releaseWakeLock();
-
-            stopCurrentPlayback();
-            updateQueueBadge();
-
-            if (!shouldReconnect) return;
-
-            if (event.code === 4000) {
-                setStatus('offline', 'Invalid code');
-                showError('This room link is not valid. Enter the 6-digit code shared by your speaker.');
-                return;
-            }
-
-            if (event.code === 4004) {
-                setStatus('offline', 'Room not found');
-                showError(`No active session found for code ${formatCode(sessionCode)}. Check the 6-digit code or ask the speaker for a new one.`);
-                return;
-            }
-
-            if (event.code === 4029) {
-                const busyDelay = BUSY_RETRY_DELAYS_MS[Math.min(busyRetryAttempt, BUSY_RETRY_DELAYS_MS.length - 1)];
-                busyRetryAttempt++;
-                setStatus('connecting', 'Busy — retrying');
-                showInfo(`Busy — retrying in ${Math.round(busyDelay / 1000)} s...`);
-                scheduleReconnect(busyDelay);
-                return;
-            }
-
-            setStatus('offline', 'Disconnected');
-            if (!navigator.onLine) {
-                showError('You appear to be offline. Waiting for your network connection.');
-                return;
-            }
-            const delay = Math.min(15000, 2000 * Math.pow(2, Math.min(reconnectAttempt, 3)));
-            reconnectAttempt++;
-            showInfo(`Connection dropped. Reconnecting in ${Math.round(delay / 1000)}s...`);
-            scheduleReconnect(delay);
+        ws.onclose = (event) => {
+            if (ws !== websocket) return;
+            handleSocketClosed(event.code);
         };
 
-        websocket.onerror = () => {};
+        ws.onerror = () => {};
+    }
+
+    function handleSocketClosed(code) {
+        isConnected = false;
+        stopHeartbeat();
+
+        // A final close (or leaving) stops playback and releases the wake lock. A close that is
+        // retried keeps both: audio already received plays out on its timeline, with its captions,
+        // while the page reconnects.
+        if (!shouldReconnect || TERMINAL_CLOSE_CODES.has(code)) {
+            releaseWakeLock();
+            stopCurrentPlayback();
+            updateQueueBadge();
+        }
+
+        if (!shouldReconnect) return;
+
+        if (code === 4000) {
+            setStatus('offline', 'Invalid code');
+            showError('This room link is not valid. Enter the 6-digit code shared by your speaker.');
+            return;
+        }
+
+        if (code === 4004) {
+            setStatus('offline', 'Room not found');
+            showError(`No active session found for code ${formatCode(sessionCode)}. Check the 6-digit code or ask the speaker for a new one.`);
+            return;
+        }
+
+        if (code === 4029) {
+            const busyDelay = BUSY_RETRY_DELAYS_MS[Math.min(busyRetryAttempt, BUSY_RETRY_DELAYS_MS.length - 1)];
+            busyRetryAttempt++;
+            setStatus('connecting', 'Busy — retrying');
+            showInfo(`Busy — retrying in ${Math.round(busyDelay / 1000)} s...`);
+            scheduleReconnect(busyDelay);
+            return;
+        }
+
+        setStatus('offline', 'Disconnected');
+        if (!navigator.onLine) {
+            showError('You appear to be offline. Waiting for your network connection.');
+            return;
+        }
+        const delay = Math.min(15000, 2000 * Math.pow(2, Math.min(reconnectAttempt, 3)));
+        reconnectAttempt++;
+        showInfo(`Connection dropped. Reconnecting in ${Math.round(delay / 1000)}s...`);
+        scheduleReconnect(delay);
+    }
+
+    // Pings the server and watches for silence. Started for each new socket, so a connect that
+    // hangs is caught as well; the server sends session_info as soon as a join succeeds.
+    function startHeartbeat(ws) {
+        stopHeartbeat();
+        lastMessageAt = Date.now();
+        heartbeatInterval = setInterval(() => {
+            if (ws === websocket && ws.readyState === WebSocket.OPEN) {
+                ws.send('ping');
+            }
+        }, HEARTBEAT_INTERVAL_MS);
+        watchdogInterval = setInterval(() => {
+            if (ws !== websocket || Date.now() - lastMessageAt < SILENCE_LIMIT_MS) return;
+            // Retire the silent socket first, so its close (which may come much later, or never)
+            // is ignored, then reconnect as if the network had dropped it.
+            websocket = null;
+            try { ws.close(); } catch {}
+            handleSocketClosed(1006);
+        }, WATCHDOG_TICK_MS);
+    }
+
+    function stopHeartbeat() {
+        clearInterval(heartbeatInterval);
+        clearInterval(watchdogInterval);
+        heartbeatInterval = null;
+        watchdogInterval = null;
     }
 
     function scheduleReconnect(delayMs) {
