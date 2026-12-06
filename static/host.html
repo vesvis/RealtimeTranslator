@@ -1827,7 +1827,7 @@
             } else if (data.type === 'transcript') {
                 updateDraftTranscript(data.text, data.speaker);
             } else if (data.type === 'translation') {
-                finalizeTranscriptEntry(data.text, data.speaker);
+                finalizeTranscriptEntry(data.text, data.speaker, data.original);
             } else if (data.type === 'warning') {
                 showWarning(data.message);
             } else if (data.type === 'service_status') {
@@ -2132,11 +2132,15 @@
             scrollTranscriptIfPinned();
         }
 
-        function finalizeTranscriptEntry(translatedText, speaker) {
+        // A translation gets its own finished row next to the source text it was made from (`original`).
+        // The draft row only shows live text that hasn't been translated yet: by the time a translation
+        // arrives, the draft usually shows the next chunk already, so the translation must not land there.
+        function finalizeTranscriptEntry(translatedText, speaker, original) {
             if (!translatedText) return;
             clearEmptyPlaceholder();
 
-            let entry = draftEntryEl;
+            const source = typeof original === 'string' ? original.trim() : '';
+            let entry = source ? null : draftEntryEl; // no `original` (older server): fill the draft as before
             if (entry) {
                 entry.classList.remove('is-draft');
                 entry.querySelector('.host-meta-speaker').textContent = speaker || 'Speaker';
@@ -2155,15 +2159,17 @@
                 const margin = document.createElement('div');
                 margin.className = 'host-entry-margin transcript-meta';
                 const sp = document.createElement('span');
+                sp.className = 'host-meta-speaker';
                 sp.textContent = speaker || 'Speaker';
                 const tm = document.createElement('span');
-                tm.className = 'tabular';
+                tm.className = 'tabular host-meta-time';
                 tm.textContent = currentTimestamp();
                 margin.appendChild(sp);
                 margin.appendChild(tm);
 
                 const src = document.createElement('div');
                 src.className = 'host-entry-source transcript-source-text';
+                src.textContent = source;
 
                 const tgt = document.createElement('div');
                 tgt.className = 'host-entry-target transcript-translated-text';
@@ -2173,13 +2179,39 @@
                 grid.appendChild(src);
                 grid.appendChild(tgt);
                 entry.appendChild(grid);
-                el.transcriptFeed.appendChild(entry);
+                // Finished rows stay above the live draft.
+                if (draftEntryEl && draftEntryEl.parentNode === el.transcriptFeed) {
+                    el.transcriptFeed.insertBefore(entry, draftEntryEl);
+                } else {
+                    el.transcriptFeed.appendChild(entry);
+                }
+                if (source) dropTranslatedTextFromDraft(source);
             }
 
             while (el.transcriptFeed.children.length > 100) {
                 el.transcriptFeed.removeChild(el.transcriptFeed.firstElementChild);
             }
             scrollTranscriptIfPinned();
+        }
+
+        // If a translation arrives before the next transcript update, the draft still starts with the
+        // text just translated: drop those words (and the row, if nothing newer is left) so the source
+        // isn't shown twice. A draft that starts with other text (the next chunk, another speaker, or a
+        // new connection's text after a reconnect) is left alone.
+        function dropTranslatedTextFromDraft(source) {
+            if (!draftEntryEl) return;
+            const srcEl = draftEntryEl.querySelector('.host-entry-source');
+            const draftWords = srcEl.textContent.trim().split(/\s+/);
+            const doneWords = source.split(/\s+/);
+            if (doneWords.length > draftWords.length) return;
+            if (doneWords.some((word, i) => word !== draftWords[i])) return;
+            const rest = draftWords.slice(doneWords.length).join(' ');
+            if (rest) {
+                srcEl.textContent = rest;
+            } else {
+                draftEntryEl.remove();
+                draftEntryEl = null;
+            }
         }
 
         function scrollTranscriptIfPinned() {
