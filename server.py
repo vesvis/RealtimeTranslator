@@ -16,6 +16,7 @@ import time
 import base64
 import hashlib
 import ipaddress
+import itertools
 import logging
 import math
 import re
@@ -1402,6 +1403,8 @@ class Session:
 
     # Ownership, reservation lifecycle & concurrency
     host_ws: Optional[WebSocket] = None
+    # Arrival number of the newest host connection that owned the room (see host_broadcast_ws)
+    host_conn_id: int = 0
     owner_uid: Optional[str] = None
     owner_ip: Optional[str] = None
     host_secret: str = field(default_factory=lambda: secrets.token_urlsafe(24), repr=False)
@@ -2553,7 +2556,7 @@ LISTENER_SEND_TIMEOUT_S = 5.0
 LISTENER_CLOSE_TIMEOUT_S = 3.0
 LISTENER_QUEUE_MAX_FRAMES = 32
 LISTENER_SLOW_CLOSE_CODE = 1013
-_listener_tasks: Set[asyncio.Task] = set()  # strong refs to sender and close tasks
+_listener_tasks: Set[asyncio.Task] = set()  # strong refs to sender and close tasks (also replaced host sockets)
 
 
 def _track_listener_task(coro: Coroutine[Any, Any, None]) -> asyncio.Task:
@@ -2944,7 +2947,8 @@ def parse_ws_config(config_msg: Any) -> Tuple[Optional[dict], Optional[str]]:
 def make_stt_error_sender(websocket: WebSocket) -> Callable[[str], Coroutine[Any, Any, None]]:
     async def _send(message: str) -> None:
         try:
-            await websocket.send_json({"type": "error", "message": message})
+            # "stt_failed": host.html reconnects by itself (a new connection gets a new STT stream)
+            await websocket.send_json({"type": "error", "code": "stt_failed", "message": message})
         except Exception:
             pass
     return _send
@@ -3636,9 +3640,33 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
         _release_ip_ws_slot(ip, listener=True)
 
 
+# The newest host connection from the room's owner takes the room over: a reconnect after a drop
+# (the old socket may be half-open for up to a minute), or the host moving to another tab or
+# device. The replaced connection is closed with HOST_TAKEOVER_CLOSE_CODE, and so is an older
+# connection that reaches the room after a newer one took it. host.html shows "continued in another
+# tab or device" for that code and doesn't reconnect, so two tabs never fight over a room.
+HOST_TAKEOVER_CLOSE_CODE = 4010
+HOST_TAKEOVER_CLOSE_REASON = "Taken over by a new connection"
+HOST_CLOSE_TIMEOUT_S = 3.0
+_host_connection_ids = itertools.count(1)  # arrival order of host connections
+
+
+async def _close_host_socket(ws: WebSocket) -> None:
+    """Close a host socket that lost the room to a newer connection. A half-open socket's close can
+    hang, so it is bounded, and it never raises (the socket may already be closed)."""
+    try:
+        await asyncio.wait_for(
+            ws.close(code=HOST_TAKEOVER_CLOSE_CODE, reason=HOST_TAKEOVER_CLOSE_REASON),
+            timeout=HOST_CLOSE_TIMEOUT_S,
+        )
+    except Exception:
+        pass
+
+
 @app.websocket("/ws/host/{session_id}")
 async def host_broadcast_ws(websocket: WebSocket, session_id: str):
     """WebSocket endpoint for Host Mode broadcasting from browser."""
+    conn_id = next(_host_connection_ids)
     if not is_ws_origin_allowed(websocket):
         await websocket.accept()
         await websocket.close(code=4403, reason="Origin not allowed")
@@ -3848,14 +3876,11 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 await websocket.close(code=4004, reason="Room unavailable")
                 return
 
-            if existing.host_ws is not None:
-                logger.warning("Host Mode: Rejected duplicate host tab for live room %s", session_id)
-                await websocket.send_json({
-                    "type": "error",
-                    "code": "session_in_use",
-                    "message": "You are already broadcasting to this room in another tab.",
-                })
-                await websocket.close(code=4009, reason="Session in use")
+            if conn_id < existing.host_conn_id:
+                # A newer connection from this owner took the room while this one was still being
+                # set up (e.g. a slow sign-in check). This one is stale: it must not take the room back.
+                logger.info("Host Mode: Refused a superseded host connection for room %s", session_id)
+                await _close_host_socket(websocket)
                 return
 
             stt_connection = make_stt(
@@ -3878,10 +3903,14 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             if not connected:
                 await websocket.send_json({
                     "type": "error",
+                    "code": "stt_unavailable",
                     "message": stt_err or f"Failed to connect to speech recognition ({providers.STT_PROVIDER}). Check the API key.",
                 })
                 return
 
+            # Same owner, newer connection: take the room over. The old connection keeps its own
+            # cleanup (STT, pending text), but no longer touches the room's ownership (see finally).
+            replaced_ws = existing.host_ws
             session = existing
             if "name" in config_msg:
                 session.name = sanitize_session_name(config_msg.get("name", ""))
@@ -3894,6 +3923,10 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             session.touch()
 
             session.host_ws = websocket
+            session.host_conn_id = conn_id
+            if replaced_ws is not None:
+                logger.info("Host Mode: A new connection took over room %s", session_id)
+                _track_listener_task(_close_host_socket(replaced_ws))
             if host_uid:
                 session.owner_uid = host_uid
 
@@ -3951,16 +3984,22 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
     except WebSocketDisconnect:
         logger.info("Host Mode: Client disconnected from session %s", session_id)
     except Exception as e:
-        logger.error("Host Mode error (%s): %s", session_id, type(e).__name__)
-        try:
-            await websocket.send_json({
-                "type": "error",
-                "message": "Something went wrong on the server. Please try again.",
-            })
-        except Exception:
-            pass
+        if session is not None and session.host_ws is not websocket:
+            # Taken over while still starting up: sending on the closed socket failed.
+            logger.info("Host Mode: Replaced connection for %s ended (%s)", session_id, type(e).__name__)
+        else:
+            logger.error("Host Mode error (%s): %s", session_id, type(e).__name__)
+            try:
+                await websocket.send_json({
+                    "type": "error",
+                    "code": "server_error",
+                    "message": "Something went wrong on the server. Please try again.",
+                })
+            except Exception:
+                pass
     finally:
-        # Release session ownership immediately BEFORE slow STT finish() so host can reconnect without 4009
+        # Release session ownership immediately BEFORE slow STT finish() so the host can reconnect.
+        # After a takeover the room belongs to the newer connection: leave its state alone.
         was_owner = session is not None and session.host_ws is websocket
         if was_owner:
             session.is_live = False
@@ -3980,8 +4019,9 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             except Exception:
                 pass
 
-        # Flush any trailing buffered text so connected listeners receive the final sentence
-        if was_owner and transcript_buffer is not None and transcript_buffer.has_pending() and session.listener_ws_set:
+        # Flush any trailing buffered text so connected listeners receive the final sentence (also
+        # after a takeover: session is set only once this connection owned the room, and it's its speech)
+        if session is not None and transcript_buffer is not None and transcript_buffer.has_pending() and session.listener_ws_set:
             trailing = transcript_buffer.flush_with_meta(force_all=True)
             if trailing.content:
                 await session.processor.enqueue(
@@ -3996,7 +4036,9 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                     spoken_at=trailing.spoken_at,
                 )
 
-        if was_owner:
+        # "Paused" only if no connection owns the room by now. After a takeover, or a reconnect that
+        # finished while this one was closing, listeners are hearing the newer connection.
+        if session is not None and session.host_ws is None:
             await broadcast_to_listeners(session, {
                 "type": "status",
                 "is_live": False,

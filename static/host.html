@@ -524,6 +524,11 @@
                     </div>
                 </div>
 
+                <!-- Shown while the page reconnects by itself after a drop; the mic stays open -->
+                <div id="reconnectBanner" class="banner banner-warning" role="status" aria-live="polite">
+                    <span id="reconnectText">Reconnecting — listeners can't hear you.</span>
+                </div>
+
                 <!-- Translation / voice stopped (no credit, key rejected): stays until the server reports it works again -->
                 <div id="serviceBanner" class="banner banner-warning" role="alert">
                     <span id="serviceText"></span>
@@ -796,6 +801,8 @@
             reconnectBtn: document.getElementById('reconnectBtn'),
             errorSetupLink: document.getElementById('errorSetupLink'),
             errorSettingsLink: document.getElementById('errorSettingsLink'),
+            reconnectBanner: document.getElementById('reconnectBanner'),
+            reconnectText: document.getElementById('reconnectText'),
             serviceBanner: document.getElementById('serviceBanner'),
             serviceText: document.getElementById('serviceText'),
             toast: document.getElementById('toast'),
@@ -875,7 +882,7 @@
         // Application State
         const HOST_ROOM_STORAGE_KEY = 'rt_host_room';
         let serverConfig = { host_login_required: true, tier: 'premium', tts_provider: 'openai' };
-        let broadcastState = 'idle'; // idle | connecting | live
+        let broadcastState = 'idle'; // idle | connecting | live | reconnecting
         let userRequestedStop = false;
         let isMicMuted = false;
         let isTestingMic = false;
@@ -905,6 +912,31 @@
         const WARNING_REPEAT_MS = 30000;
         const warningShownAt = new Map(); // warning text -> when it was last shown
         const serviceAlerts = new Map(); // 'translation' | 'voice' -> sticky message while that stage is down
+
+        // Automatic reconnect once a broadcast has gone live: keep the mic and the wake lock, open a
+        // new socket (the server hands the room to the newest connection) with a fresh MediaRecorder.
+        const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000]; // then every 8 s
+        const RECONNECT_GIVE_UP_MS = 120000;
+        const SILENCE_LIMIT_MS = 45000; // no message at all (pings get a pong every 20 s): the socket is dead
+        const WATCHDOG_TICK_MS = 5000;
+        const HOST_TAKEOVER_CLOSE_CODE = 4010; // a newer connection (another tab or device) took the room
+        // Never reconnect by itself after these: auth (4001, 4003, 4429, 4403), room or config (4000,
+        // 4004, 4008), takeover (4010) and the old server's "in use" (4009). 4029 (too many sockets
+        // from this IP) and 1xxx drops are retried.
+        const TERMINAL_CLOSE_CODES = new Set([4000, 4001, 4003, 4004, 4008, 4009, HOST_TAKEOVER_CLOSE_CODE, 4403, 4429]);
+        // Server errors a new connection can fix: its speech recognition stopped or failed to start,
+        // or the server hit an error. Only retried after the broadcast went live once.
+        const RETRYABLE_ERROR_CODES = new Set(['stt_failed', 'stt_unavailable', 'server_error']);
+        let broadcastCode = '';
+        let broadcastConfig = null; // the config message sent on every connect of this broadcast
+        let wentLive = false;
+        let reconnectAttempt = 0;
+        let reconnectStartedAt = 0;
+        let reconnectReason = '';
+        let reconnectTimer = null;
+        let watchdogTimer = null;
+        let lastMessageAt = 0;
+        let retiredSocket = null; // the live socket after a server error; the new connection takes it over
 
         let availableVoices = [];
         let speakerCount = 0;
@@ -1535,7 +1567,7 @@
             wakeLockPending = true;
             try {
                 const sentinel = await navigator.wakeLock.request('screen');
-                if (broadcastState !== 'live') {
+                if (!isBroadcasting()) {
                     // The broadcast ended while the request was pending.
                     sentinel.release().catch(() => {});
                     return;
@@ -1559,6 +1591,11 @@
         }
 
         // ---------- Broadcast Lifecycle ----------
+        // Live, or reconnecting after a drop (the mic and the wake lock stay on).
+        function isBroadcasting() {
+            return broadcastState === 'live' || broadcastState === 'reconnecting';
+        }
+
         function setConfigDisabled(disabled) {
             el.sessionName.disabled = disabled;
             el.randomSessionBtn.disabled = disabled || roomAllocating;
@@ -1574,7 +1611,7 @@
         }
 
         function syncSetupCollapse() {
-            const shouldCondense = setupCollapsedManually || (broadcastState === 'live' && document.documentElement.dataset.direction !== 'precision');
+            const shouldCondense = setupCollapsedManually || (isBroadcasting() && document.documentElement.dataset.direction !== 'precision');
             el.configPanel.classList.toggle('is-condensed', shouldCondense);
             el.toggleSetupBtn.textContent = shouldCondense ? 'Configure' : 'Hide';
         }
@@ -1589,10 +1626,13 @@
                 el.startLabel.textContent = 'Connecting...';
                 el.muteMicBtn.classList.add('hidden');
                 setConfigDisabled(true);
-            } else if (broadcastState === 'live') {
+            } else if (isBroadcasting()) {
                 const isSystem = el.audioSource.value === 'system';
-                el.statusIndicator.className = isMicMuted ? 'status-pill connecting' : 'status-pill on-air';
-                el.statusText.textContent = isMicMuted ? (isSystem ? 'Audio muted' : 'Mic muted') : 'On air';
+                const reconnecting = broadcastState === 'reconnecting';
+                el.statusIndicator.className = (reconnecting || isMicMuted) ? 'status-pill connecting' : 'status-pill on-air';
+                el.statusText.textContent = reconnecting
+                    ? 'Reconnecting...'
+                    : (isMicMuted ? (isSystem ? 'Audio muted' : 'Mic muted') : 'On air');
                 el.startBtn.disabled = false;
                 el.startBtn.className = 'btn btn-danger';
                 el.startIcon.innerHTML = window.RTTheme.svg('stop', 16);
@@ -1616,7 +1656,7 @@
                 setConfigDisabled(false);
             }
             const isTouchDevice = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-            el.keepAwakeNote.classList.toggle('hidden', !(broadcastState === 'live' && isTouchDevice));
+            el.keepAwakeNote.classList.toggle('hidden', !(isBroadcasting() && isTouchDevice));
             syncSetupCollapse();
         }
 
@@ -1639,25 +1679,21 @@
                 const ok = await ensureHostRoom();
                 if (!ok || !AudioUtils.isValidSessionCode(currentRoomCode)) return;
             }
-            const activeCode = currentRoomCode;
+            broadcastCode = currentRoomCode;
             updateShareUrl();
 
             userRequestedStop = false;
             isMicMuted = false;
+            wentLive = false;
             broadcastState = 'connecting';
             updateBroadcastUI();
 
             try {
-                let idToken = null;
-                if (serverConfig.host_login_required) {
-                    const user = auth.currentUser;
-                    if (!user) {
-                        stopBroadcast({ silent: true });
-                        showError('Sign in to host a live broadcast.');
-                        await requireAuth();
-                        return;
-                    }
-                    idToken = await user.getIdToken();
+                if (serverConfig.host_login_required && !auth.currentUser) {
+                    stopBroadcast({ silent: true });
+                    showError('Sign in to host a live broadcast.');
+                    await requireAuth();
+                    return;
                 }
 
                 const source = el.audioSource.value === 'system' ? 'system' : 'mic';
@@ -1678,123 +1714,8 @@
                 micStream = audioCapture.audioStream;
                 if (source === 'mic') await refreshMicList();
 
-                const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-                ws = new WebSocket(`${protocol}//${window.location.host}/ws/host/${encodeURIComponent(activeCode)}`);
-
-                ws.onopen = () => {
-                    let ttsService = el.ttsService.value;
-                    if (ttsService === 'elevenlabs' && !keys.elevenlabs) {
-                        ttsService = serverConfig.tier === 'budget' ? 'inworld' : 'deepgram';
-                        showToast(`ElevenLabs key not set — switched voice engine to ${ttsService}.`);
-                    }
-
-                    const speakers = {};
-                    let primaryVoiceId = '';
-                    el.speakersList.querySelectorAll('.speaker-voice-select').forEach((sel, idx) => {
-                        const sid = sel.dataset.speakerId || String(idx);
-                        speakers[sid] = sel.value;
-                        if (idx === 0) primaryVoiceId = sel.value;
-                    });
-
-                    const activeCtxCfg = getActiveContextConfig();
-                    ws.send(JSON.stringify({
-                        type: 'config',
-                        id_token: idToken,
-                        host_secret: currentHostSecret || undefined,
-                        name: (el.sessionName.value || '').trim(),
-                        api_keys: keys,
-                        source_lang: el.sourceLang.value,
-                        target_lang: el.targetLang.value,
-                        tts_service: ttsService,
-                        voice_id: primaryVoiceId,
-                        speakers,
-                        profile_name: activeCtxCfg.activeName,
-                        context: activeCtxCfg.context,
-                        stt_keywords: activeCtxCfg.keywords
-                    }));
-                };
-
-                ws.onmessage = (event) => {
-                    let data;
-                    try { data = JSON.parse(event.data); } catch { return; }
-
-                    if (data.type === 'ready' || (data.type === 'status' && broadcastState === 'connecting')) {
-                        if (typeof data.listener_count === 'number') {
-                            currentListeners = data.listener_count;
-                            el.listenerCount.textContent = String(currentListeners);
-                        }
-                        if (broadcastState === 'connecting') beginMediaCapture();
-                    } else if (data.type === 'status' || data.type === 'pong') {
-                        if (typeof data.listener_count === 'number') {
-                            currentListeners = data.listener_count;
-                            el.listenerCount.textContent = String(currentListeners);
-                        }
-                    } else if (data.type === 'transcript') {
-                        updateDraftTranscript(data.text, data.speaker);
-                    } else if (data.type === 'translation') {
-                        finalizeTranscriptEntry(data.text, data.speaker);
-                    } else if (data.type === 'warning') {
-                        showWarning(data.message);
-                    } else if (data.type === 'service_status') {
-                        handleServiceStatus(data);
-                    } else if (data.type === 'error') {
-                        if (data.code === 'session_not_found') {
-                            currentRoomCode = '';
-                            currentHostSecret = '';
-                            saveCurrentRoom();
-                            stopBroadcast({ silent: true });
-                            ensureHostRoom({ forceNew: true, silent: true }).then((ok) => {
-                                showError(
-                                    ok
-                                        ? `Previous room code expired. A new code (${AudioUtils.formatSessionCode(currentRoomCode)}) is ready — share it before starting.`
-                                        : (data.message || 'Room code expired. Refresh to generate a new code.'),
-                                    { showReconnect: false }
-                                );
-                            });
-                            return;
-                        }
-                        showError(data.message || 'Broadcast error from server.', {
-                            showReconnect: data.code !== 'login_required' && data.code !== 'session_in_use',
-                            showKeyLinks: (data.message || '').toLowerCase().includes('api key')
-                        });
-                        stopBroadcast({ silent: true });
-                    }
-                };
-
-                ws.onerror = () => {};
-
-                ws.onclose = (event) => {
-                    const wasActive = broadcastState !== 'idle';
-                    stopBroadcast({ silent: true });
-                    if (!userRequestedStop && wasActive) {
-                        let msg = 'Broadcast disconnected unexpectedly.';
-                        let showReconnect = true;
-                        let showKeyLinks = false;
-                        if (event.code === 4001) {
-                            msg = 'Session expired — sign in again to host.';
-                            showReconnect = false;
-                        } else if (event.code === 4003) {
-                            msg = 'Missing required API keys. Update keys in Settings.';
-                            showReconnect = false;
-                            showKeyLinks = true;
-                        } else if (event.code === 4004) {
-                            msg = 'Room code expired. Generating a new room code.';
-                            showReconnect = false;
-                            if (currentRoomCode === activeCode) {
-                                currentRoomCode = '';
-                                currentHostSecret = '';
-                                saveCurrentRoom();
-                                ensureHostRoom({ forceNew: true, silent: true });
-                            }
-                        } else if (event.code === 4009) {
-                            msg = 'You are already broadcasting to this room in another tab.';
-                            showReconnect = false;
-                        }
-                        if (!el.errorBanner.classList.contains('show')) {
-                            showError(msg, { showReconnect, showKeyLinks });
-                        }
-                    }
-                };
+                broadcastConfig = buildBroadcastConfig(keys);
+                await connectHostSocket();
             } catch (err) {
                 stopBroadcast({ silent: true });
                 const isSystem = el.audioSource.value === 'system';
@@ -1810,64 +1731,341 @@
             }
         }
 
-        function beginMediaCapture() {
-            try {
-                mediaRecorder = AudioUtils.createMediaRecorder(micStream);
-                mediaRecorder.ondataavailable = (e) => {
-                    if (!isMicMuted && e.data.size > 0 && ws && ws.readyState === WebSocket.OPEN) {
-                        ws.send(e.data);
-                    }
-                };
-                mediaRecorder.start(250);
+        // The config message for this broadcast, sent again unchanged on every reconnect (the setup
+        // controls are locked while broadcasting). The sign-in token is added per connect.
+        function buildBroadcastConfig(keys) {
+            let ttsService = el.ttsService.value;
+            if (ttsService === 'elevenlabs' && !keys.elevenlabs) {
+                ttsService = serverConfig.tier === 'budget' ? 'inworld' : 'deepgram';
+                showToast(`ElevenLabs key not set — switched voice engine to ${ttsService}.`);
+            }
 
-                broadcastState = 'live';
+            const speakers = {};
+            let primaryVoiceId = '';
+            el.speakersList.querySelectorAll('.speaker-voice-select').forEach((sel, idx) => {
+                const sid = sel.dataset.speakerId || String(idx);
+                speakers[sid] = sel.value;
+                if (idx === 0) primaryVoiceId = sel.value;
+            });
+
+            const activeCtxCfg = getActiveContextConfig();
+            return {
+                type: 'config',
+                name: (el.sessionName.value || '').trim(),
+                api_keys: keys,
+                source_lang: el.sourceLang.value,
+                target_lang: el.targetLang.value,
+                tts_service: ttsService,
+                voice_id: primaryVoiceId,
+                speakers,
+                profile_name: activeCtxCfg.activeName,
+                context: activeCtxCfg.context,
+                stt_keywords: activeCtxCfg.keywords
+            };
+        }
+
+        // Open the host socket for the current broadcast (first connect and every reconnect). Events
+        // from an older socket are ignored, so only the newest one drives the page.
+        async function connectHostSocket() {
+            const code = broadcastCode;
+            let idToken = null;
+            if (serverConfig.host_login_required) {
+                const user = auth.currentUser;
+                if (!user) {
+                    stopBroadcast({ silent: true });
+                    showError('Session expired — sign in again to host.');
+                    return;
+                }
+                idToken = await user.getIdToken(); // refreshed by Firebase when it is about to expire
+            }
+            if (broadcastState === 'idle') return; // stopped while waiting for the token
+
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const socket = new WebSocket(`${protocol}//${window.location.host}/ws/host/${encodeURIComponent(code)}`);
+            ws = socket;
+            lastMessageAt = Date.now();
+            startWatchdog(socket);
+
+            socket.onopen = () => {
+                if (ws !== socket) return;
+                socket.send(JSON.stringify({
+                    ...broadcastConfig,
+                    id_token: idToken,
+                    host_secret: currentHostSecret || undefined
+                }));
+            };
+
+            socket.onmessage = (event) => {
+                if (ws !== socket) return;
+                lastMessageAt = Date.now();
+                let data;
+                try { data = JSON.parse(event.data); } catch { return; }
+                handleHostMessage(socket, data);
+            };
+
+            socket.onerror = () => {};
+
+            socket.onclose = (event) => {
+                if (ws !== socket) return;
+                handleHostClose(event, code);
+            };
+        }
+
+        function handleHostMessage(socket, data) {
+            const awaitingReady = broadcastState === 'connecting' || broadcastState === 'reconnecting';
+            if (data.type === 'ready' || (data.type === 'status' && awaitingReady)) {
+                if (typeof data.listener_count === 'number') {
+                    currentListeners = data.listener_count;
+                    el.listenerCount.textContent = String(currentListeners);
+                }
+                if (awaitingReady) onHostReady(socket);
+            } else if (data.type === 'status' || data.type === 'pong') {
+                if (typeof data.listener_count === 'number') {
+                    currentListeners = data.listener_count;
+                    el.listenerCount.textContent = String(currentListeners);
+                }
+            } else if (data.type === 'transcript') {
+                updateDraftTranscript(data.text, data.speaker);
+            } else if (data.type === 'translation') {
+                finalizeTranscriptEntry(data.text, data.speaker);
+            } else if (data.type === 'warning') {
+                showWarning(data.message);
+            } else if (data.type === 'service_status') {
+                handleServiceStatus(data);
+            } else if (data.type === 'error') {
+                if (data.code === 'session_not_found') {
+                    currentRoomCode = '';
+                    currentHostSecret = '';
+                    saveCurrentRoom();
+                    stopBroadcast({ silent: true });
+                    ensureHostRoom({ forceNew: true, silent: true }).then((ok) => {
+                        showError(
+                            ok
+                                ? `Previous room code expired. A new code (${AudioUtils.formatSessionCode(currentRoomCode)}) is ready — share it before starting.`
+                                : (data.message || 'Room code expired. Refresh to generate a new code.'),
+                            { showReconnect: false }
+                        );
+                    });
+                    return;
+                }
+                if (wentLive && RETRYABLE_ERROR_CODES.has(data.code)) {
+                    // A live socket stays open: the new connection takes the room over from it, so
+                    // listeners never see "paused" and its last sentence still reaches this page.
+                    beginReconnect(data.message || 'The server stopped listening.', { keepSocket: true });
+                    return;
+                }
+                showError(data.message || 'Broadcast error from server.', {
+                    showReconnect: data.code !== 'login_required' && data.code !== 'session_in_use',
+                    showKeyLinks: (data.message || '').toLowerCase().includes('api key')
+                });
+                stopBroadcast({ silent: true });
+            }
+        }
+
+        function handleHostClose(event, code) {
+            if (wentLive && !userRequestedStop && !TERMINAL_CLOSE_CODES.has(event.code)) {
+                beginReconnect('The connection dropped.');
+                return;
+            }
+            const wasActive = broadcastState !== 'idle';
+            stopBroadcast({ silent: true });
+            if (!userRequestedStop && wasActive) {
+                let msg = 'Broadcast disconnected unexpectedly.';
+                let showReconnect = true;
+                let showKeyLinks = false;
+                if (event.code === 4001) {
+                    msg = 'Session expired — sign in again to host.';
+                    showReconnect = false;
+                } else if (event.code === 4003) {
+                    msg = 'Missing required API keys. Update keys in Settings.';
+                    showReconnect = false;
+                    showKeyLinks = true;
+                } else if (event.code === 4004) {
+                    msg = 'Room code expired. Generating a new room code.';
+                    showReconnect = false;
+                    if (currentRoomCode === code) {
+                        currentRoomCode = '';
+                        currentHostSecret = '';
+                        saveCurrentRoom();
+                        ensureHostRoom({ forceNew: true, silent: true });
+                    }
+                } else if (event.code === HOST_TAKEOVER_CLOSE_CODE) {
+                    msg = 'This broadcast continued in another tab or device. Press Start broadcast to take it back here.';
+                    showReconnect = false;
+                } else if (event.code === 4009) {
+                    msg = 'This room is being broadcast from another tab or device.';
+                    showReconnect = false;
+                }
+                if (!el.errorBanner.classList.contains('show')) {
+                    showError(msg, { showReconnect, showKeyLinks });
+                }
+            }
+        }
+
+        // The socket dropped or the server's speech recognition stopped: keep the mic, the wake lock,
+        // the transcript and the timer, and connect again after a backoff (1, 2, 4, then every 8 s).
+        function beginReconnect(reason, { keepSocket = false } = {}) {
+            const socket = ws;
+            ws = null;
+            if (socket) {
+                if (keepSocket && broadcastState === 'live' && !retiredSocket) {
+                    retiredSocket = socket;
+                } else {
+                    try { socket.close(); } catch {}
+                }
+            }
+            stopRecorder();
+            clearInterval(heartbeatTimer);
+            heartbeatTimer = null;
+            clearInterval(watchdogTimer);
+            watchdogTimer = null;
+
+            if (!reconnectStartedAt) reconnectStartedAt = Date.now();
+            if (reason) reconnectReason = reason;
+            const delay = RECONNECT_DELAYS_MS[Math.min(reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)];
+            if (Date.now() + delay - reconnectStartedAt > RECONNECT_GIVE_UP_MS) {
+                const why = reconnectReason;
+                stopBroadcast({ silent: true });
+                showError(
+                    `The broadcast could not reconnect.${why ? ` ${why}` : ''} Press Reconnect to try again.`,
+                    { showReconnect: true }
+                );
+                return;
+            }
+            reconnectAttempt += 1;
+            broadcastState = 'reconnecting';
+            el.reconnectText.textContent = `Reconnecting — listeners can't hear you.${reconnectReason ? ` ${reconnectReason}` : ''}`;
+            el.reconnectBanner.classList.add('show');
+            updateBroadcastUI();
+
+            clearTimeout(reconnectTimer);
+            reconnectTimer = setTimeout(() => {
+                reconnectTimer = null;
+                if (broadcastState !== 'reconnecting') return;
+                connectHostSocket().catch(() => {
+                    // e.g. the sign-in token could not be refreshed while offline
+                    if (broadcastState === 'reconnecting' && !ws) beginReconnect('');
+                });
+            }, delay);
+        }
+
+        // No message at all for SILENCE_LIMIT_MS (pings get a pong every 20 s): the socket is dead
+        // even if the browser hasn't noticed yet (Wi-Fi handover, sleeping network).
+        function startWatchdog(socket) {
+            clearInterval(watchdogTimer);
+            watchdogTimer = setInterval(() => {
+                if (ws !== socket || Date.now() - lastMessageAt < SILENCE_LIMIT_MS) return;
+                if (wentLive) {
+                    beginReconnect('The server stopped responding.');
+                } else {
+                    stopBroadcast({ silent: true });
+                    showError('The server did not respond. Press Reconnect to try again.', { showReconnect: true });
+                }
+            }, WATCHDOG_TICK_MS);
+        }
+
+        // A fresh recorder for every socket: each new speech recognition stream needs a new WebM header.
+        function startRecorder(socket) {
+            const recorder = AudioUtils.createMediaRecorder(micStream);
+            recorder.ondataavailable = (e) => {
+                if (!isMicMuted && e.data.size > 0 && ws === socket && socket.readyState === WebSocket.OPEN) {
+                    socket.send(e.data);
+                }
+            };
+            recorder.start(250);
+            mediaRecorder = recorder;
+        }
+
+        function stopRecorder() {
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                try { mediaRecorder.stop(); } catch {}
+            }
+            mediaRecorder = null;
+        }
+
+        function closeRetiredSocket() {
+            if (retiredSocket) {
+                try { retiredSocket.close(); } catch {}
+                retiredSocket = null;
+            }
+        }
+
+        // The server is ready for audio on this socket (first connect or a reconnect).
+        function onHostReady(socket) {
+            const resumed = broadcastState === 'reconnecting';
+            try {
+                startRecorder(socket);
+            } catch (err) {
+                showError(`Browser could not start recording: ${err.message}`);
+                stopBroadcast({ silent: true });
+                return;
+            }
+            closeRetiredSocket(); // the server has closed it already (takeover); this is a no-op then
+
+            broadcastState = 'live';
+            wentLive = true;
+            reconnectAttempt = 0;
+            reconnectStartedAt = 0;
+            reconnectReason = '';
+            el.reconnectBanner.classList.remove('show');
+
+            if (resumed) {
+                serviceAlerts.clear(); // the server forgot them on connect and re-reports a stage still down
+                renderServiceAlerts();
+                showToast('Reconnected — listeners can hear you again.');
+            } else {
                 liveStartedAt = Date.now();
                 el.elapsedTimer.textContent = '00:00';
                 clearInterval(elapsedInterval);
                 elapsedInterval = setInterval(() => {
                     el.elapsedTimer.textContent = formatElapsed(Date.now() - liveStartedAt);
                 }, 1000);
-
-                updateBroadcastUI();
                 startAudioMeter(micStream);
-                requestWakeLock();
-
-                clearInterval(heartbeatTimer);
-                heartbeatTimer = setInterval(() => {
-                    if (ws && ws.readyState === WebSocket.OPEN) {
-                        ws.send(JSON.stringify({ type: 'ping' }));
-                    }
-                }, 20000);
-            } catch (err) {
-                showError(`Browser could not start recording: ${err.message}`);
-                stopBroadcast({ silent: true });
             }
+
+            updateBroadcastUI();
+            requestWakeLock();
+
+            clearInterval(heartbeatTimer);
+            heartbeatTimer = setInterval(() => {
+                if (ws === socket && socket.readyState === WebSocket.OPEN) {
+                    socket.send(JSON.stringify({ type: 'ping' }));
+                }
+            }, 20000);
         }
 
         function stopBroadcast({ silent = false } = {}) {
             if (!silent) userRequestedStop = true;
             clearInterval(heartbeatTimer);
             clearInterval(elapsedInterval);
+            clearInterval(watchdogTimer);
+            clearTimeout(reconnectTimer);
             heartbeatTimer = null;
             elapsedInterval = null;
+            watchdogTimer = null;
+            reconnectTimer = null;
             el.elapsedTimer.textContent = '00:00';
 
-            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-                try { mediaRecorder.stop(); } catch {}
-            }
-            mediaRecorder = null;
+            stopRecorder();
 
             if (ws) {
                 const socket = ws;
                 ws = null;
                 try { socket.close(); } catch {}
             }
+            closeRetiredSocket();
 
             stopAudioMeterOnly();
             releaseAudioCapture();
             releaseWakeLock();
 
             broadcastState = 'idle';
+            broadcastConfig = null;
+            wentLive = false;
+            reconnectAttempt = 0;
+            reconnectStartedAt = 0;
+            reconnectReason = '';
+            el.reconnectBanner.classList.remove('show');
             isMicMuted = false;
             draftEntryEl = null;
             updateBroadcastUI();
@@ -2042,7 +2240,7 @@
         });
 
         el.startBtn.addEventListener('click', () => {
-            if (broadcastState === 'live') {
+            if (isBroadcasting()) {
                 if (currentListeners > 0) {
                     el.stopModalBody.textContent = `${currentListeners} listener${currentListeners === 1 ? '' : 's'} currently connected. Stopping will end live audio for everyone in this room.`;
                     openModal(el.stopModal, el.cancelStopBtn);
@@ -2097,7 +2295,7 @@
         });
 
         window.addEventListener('beforeunload', (e) => {
-            if (broadcastState === 'live') {
+            if (isBroadcasting()) {
                 e.preventDefault();
                 e.returnValue = '';
             }
@@ -2105,7 +2303,7 @@
 
         // The browser drops the wake lock whenever the page is hidden; take it back on return.
         document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState !== 'visible' || broadcastState !== 'live') return;
+            if (document.visibilityState !== 'visible' || !isBroadcasting()) return;
             if (micStream && micStream.getAudioTracks().some((t) => t.readyState === 'ended')) {
                 endBroadcastForLostAudio();
                 return;
