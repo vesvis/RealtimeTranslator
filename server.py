@@ -1245,6 +1245,8 @@ class Session:
     is_live: bool = False
     created_at: datetime = field(default_factory=datetime.now)
     listener_ws_set: Set[WebSocket] = field(default_factory=set)
+    # Per-listener outbound queues, created on a listener's first broadcast (see ListenerOutbox)
+    listener_outboxes: Dict[WebSocket, "ListenerOutbox"] = field(default_factory=dict, repr=False)
     speaker_map: Dict[int, str] = field(default_factory=dict)
 
     # Session-specific API keys (strict BYOK) and config
@@ -2380,29 +2382,95 @@ def pack_audio_frame(metadata: dict, audio_data: bytes) -> bytes:
     return struct.pack(">I", len(header_bytes)) + header_bytes + audio_data
 
 
+# Each listener has its own bounded outbound queue drained by its own sender task, so one slow
+# phone never delays the room. A listener whose send fails or takes longer than
+# LISTENER_SEND_TIMEOUT_S, or that falls LISTENER_QUEUE_MAX_FRAMES frames behind, is removed and
+# its socket closed with 1013 ("try again later"); listener.js treats that as a transient drop
+# and reconnects. The queue is larger than a delivery burst (SESSION_QUEUE_MAXSIZE items).
+LISTENER_SEND_TIMEOUT_S = 5.0
+LISTENER_CLOSE_TIMEOUT_S = 3.0
+LISTENER_QUEUE_MAX_FRAMES = 32
+LISTENER_SLOW_CLOSE_CODE = 1013
+_listener_tasks: Set[asyncio.Task] = set()  # strong refs to sender and close tasks
+
+
+def _track_listener_task(coro: Coroutine[Any, Any, None]) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    _listener_tasks.add(task)
+    task.add_done_callback(_listener_tasks.discard)
+    return task
+
+
+async def _close_dropped_listener(ws: WebSocket) -> None:
+    """Close a dropped listener's socket so the phone reconnects. A stuck socket's close can hang,
+    so it is bounded, and it never raises (the socket may already be closed)."""
+    try:
+        await asyncio.wait_for(
+            ws.close(code=LISTENER_SLOW_CLOSE_CODE, reason="Connection too slow"),
+            timeout=LISTENER_CLOSE_TIMEOUT_S,
+        )
+    except Exception:
+        pass
+
+
+def _detach_listener(session: Session, ws: WebSocket) -> bool:
+    """Remove a listener from the room and stop its sender. Returns whether it was still in the room."""
+    present = ws in session.listener_ws_set
+    session.listener_ws_set.discard(ws)
+    outbox = session.listener_outboxes.pop(ws, None)
+    if outbox is not None and outbox.task is not asyncio.current_task():
+        outbox.task.cancel()
+    return present
+
+
+def _drop_listener(session: Session, ws: WebSocket) -> bool:
+    """Detach a listener that can't keep up and close its socket in the background."""
+    if not _detach_listener(session, ws):
+        return False
+    _track_listener_task(_close_dropped_listener(ws))
+    return True
+
+
+class ListenerOutbox:
+    """One listener's bounded outbound queue, sent in order by a single sender task."""
+
+    def __init__(self, session: Session, ws: WebSocket) -> None:
+        self.queue: asyncio.Queue = asyncio.Queue(maxsize=LISTENER_QUEUE_MAX_FRAMES)
+        self.task = _track_listener_task(self._run(session, ws))
+
+    async def _run(self, session: Session, ws: WebSocket) -> None:
+        while True:
+            send_fn = await self.queue.get()
+            try:
+                await asyncio.wait_for(send_fn(ws), timeout=LISTENER_SEND_TIMEOUT_S)
+            except Exception:
+                if _drop_listener(session, ws):
+                    logger.info("Dropped a slow or disconnected listener from %s", session.id)
+                    await notify_host_status(session)
+                return
+
+
 async def _broadcast_raw_to_listeners(
     session: Session,
     send_fn: Callable[[WebSocket], Coroutine[Any, Any, None]],
 ) -> None:
-    """Send a pre-serialized payload to all connected listeners in parallel and prune dropped sockets."""
+    """Queue a pre-serialized payload for every listener without waiting for slow ones."""
     if not session or not session.listener_ws_set:
         return
 
-    targets = list(session.listener_ws_set)
-
-    async def safe_send(ws: WebSocket) -> Optional[WebSocket]:
+    dropped = 0
+    # No await inside this loop, so a listener can't leave between the snapshot and its queue.
+    for ws in list(session.listener_ws_set):
+        outbox = session.listener_outboxes.get(ws)
+        if outbox is None:
+            outbox = session.listener_outboxes[ws] = ListenerOutbox(session, ws)
         try:
-            await asyncio.wait_for(send_fn(ws), timeout=5.0)
-            return None
-        except Exception:
-            return ws
+            outbox.queue.put_nowait(send_fn)
+        except asyncio.QueueFull:
+            dropped += _drop_listener(session, ws)
 
-    results = await asyncio.gather(*(safe_send(ws) for ws in targets))
-    disconnected = {ws for ws in results if ws is not None}
-
-    if disconnected:
-        session.listener_ws_set -= disconnected
-        logger.info("Removed %d disconnected listener(s) from %s", len(disconnected), session.id)
+    if dropped:
+        logger.info("Dropped %d listener(s) whose send queue was full from %s", dropped, session.id)
         await notify_host_status(session)
 
 
@@ -3381,7 +3449,10 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
                 if message["type"] == "websocket.disconnect":
                     break
                 if message.get("type") == "websocket.receive" and message.get("text") == "ping":
-                    await websocket.send_text("pong")
+                    try:
+                        await websocket.send_text("pong")
+                    except Exception:
+                        break  # closing, e.g. the server dropped this listener as too slow
             except asyncio.TimeoutError:
                 try:
                     await websocket.send_json({"type": "ping"})
@@ -3394,7 +3465,7 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
         logger.warning("Listener WS error (%s): %s", session_id, type(e).__name__)
     finally:
         if added and session is not None:
-            session.listener_ws_set.discard(websocket)
+            _detach_listener(session, websocket)  # no-op for the set if the server already dropped it
             logger.info("Listener disconnected from %s (%d remaining)", session.id, len(session.listener_ws_set))
             await notify_host_status(session)
             await discard_session_if_idle(session)

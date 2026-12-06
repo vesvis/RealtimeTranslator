@@ -44,6 +44,16 @@ Source: `app-review-round6.md`. One fix agent per item, sequentially, each commi
     - `python -m unittest discover -s tests -v`: 36 tests OK. Each of 8 in-memory mutations of the new server code fails at least one new test.
     - Server on 127.0.0.1:8791 (`TRUSTED_PROXY_HOPS=1`, `--no-proxy-headers`): `/health` 200, `verify_security.py` all pass; listener WS with rotating leftmost XFF gives ten 4004 then 4029. The new check also passes with default uvicorn settings and fails against the old `--proxy-headers` + `FORWARDED_ALLOW_IPS=*` setup.
     - Browser: `/listen` with `listener.js` force-refreshed contains the retry; with the loopback IP miss-limited, `/listen/482917` shows "Busy — retrying in 15 s...", then "30 s" after the first retry; 0 console errors.
+- [x] **Fix 4 — Close listeners dropped from the broadcast, and stop one slow phone delaying the room (A4)**:
+  - `server.py`:
+    - Each listener gets a `ListenerOutbox`: a bounded queue (`LISTENER_QUEUE_MAX_FRAMES` = 32, above the 20-item delivery burst) drained in order by its own sender task, created on the listener's first broadcast. `_broadcast_raw_to_listeners` only queues, so the delivery worker never waits for a slow phone.
+    - A send that fails or takes longer than `LISTENER_SEND_TIMEOUT_S` (5 s), or a full queue, calls `_drop_listener`: the listener leaves `listener_ws_set`, its sender stops, the host gets the new count, and the socket is closed with 1013 in a tracked background task (`_listener_tasks`), bounded by `LISTENER_CLOSE_TIMEOUT_S` (3 s), that never raises. `listener.js` treats 1013 like any transient drop ("Connection dropped. Reconnecting in 2s..."), so no static files changed.
+    - `listener_websocket`: the `finally` uses `_detach_listener` (also stops the sender); a `pong` that fails because the server already closed the socket ends the loop quietly instead of logging a warning. The IP slot is still released once.
+  - New `tests/test_listener_broadcast.py` (9 tests): failed and hung sends drop and close with 1013 and notify the host; healthy listeners get a 24-frame burst in order; a slow listener doesn't delay a healthy one; a full queue drops and closes; a close that hangs or raises stays quiet; `listener_websocket` cleans up once after the server closes the socket (also when the close hangs).
+  - **Verified:**
+    - `python -m unittest discover -s tests -v`: 45 tests OK, parity passes. Each of 10 in-memory mutations of the new code fails at least one new test.
+    - Server on 127.0.0.1:8794: `/health` 200, `verify_security.py` all pass.
+    - Real uvicorn + websockets, one healthy listener and one raw-socket listener that stops reading (send timeout set to 1 s): the stalled one is dropped after 1.5 s and reads close code 1013 once it resumes; the endpoint cleans up once (host counts 1, 2, 1, 1); the healthy one gets 58/58 frames in order with a 0.23 s max gap; no warnings. The same script on the previous commit: the stalled socket is never closed, and the healthy listener stalls 5.2 s and gets 33 frames.
 
 ---
 
