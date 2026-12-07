@@ -86,8 +86,8 @@ python -m py_compile server.py providers.py verify_security.py
 python -c "import providers, server; print(providers.describe())"
 
 # Run all tests (fakes only, no keys or network); detailed parity report: python tests/test_buffer_sync.py
-# The JS checks need Node (on PATH, or in C:\Program Files\nodejs or %LOCALAPPDATA%\Programs\nodejs);
-# without it they are skipped, so check the summary for skips.
+# The JS checks need Node (on PATH, NODE=<path to node>, or in C:\Program Files\nodejs or %LOCALAPPDATA%\Programs\nodejs);
+# without it they are skipped, so check the summary for skips. REQUIRE_NODE=1 makes a missing Node fail them.
 python -m unittest discover -s tests -v
 
 # Run local server

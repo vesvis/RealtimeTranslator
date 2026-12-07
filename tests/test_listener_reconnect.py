@@ -11,37 +11,22 @@ Usage: python tests/test_listener_reconnect.py -v
 from __future__ import annotations
 
 import json
-import os
-import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
-from typing import Optional
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-HARNESS = Path(__file__).resolve().parent / "listener_reconnect_harness.js"
+TESTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TESTS_DIR.parent
+HARNESS = TESTS_DIR / "listener_reconnect_harness.js"
 LISTENER_JS = REPO_ROOT / "static" / "js" / "listener.js"
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from _node import NODE, needs_node  # noqa: E402
 
 
-def _find_node_binary() -> Optional[str]:
-    """Locate Node.js on PATH or in the standard Windows install paths."""
-    found = shutil.which("node")
-    if found:
-        return found
-    if os.name == "nt":
-        for candidate in (
-            r"C:\Program Files\nodejs\node.exe",
-            os.path.expandvars(r"%LOCALAPPDATA%\Programs\nodejs\node.exe"),
-        ):
-            if candidate and os.path.isfile(candidate):
-                return candidate
-    return None
-
-
-NODE = _find_node_binary()
-
-
-@unittest.skipUnless(NODE, "Node.js not found; listener.js reconnect checks not run")
+@needs_node("listener.js reconnect checks")
 class ListenerReconnectTest(unittest.TestCase):
     def run_scenario(self, name: str) -> None:
         proc = subprocess.run(

@@ -33,3 +33,8 @@
 - **What went wrong**: After editing `static/js/theme.js`, a plain reload in the browser pane kept running the old file, because static assets are served without `Cache-Control`, so a check could pass or fail against stale code.
 - **Detection signal**: A change to a `static/js/*.js` or `static/css/*.css` file doesn't show up after reloading, or behaviour contradicts the diff.
 - **Prevention rule**: Before verifying a static-asset edit, force-refresh it (`await fetch(url, {cache: 'reload'})` for each changed asset, then reload the page), or check the served file contains the change.
+
+### 2026-12-06 — Test Helpers Must Keep Single-Test Runs Working
+- **What went wrong**: A first version of `BoundedAsyncTestCase` replaced each test method with a plain function on the instance. The full suite passed, but `unittest`'s loader treats a plain function on an instance as a static method, so `python -m unittest test_x.Class.test_name` broke.
+- **Detection signal**: A test helper that wraps or replaces test methods, setUp/tearDown or the loader's view of a TestCase.
+- **Prevention rule**: Replace a method on an instance only with a bound method (`types.MethodType`), and after changing test scaffolding, check a single test by name and a file run directly, not just `discover`.

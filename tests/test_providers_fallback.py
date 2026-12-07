@@ -26,6 +26,7 @@ import httpx  # noqa: E402
 import openai  # noqa: E402
 
 import providers  # noqa: E402
+from _bounded import BoundedAsyncTestCase  # noqa: E402
 from _pinned_env import PINNED_PROVIDER_SETTINGS, pin_provider_settings  # noqa: E402
 
 PRIMARY = PINNED_PROVIDER_SETTINGS["TRANSLATION_MODEL"]
@@ -58,7 +59,7 @@ class FakeOpenAIClient:
         return [c["model"] for c in self.calls]
 
 
-class ChatCompleteFallbackTest(unittest.IsolatedAsyncioTestCase):
+class ChatCompleteFallbackTest(BoundedAsyncTestCase):
     def setUp(self) -> None:
         pin_provider_settings(self)
         # Fresh learned-quirk and rejected-model caches for every test

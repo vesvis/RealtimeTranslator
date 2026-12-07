@@ -13,13 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-import struct
 import sys
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, List
+from typing import Any, Dict, List
 from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -31,9 +30,10 @@ for _p in (str(REPO_ROOT), str(TESTS_DIR)):
 from starlette.datastructures import Headers  # noqa: E402
 
 import server  # noqa: E402
+from _bounded import BoundedAsyncTestCase, wait_until  # noqa: E402
+from _fakes import FAKE_AUDIO, unpack_audio_frame  # noqa: E402
 from _pinned_env import pin_server_settings  # noqa: E402
 
-FAKE_AUDIO = b"ID3fake-mp3-bytes" + b"\x00" * 48
 IP = "203.0.113.7"
 
 
@@ -66,8 +66,7 @@ class FakeListener:
         self.frames.append({"at": time.monotonic(), "kind": kind, "payload": payload})
 
     async def send_bytes(self, data: bytes) -> None:
-        header_len = struct.unpack(">I", data[:4])[0]
-        await self._send("bytes", json.loads(data[4:4 + header_len].decode("utf-8")))
+        await self._send("bytes", unpack_audio_frame(data)[0])
 
     async def send_text(self, data: str) -> None:
         await self._send("text", json.loads(data) if data.startswith("{") else {"type": data})
@@ -95,21 +94,17 @@ class FakeListener:
 class FakeHost:
     def __init__(self) -> None:
         self.statuses: List[int] = []
+        self.close_codes: List[int] = []
 
     async def send_json(self, data: dict) -> None:
         if data.get("type") == "status":
             self.statuses.append(data["listener_count"])
 
-
-async def wait_until(predicate: Callable[[], bool], timeout: float = 3.0, what: str = "condition") -> None:
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        if time.monotonic() > deadline:
-            raise AssertionError(f"timed out after {timeout}s waiting for {what}")
-        await asyncio.sleep(0.005)
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        self.close_codes.append(code)
 
 
-class BroadcastTestBase(unittest.IsolatedAsyncioTestCase):
+class BroadcastTestBase(BoundedAsyncTestCase):
     async def asyncSetUp(self) -> None:
         pin_server_settings(self, server)
         self.session = server.Session(id="246810")  # __post_init__ starts its processor tasks

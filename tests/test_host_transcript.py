@@ -12,37 +12,22 @@ Usage: python tests/test_host_transcript.py -v
 from __future__ import annotations
 
 import json
-import os
-import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
-from typing import Optional
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-HARNESS = Path(__file__).resolve().parent / "host_transcript_harness.js"
+TESTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TESTS_DIR.parent
+HARNESS = TESTS_DIR / "host_transcript_harness.js"
 HOST_HTML = REPO_ROOT / "static" / "host.html"
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from _node import NODE, needs_node  # noqa: E402
 
 
-def _find_node_binary() -> Optional[str]:
-    """Locate Node.js on PATH or in the standard Windows install paths."""
-    found = shutil.which("node")
-    if found:
-        return found
-    if os.name == "nt":
-        for candidate in (
-            r"C:\Program Files\nodejs\node.exe",
-            os.path.expandvars(r"%LOCALAPPDATA%\Programs\nodejs\node.exe"),
-        ):
-            if candidate and os.path.isfile(candidate):
-                return candidate
-    return None
-
-
-NODE = _find_node_binary()
-
-
-@unittest.skipUnless(NODE, "Node.js not found; host.html transcript checks not run")
+@needs_node("host.html transcript checks")
 class HostTranscriptTest(unittest.TestCase):
     def run_scenario(self, name: str) -> None:
         proc = subprocess.run(

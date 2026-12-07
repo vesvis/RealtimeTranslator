@@ -43,8 +43,10 @@ from openai.types.completion_usage import CompletionTokensDetails, PromptTokensD
 import providers  # noqa: E402
 import server  # noqa: E402
 import test_host_takeover as takeover  # noqa: E402  (module import: its tests aren't collected here)
+from _bounded import BoundedAsyncTestCase  # noqa: E402
+from _node import NODE, needs_node  # noqa: E402
 from _pinned_env import PINNED_PROVIDER_SETTINGS, pin_provider_settings, pin_server_settings  # noqa: E402
-from test_prompt_parity import JS_ENGINE_PATH, NODE, PROMPT_CASES  # noqa: E402
+from test_prompt_parity import JS_ENGINE_PATH, PROMPT_CASES  # noqa: E402
 from test_providers_fallback import status_error  # noqa: E402
 
 PRIMARY = PINNED_PROVIDER_SETTINGS["TRANSLATION_MODEL"]
@@ -151,7 +153,7 @@ class PromptCacheKeyTest(unittest.TestCase):
         self.assertEqual(len(prompts), len(PROMPT_CASES))
 
 
-class ChatCompleteUsageAndCacheKeyTest(unittest.IsolatedAsyncioTestCase):
+class ChatCompleteUsageAndCacheKeyTest(BoundedAsyncTestCase):
     def setUp(self) -> None:
         pin_provider_settings(self)
         for name in ("_model_quirks", "_rejected_models"):
@@ -249,7 +251,7 @@ class ChatCompleteUsageAndCacheKeyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c["model"] for c in client.calls], [legacy_style] * 5)
 
 
-class TranslateTextUsageTest(unittest.IsolatedAsyncioTestCase):
+class TranslateTextUsageTest(BoundedAsyncTestCase):
     """The real translate_text and chat_complete with a fake client, and the once-per-room log line."""
 
     async def asyncSetUp(self) -> None:
@@ -416,7 +418,7 @@ process.stdout.write(JSON.stringify(out));
 """
 
 
-@unittest.skipUnless(NODE, "Node.js not found; JS token usage / cache key parity not run")
+@needs_node("JS token usage / cache key parity")
 class JsTokenUsageParityTest(unittest.TestCase):
     js: Dict[str, Any] = {}
     CONTEXT = "Topic: Risale-i Nur lectures. Keep 'Üstad' as Ustad."

@@ -20,9 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import struct
 import sys
-import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,22 +36,15 @@ for _p in (str(REPO_ROOT), str(TESTS_DIR)):
 from starlette.datastructures import Headers  # noqa: E402
 
 import server  # noqa: E402
+from _bounded import BoundedAsyncTestCase, wait_until  # noqa: E402
+from _fakes import FAKE_AUDIO, unpack_audio_frame  # noqa: E402
 from _pinned_env import pin_server_settings  # noqa: E402
 
 IP = "203.0.113.20"
 ROOM = "135790"
 OWNER = "uid-owner"
 KEYS = {"deepgram": "dg-test-placeholder", "openai": "sk-test-placeholder"}
-FAKE_AUDIO = b"ID3fake-mp3-bytes" + b"\x00" * 48
 PAUSED = "The speaker has paused or ended the session."
-
-
-async def wait_until(predicate: Callable[[], bool], timeout: float = 3.0, what: str = "condition") -> None:
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        if time.monotonic() > deadline:
-            raise AssertionError(f"timed out after {timeout}s waiting for {what}")
-        await asyncio.sleep(0.005)
 
 
 class FakeHostSocket:
@@ -113,16 +104,16 @@ class FakeHostSocket:
 class FakeListener:
     def __init__(self) -> None:
         self.payloads: List[dict] = []
+        self.close_codes: List[int] = []
 
     async def send_text(self, data: str) -> None:
         self.payloads.append(json.loads(data))
 
     async def send_bytes(self, data: bytes) -> None:
-        header_len = struct.unpack(">I", data[:4])[0]
-        self.payloads.append(json.loads(data[4:4 + header_len].decode("utf-8")))
+        self.payloads.append(unpack_audio_frame(data)[0])
 
     async def close(self, code: int = 1000, reason: str = "") -> None:
-        pass
+        self.close_codes.append(code)
 
     def live_flags(self) -> List[bool]:
         return [p["is_live"] for p in self.payloads if p.get("type") == "status"]
@@ -160,7 +151,7 @@ class FakeSTT:
         await self.handlers[server.LiveTranscriptionEvents.Transcript](self, result)
 
 
-class HostTakeoverTestBase(unittest.IsolatedAsyncioTestCase):
+class HostTakeoverTestBase(BoundedAsyncTestCase):
     LOGIN_REQUIRED = True
 
     async def asyncSetUp(self) -> None:

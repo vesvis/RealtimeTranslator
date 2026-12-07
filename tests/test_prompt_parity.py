@@ -19,8 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import shutil
 import subprocess
 import sys
 import unittest
@@ -36,6 +34,8 @@ for _p in (str(REPO_ROOT), str(TESTS_DIR)):
 
 import providers  # noqa: E402
 import server  # noqa: E402
+from _bounded import BoundedAsyncTestCase  # noqa: E402
+from _node import NODE, needs_node  # noqa: E402
 from _pinned_env import pin_server_settings  # noqa: E402
 
 JS_ENGINE_PATH = REPO_ROOT / "static" / "js" / "personal-engine.js"
@@ -170,7 +170,7 @@ class BatchFlagsTest(unittest.TestCase):
         self.assertNotIn("Maintain consistent terminology, pronouns, and rhetorical flow.", prompt)
 
 
-class ProcessTaskFlagsTest(unittest.IsolatedAsyncioTestCase):
+class ProcessTaskFlagsTest(BoundedAsyncTestCase):
     """The real translate_text through _process_task, with a fake chat completion."""
 
     async def asyncSetUp(self) -> None:
@@ -299,25 +299,7 @@ process.stdout.write(JSON.stringify(out));
 """
 
 
-def _find_node_binary() -> Optional[str]:
-    """Locate Node.js on PATH or in the standard Windows install paths."""
-    found = shutil.which("node")
-    if found:
-        return found
-    if os.name == "nt":
-        for candidate in (
-            r"C:\Program Files\nodejs\node.exe",
-            os.path.expandvars(r"%LOCALAPPDATA%\Programs\nodejs\node.exe"),
-        ):
-            if candidate and os.path.isfile(candidate):
-                return candidate
-    return None
-
-
-NODE = _find_node_binary()
-
-
-@unittest.skipUnless(NODE, "Node.js not found; JS prompt/payload parity not run")
+@needs_node("JS prompt/payload parity")
 class JsParityTest(unittest.TestCase):
     js: Dict[str, Any] = {}
 

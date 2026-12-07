@@ -24,9 +24,7 @@ from __future__ import annotations
 import argparse
 import inspect
 import json
-import os
 import re
-import shutil
 import subprocess
 import sys
 import unittest
@@ -34,14 +32,20 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from unittest.mock import patch
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-FIXTURE_PATH = Path(__file__).resolve().parent / "shared_buffer_cases.json"
+TESTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TESTS_DIR.parent
+FIXTURE_PATH = TESTS_DIR / "shared_buffer_cases.json"
 JS_ENGINE_PATH = REPO_ROOT / "static" / "js" / "personal-engine.js"
 
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+for _p in (str(REPO_ROOT), str(TESTS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import server  # noqa: E402
+from _node import NODE, REQUIRE_NODE, missing_node_message, require_node  # noqa: E402
+
+LIVE_PARITY = "live JS buffer parity"
+NODE_RUN_TIMEOUT_S = 120
 
 
 # ============== Helpers: Python Buffer Adapter ==============
@@ -712,21 +716,6 @@ process.stdout.write(JSON.stringify({ cases: casesOut, minimum_content: minimumC
 """
 
 
-def _find_node_binary() -> Optional[str]:
-    """Locate the Node.js binary on PATH or in standard Windows install paths."""
-    found = shutil.which("node")
-    if found:
-        return found
-    if os.name == "nt":
-        for candidate in (
-            r"C:\Program Files\nodejs\node.exe",
-            os.path.expandvars(r"%LOCALAPPDATA%\Programs\nodejs\node.exe"),
-        ):
-            if candidate and os.path.isfile(candidate):
-                return candidate
-    return None
-
-
 def _get_node_version(node_bin: str) -> str:
     """Return `node --version` string (or 'unknown' if querying fails)."""
     try:
@@ -751,18 +740,22 @@ def run_node_suite(
     js_engine_path: Optional[Path] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """Run the shared fixture against static/js/personal-engine.js (or js_engine_path) using Node.js ESM."""
-    node_bin = node_bin or _find_node_binary()
+    node_bin = node_bin or NODE
     if not node_bin:
         return None, None
     engine_path = Path(js_engine_path) if js_engine_path is not None else JS_ENGINE_PATH
 
-    proc = subprocess.run(
-        [node_bin, "--input-type=module", "-e", JS_HARNESS, str(FIXTURE_PATH), str(engine_path)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [node_bin, "--input-type=module", "-e", JS_HARNESS, str(FIXTURE_PATH), str(engine_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=NODE_RUN_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        return None, f"Node ESM runner did not finish within {NODE_RUN_TIMEOUT_S}s"
     if proc.returncode != 0:
         return None, f"Node ESM runner failed (exit {proc.returncode}):\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
     try:
@@ -1194,7 +1187,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"[FAIL] Python (server.py): {len(py_errors)} error(s).")
 
     # 2. JS live parity via Node ESM (when Node is installed)
-    node_bin = _find_node_binary()
+    node_bin = NODE
     if node_bin:
         node_version = _get_node_version(node_bin)
         print(f"[INFO] Found node {node_version} at {node_bin}; running live ESM parity suite...")
@@ -1221,11 +1214,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                     f"[FAIL] JS live parity (node {node_version}): {len(js_errors)} case error(s), "
                     f"{len(parity_errors)} parity mismatch(es), {len(drift_errors)} known-drift error(s)."
                 )
+    elif REQUIRE_NODE:
+        all_errors.append(missing_node_message(LIVE_PARITY))
+        print(f"[FAIL] {missing_node_message(LIVE_PARITY)}.")
     else:
-        print(
-            "[SKIP] 'node' not found on PATH or standard Windows locations; live JS parity NOT run. "
-            "Install Node.js for full live JS execution parity."
-        )
+        print(f"[SKIP] {missing_node_message(LIVE_PARITY)}.")
 
     # 3. Static JS parity checks: always run, with or without Node
     static_errors = run_static_js_parity_checks(js_engine_path)
@@ -1251,10 +1244,13 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 class BufferSyncParityTest(unittest.TestCase):
-    """Lets `python -m unittest discover -s tests` run the full parity script."""
+    """Lets `python -m unittest discover -s tests` run the full parity script. Without Node the Python
+    and static checks still run (and can fail the test), but the test is then reported as skipped,
+    because the live JS parity it is named for didn't run."""
 
     def test_python_js_buffer_parity(self) -> None:
         self.assertEqual(main([]), 0, "buffer parity checks failed; see the output above")
+        require_node(self, f"{LIVE_PARITY} (the Python and static JS checks passed)")
 
 
 if __name__ == "__main__":

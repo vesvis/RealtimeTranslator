@@ -29,6 +29,7 @@ for _p in (str(REPO_ROOT), str(TESTS_DIR)):
 from starlette.datastructures import Headers  # noqa: E402
 
 import server  # noqa: E402
+from _bounded import BoundedAsyncTestCase  # noqa: E402
 from _pinned_env import pin_server_settings  # noqa: E402
 
 PEER = "10.20.30.40"  # the proxy (or client) at the other end of the TCP connection
@@ -203,7 +204,7 @@ class FakeWebSocket:
         return {"type": "websocket.disconnect"}
 
 
-class MissLimiterExemptionTest(unittest.IsolatedAsyncioTestCase):
+class MissLimiterExemptionTest(BoundedAsyncTestCase):
     IP = "203.0.113.7"
 
     async def asyncSetUp(self) -> None:

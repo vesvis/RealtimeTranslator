@@ -27,6 +27,7 @@ from fastapi import HTTPException  # noqa: E402
 from starlette.routing import WebSocketRoute  # noqa: E402
 
 import server  # noqa: E402
+from _bounded import BoundedAsyncTestCase  # noqa: E402
 from _pinned_env import pin_provider_settings  # noqa: E402
 
 # Sentinel values only; never real keys.
@@ -79,7 +80,7 @@ class ServerKeyFallbackTest(unittest.TestCase):
         self.assertEqual(server.server_key_fallback_providers(), ["soniox"])
 
 
-class StartupBannerTest(unittest.IsolatedAsyncioTestCase):
+class StartupBannerTest(BoundedAsyncTestCase):
     async def _banner(self) -> str:
         for name, value in (("sessions", {}), ("_recently_ended_codes", {})):
             patcher = mock.patch.object(server, name, value)

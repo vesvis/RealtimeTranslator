@@ -10,13 +10,11 @@ Run: python tests/test_pipeline_delivery.py   (or python -m unittest discover -s
 from __future__ import annotations
 
 import asyncio
-import json
-import struct
 import sys
 import time
 import unittest
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -26,39 +24,9 @@ for _p in (str(REPO_ROOT), str(TESTS_DIR)):
         sys.path.insert(0, _p)
 
 import server  # noqa: E402
+from _bounded import BoundedAsyncTestCase, wait_until  # noqa: E402
+from _fakes import FAKE_AUDIO, FakeSocket  # noqa: E402
 from _pinned_env import pin_server_settings  # noqa: E402
-
-FAKE_AUDIO = b"ID3fake-mp3-bytes" + b"\x00" * 48
-
-
-class FakeSocket:
-    """Stands in for a Starlette WebSocket; records what the server sends, or fails like a dead socket."""
-
-    def __init__(self, name: str, *, dead: bool = False) -> None:
-        self.name = name
-        self.dead = dead
-        self.frames: List[Dict[str, Any]] = []
-        self.send_attempts = 0
-
-    def _record(self, kind: str, payload: dict, audio: Optional[bytes] = None) -> None:
-        self.send_attempts += 1
-        if self.dead:
-            raise ConnectionError(f"{self.name}: socket closed")
-        self.frames.append({"at": time.monotonic(), "kind": kind, "payload": payload, "audio": audio})
-
-    async def send_bytes(self, data: bytes) -> None:
-        header_len = struct.unpack(">I", data[:4])[0]
-        meta = json.loads(data[4:4 + header_len].decode("utf-8"))
-        self._record("bytes", meta, data[4 + header_len:])
-
-    async def send_text(self, data: str) -> None:
-        self._record("text", json.loads(data))
-
-    async def send_json(self, data: dict) -> None:
-        self._record("json", data)
-
-    def messages(self, msg_type: str) -> List[dict]:
-        return [f["payload"] for f in self.frames if f["payload"].get("type") == msg_type]
 
 
 class FakeTranslation:
@@ -104,15 +72,7 @@ class FakeVoice:
         return FAKE_AUDIO
 
 
-async def wait_until(predicate: Callable[[], bool], timeout: float = 3.0, what: str = "condition") -> None:
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        if time.monotonic() > deadline:
-            raise AssertionError(f"timed out after {timeout}s waiting for {what}")
-        await asyncio.sleep(0.01)
-
-
-class PipelineDeliveryTest(unittest.IsolatedAsyncioTestCase):
+class PipelineDeliveryTest(BoundedAsyncTestCase):
     async def asyncSetUp(self) -> None:
         pin_server_settings(self, server)
         self.translation = FakeTranslation()
@@ -207,6 +167,8 @@ class PipelineDeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(dead, self.session.listener_ws_set)
         self.assertIn(self.listener, self.session.listener_ws_set)
         self.assertGreaterEqual(dead.send_attempts, 1)
+        await wait_until(lambda: dead.close_codes, what="the dead listener's socket closed")
+        self.assertEqual(dead.close_codes, [server.LISTENER_SLOW_CLOSE_CODE], "closed once, so the phone reconnects")
         self.assertEqual(self.host.messages("status")[-1], {"type": "status", "listener_count": 1})
         frames = self._audio_frames(self.listener)
         self.assertEqual(len(frames), 1)

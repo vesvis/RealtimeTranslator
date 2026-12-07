@@ -18,13 +18,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-import struct
 import sys
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from unittest import mock
 
 import httpx
@@ -36,13 +35,12 @@ for _p in (str(REPO_ROOT), str(TESTS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from starlette.datastructures import Headers  # noqa: E402
-
 import providers  # noqa: E402
 import server  # noqa: E402
+from _bounded import BoundedAsyncTestCase, wait_until  # noqa: E402
+from _fakes import FAKE_AUDIO, FakeSocket  # noqa: E402
 from _pinned_env import pin_server_settings  # noqa: E402
 
-FAKE_AUDIO = b"ID3fake-mp3-bytes" + b"\x00" * 48
 REAL_TRANSLATE_TEXT = server.translate_text  # the pipeline tests replace it; one test puts it back
 LEAK ="sk-test-LEAK-MARKER"  # stands in for anything in a provider's response we must not forward
 
@@ -76,45 +74,6 @@ def _sdk_error(cls: type, status: int, body: str) -> Exception:
     """A real openai SDK exception, built offline, to check the attributes we read."""
     request = httpx.Request("POST", "https://api.openai.invalid/v1/chat/completions")
     return cls(f"Error code: {status}", response=httpx.Response(status, request=request, text=body), body=None)
-
-
-class FakeSocket:
-    """Stands in for a Starlette WebSocket; records every message the server sends."""
-
-    def __init__(self, name: str) -> None:
-        self.name = name
-        self.frames: List[Dict[str, Any]] = []
-        self.headers = Headers(raw=[])
-        self.client = SimpleNamespace(host="203.0.113.9", port=1234)
-        self.incoming: asyncio.Queue = asyncio.Queue()
-
-    def _record(self, kind: str, payload: dict, audio: Optional[bytes] = None) -> None:
-        self.frames.append({"kind": kind, "payload": payload, "audio": audio})
-
-    async def accept(self) -> None:
-        pass
-
-    async def receive(self) -> dict:
-        return await self.incoming.get()
-
-    async def send_bytes(self, data: bytes) -> None:
-        header_len = struct.unpack(">I", data[:4])[0]
-        self._record("bytes", json.loads(data[4:4 + header_len].decode("utf-8")), data[4 + header_len:])
-
-    async def send_text(self, data: str) -> None:
-        self._record("text", json.loads(data))
-
-    async def send_json(self, data: dict) -> None:
-        self._record("json", data)
-
-    def messages(self, msg_type: str) -> List[dict]:
-        return [f["payload"] for f in self.frames if f["payload"].get("type") == msg_type]
-
-    def types(self) -> List[str]:
-        return [f["payload"].get("type") for f in self.frames]
-
-    def raw(self) -> str:
-        return json.dumps([f["payload"] for f in self.frames], ensure_ascii=False)
 
 
 class ScriptedTranslation:
@@ -157,14 +116,6 @@ class ScriptedVoice:
         if isinstance(action, BaseException):
             raise action
         return FAKE_AUDIO
-
-
-async def wait_until(predicate: Callable[[], bool], timeout: float = 3.0, what: str = "condition") -> None:
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        if time.monotonic() > deadline:
-            raise AssertionError(f"timed out after {timeout}s waiting for {what}")
-        await asyncio.sleep(0.01)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -257,7 +208,7 @@ class FakeHTTP:
         return SimpleNamespace(status_code=status, text=body, content=b"", json=lambda: {})
 
 
-class ProviderCallSiteTest(unittest.IsolatedAsyncioTestCase):
+class ProviderCallSiteTest(BoundedAsyncTestCase):
     async def asyncSetUp(self) -> None:
         pin_server_settings(self, server)
         patcher = mock.patch.object(providers, "_TTS_RETRY_BACKOFFS", (0.0, 0.0))
@@ -359,7 +310,7 @@ class ProviderCallSiteTest(unittest.IsolatedAsyncioTestCase):
 # ---------------------------------------------------------------------------------------------
 
 
-class PipelineTestBase(unittest.IsolatedAsyncioTestCase):
+class PipelineTestBase(BoundedAsyncTestCase):
     async def asyncSetUp(self) -> None:
         pin_server_settings(self, server)
         self.translation = ScriptedTranslation()
