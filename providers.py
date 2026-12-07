@@ -49,17 +49,29 @@ TTS_REQUEST_TIMEOUT_S = 10.0
 
 
 # ============== Shared HTTP client ==============
-# One pooled client for all provider REST calls (keeps TLS connections warm). API keys are
-# NEVER stored on it - they travel in per-request headers only.
+# One pooled client for all provider REST calls (keeps TLS connections warm), shared by every user's
+# requests. API keys are NEVER stored on it - they travel in per-request headers only - and it keeps
+# no cookies: one a provider set in answer to one user's request would go out with the next user's.
 
 _http_client: Optional[httpx.AsyncClient] = None
+
+
+def _no_cookies():
+    """A cookie jar that never stores or sends a cookie (allowed_domains=[] matches no domain)."""
+    from http.cookiejar import CookieJar, DefaultCookiePolicy
+    return CookieJar(DefaultCookiePolicy(allowed_domains=[]))
+
+
+def new_http_client(**kwargs) -> httpx.AsyncClient:
+    """A client like the shared one (kwargs go to httpx, e.g. a test's transport)."""
+    return httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0), cookies=_no_cookies(), **kwargs)
 
 
 def get_http_client() -> httpx.AsyncClient:
     """Lazily create the shared httpx client (call from inside the running event loop)."""
     global _http_client
     if _http_client is None or _http_client.is_closed:
-        _http_client = httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0))
+        _http_client = new_http_client()
     return _http_client
 
 
@@ -73,12 +85,11 @@ _openai_http_client: Optional[httpx.AsyncClient] = None
 
 def new_openai_http_client(**kwargs) -> httpx.AsyncClient:
     """A pool like the shared one (kwargs go to httpx, e.g. a test's transport)."""
-    from http.cookiejar import CookieJar, DefaultCookiePolicy
     from openai import DefaultAsyncHttpxClient
 
     # The SDK's own settings (connection limits, redirects), which each room's client used to get; every
-    # request sets its own timeout. allowed_domains=[]: no cookie is stored or sent.
-    return DefaultAsyncHttpxClient(cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])), **kwargs)
+    # request sets its own timeout. No cookie is stored or sent.
+    return DefaultAsyncHttpxClient(cookies=_no_cookies(), **kwargs)
 
 
 def openai_http_client() -> httpx.AsyncClient:
@@ -375,6 +386,7 @@ async def chat_complete(client, messages: list, temperature: float = 0.3, max_to
         if not api_key:
             raise ValueError("chat_complete needs either a client or an api_key")
         from openai import AsyncOpenAI
+        # Its own connection pool, for this one call: nothing it keeps (a cookie) reaches another user.
         client = AsyncOpenAI(api_key=api_key, timeout=TRANSLATION_TIMEOUT_S, max_retries=0)
     try:
         return await _chat_once(client, model or TRANSLATION_MODEL, messages, temperature, max_tokens, usage)

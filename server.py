@@ -128,6 +128,10 @@ CARRY_MAX_AGE_S = 15.0
 SESSION_IDLE_TTL_SECONDS = _int_env("SESSION_IDLE_TTL_SECONDS", 3600)
 SESSION_CODE_COOLDOWN_SECONDS = _int_env("SESSION_CODE_COOLDOWN_SECONDS", 1800)
 MAX_PENDING_SESSIONS_PER_HOST = _int_env("MAX_PENDING_SESSIONS_PER_HOST", 5)
+# Rooms one owner (signed-in user, or IP with login off) may hold, live or not. A room with a listener is
+# never idle, so without this one account could keep MAX_SESSIONS rooms alive with one phone each. Past it
+# the owner's oldest idle room goes first; the host's own flow reuses one room (resume, reconnect, takeover).
+MAX_ROOMS_PER_HOST = _int_env("MAX_ROOMS_PER_HOST", 5)
 
 ALLOWED_TTS_SERVICES = {"elevenlabs", "openai", "deepgram", "inworld"}
 OPENAI_VOICE_IDS = {"alloy", "echo", "fable", "onyx", "nova", "shimmer", "ash", "sage", "coral"}
@@ -604,6 +608,17 @@ def _prevalidate_firebase_jwt(token: Any) -> bool:
     return isinstance(kid, str) and bool(kid.strip())
 
 
+class HostEmailNotVerified(Exception):
+    """A valid sign-in whose email is on HOST_ALLOWED_EMAILS but not verified (_verify_firebase_token_sync).
+    Refused like any failing token, with HOST_EMAIL_NOT_VERIFIED_MESSAGE."""
+
+
+HOST_EMAIL_NOT_VERIFIED_MESSAGE = (
+    "Your email address is not verified, so this account can't host yet. Verify the address (or sign in "
+    "with Google), then sign out and back in."
+)
+
+
 def _verify_firebase_token_sync(token: str) -> Optional[str]:
     """Verify a Firebase ID token and return the user's uid."""
     from google.oauth2 import id_token as google_id_token
@@ -629,21 +644,28 @@ def _verify_firebase_token_sync(token: str) -> Optional[str]:
     if isinstance(firebase_info, dict) and firebase_info.get("sign_in_provider") == "anonymous":
         return None
 
+    # Open hosting by default: anyone signed in may host with their own keys. Only an allowlist makes
+    # the email matter, and then it must be proven: email sign-up accepts any address unverified.
     if HOST_ALLOWED_EMAILS:
         email = (claims.get("email") or "").strip().lower()
         if email not in HOST_ALLOWED_EMAILS:
             return None
+        if claims.get("email_verified") is not True:
+            raise HostEmailNotVerified()
 
     uid = claims.get("sub") or claims.get("user_id")
     return uid if isinstance(uid, str) and uid else None
 
 
 async def verify_host_token(token: Any) -> Optional[str]:
-    """Return the signed-in user's uid for a valid Firebase ID token, otherwise None."""
+    """Return the signed-in user's uid for a valid Firebase ID token, otherwise None.
+    Raises HostEmailNotVerified for a listed email that isn't verified, so the host can be told why."""
     if not _prevalidate_firebase_jwt(token):
         return None
     try:
         return await asyncio.to_thread(_verify_firebase_token_sync, token)
+    except HostEmailNotVerified:
+        raise
     except Exception as e:
         # Invalid/expired/forged token, or Google's certs unreachable. Never log the token itself.
         logger.warning("Host login check failed: %s", type(e).__name__)
@@ -865,7 +887,7 @@ def _compute_spoken_age_ms(spoken_at: Optional[float]) -> Optional[int]:
 @dataclass
 class ProcessingTask:
     """Task for the per-session translation queue."""
-    text: str
+    text: str = field(repr=False)  # what the host said: kept out of logs (see LOG_TRANSCRIPTS)
     session_id: str
     speaker_id: int
     source_span_s: float = 4.0
@@ -1586,12 +1608,15 @@ class Session:
     host_status_task: Optional[asyncio.Task] = field(default=None, repr=False)
     speaker_map: Dict[int, str] = field(default_factory=dict)
 
-    # Session-specific API keys (strict BYOK) and config
-    api_keys: Dict[str, str] = field(default_factory=dict)
-    config: Dict[str, Any] = field(default_factory=dict)
+    # repr=False on every field that holds the user's keys, their context/profile text, what was said,
+    # or who owns the room: repr(session) and str(session) can end up in a log or a traceback.
+
+    # Session-specific API keys (strict BYOK) and config (with the host's context text)
+    api_keys: Dict[str, str] = field(default_factory=dict, repr=False)
+    config: Dict[str, Any] = field(default_factory=dict, repr=False)
 
     # Context buffer & adaptive pacing (per session)
-    translation_context: list = field(default_factory=list)
+    translation_context: list = field(default_factory=list, repr=False)
     context_buffer_size: int = 6
     rate_controller: ClosedLoopRateController = field(default_factory=ClosedLoopRateController)
     # The OpenAI voice runs on its fallback model (set, logged and told to the host once; see
@@ -1610,12 +1635,12 @@ class Session:
     host_ws: Optional[WebSocket] = None
     # Arrival number of the newest host connection that owned the room (see host_broadcast_ws)
     host_conn_id: int = 0
-    owner_uid: Optional[str] = None
-    owner_ip: Optional[str] = None
+    owner_uid: Optional[str] = field(default=None, repr=False)
+    owner_ip: Optional[str] = field(default=None, repr=False)
     host_secret: str = field(default_factory=lambda: secrets.token_urlsafe(24), repr=False)
     reserved_until: float = field(default_factory=lambda: time.monotonic() + SESSION_IDLE_TTL_SECONDS)
     had_activity: bool = False
-    openai_client: Optional[AsyncOpenAI] = None
+    openai_client: Optional[AsyncOpenAI] = field(default=None, repr=False)
     _openai_client_key: Optional[str] = field(default=None, repr=False)
     connect_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -1754,33 +1779,41 @@ def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
 HOST_LOGIN_FAILURES_MESSAGE = "Too many failed login attempts. Wait a minute and try again."
 
 
-async def _verify_host_login(ip: str, token: Any) -> Tuple[Optional[str], bool]:
-    """Check a host's sign-in token: (uid or None, too many failures from this IP).
+async def _verify_host_login(ip: str, token: Any) -> Tuple[Optional[str], bool, bool]:
+    """Check a host's sign-in token: (uid or None, too many failures from this IP, refused only because
+    its email isn't verified (HostEmailNotVerified)).
 
     The token is always verified first, and only a failing token is counted and refused, so a valid
     token is never refused because other devices on the same network (a venue's Wi-Fi) sent bad ones.
     The failure count only picks the refusal of a failing token (429/4429 instead of 401/4001).
+    An unverified email is a failing token like any other; only the message differs.
 
     No cap runs before the check, because none is needed: a token that isn't a well-formed RS256 JWT is
     refused without any crypto; a well-formed one costs one signature check against Google's cached
     certificates (an unknown key id refetches them at most once a minute, _CachedCertRequest).
     """
-    uid = await verify_host_token(token)
+    email_not_verified = False
+    try:
+        uid = await verify_host_token(token)
+    except HostEmailNotVerified:
+        uid, email_not_verified = None, True
     if uid:
-        return uid, False
-    return None, not _host_auth_fail_limiter.allow(ip)
+        return uid, False, False
+    return None, not _host_auth_fail_limiter.allow(ip), email_not_verified
 
 
 async def _authenticate_host_http(request: Request, authorization: Optional[str]) -> Optional[str]:
     """Verify Firebase host token on HTTP endpoints when HOST_LOGIN_REQUIRED is enabled."""
     if not HOST_LOGIN_REQUIRED:
         return None
-    host_uid, too_many_failures = await _verify_host_login(_client_key(request), _extract_bearer_token(authorization))
+    host_uid, too_many_failures, email_not_verified = await _verify_host_login(
+        _client_key(request), _extract_bearer_token(authorization))
     if host_uid:
         return host_uid
     if too_many_failures:
         raise HTTPException(status_code=429, detail=HOST_LOGIN_FAILURES_MESSAGE)
-    raise HTTPException(status_code=401, detail="Sign in required to host a session.")
+    raise HTTPException(status_code=401, detail=HOST_EMAIL_NOT_VERIFIED_MESSAGE if email_not_verified
+                        else "Sign in required to host a session.")
 
 
 def _is_session_owner(
@@ -3720,6 +3753,13 @@ async def health_check():
     return {"status": "healthy", "timestamp": datetime.now().isoformat()}
 
 
+def rooms_per_host_message() -> str:
+    """POST /api/sessions's refusal past MAX_ROOMS_PER_HOST (host.html shows it)."""
+    rooms = "room" if MAX_ROOMS_PER_HOST == 1 else "rooms"
+    return (f"You already have {MAX_ROOMS_PER_HOST} {rooms} in use (a broadcast or listeners in each), the "
+            "most one account can hold. Keep using one of them, or wait until its listeners leave, then try again.")
+
+
 @app.post("/api/sessions")
 async def create_or_resume_session(
     request: Request,
@@ -3782,18 +3822,22 @@ async def create_or_resume_session(
             if old is not None and _room_is_idle(old) and _is_session_owner(old, host_uid, provided_secret):
                 await discard_session_if_idle(old, force=True)
 
-        # 4. Cap idle pending rooms per host (evict oldest 0-listener reservation; a room whose host is
-        # connecting is not idle)
+        # 4. Cap the owner's rooms: idle pending ones (MAX_PENDING_SESSIONS_PER_HOST) and all of them, live
+        # or not (MAX_ROOMS_PER_HOST). The oldest idle ones (no host, no listeners; a room whose host is
+        # connecting is not idle) are evicted to make room; past that, rooms in use are refused.
         owner_key = host_uid or ip
-        owned_idle = [
+        owned = [
             s for s in sessions.values()
-            if _room_is_idle(s)
-            and ((s.owner_uid == owner_key) if host_uid else (s.owner_uid is None and s.owner_ip == owner_key))
+            if ((s.owner_uid == owner_key) if host_uid else (s.owner_uid is None and s.owner_ip == owner_key))
         ]
-        if len(owned_idle) >= MAX_PENDING_SESSIONS_PER_HOST:
-            owned_idle.sort(key=lambda s: s.created_at)
-            for stale in owned_idle[: len(owned_idle) - MAX_PENDING_SESSIONS_PER_HOST + 1]:
-                await discard_session_if_idle(stale, force=True)
+        owned_idle = sorted((s for s in owned if _room_is_idle(s)), key=lambda s: s.created_at)
+        evict = max(len(owned_idle) - MAX_PENDING_SESSIONS_PER_HOST + 1, len(owned) - MAX_ROOMS_PER_HOST + 1, 0)
+        evicted = 0
+        for stale in owned_idle[:evict]:
+            if await discard_session_if_idle(stale, force=True):
+                evicted += 1
+        if len(owned) - evicted >= MAX_ROOMS_PER_HOST:
+            raise HTTPException(status_code=429, detail=rooms_per_host_message())
 
         if len(sessions) >= MAX_SESSIONS:
             raise HTTPException(
@@ -3880,6 +3924,26 @@ async def update_owned_session_metadata(
     if session.listener_ws_set:
         await broadcast_to_listeners(session, {"type": "session_info", "session": session.to_dict()})
     return session.to_dict()
+
+
+@app.delete("/api/sessions/{session_id}")
+async def end_owned_session(
+    request: Request,
+    session_id: str,
+    authorization: Optional[str] = Header(default=None),
+    x_host_secret: Optional[str] = Header(default=None),
+):
+    """End an owned room nobody is using (no host connected, no listeners) now, instead of when its
+    reservation runs out (verify_security.py cleans up with it). 409 while it's in use; 404 unless owned."""
+    host_uid = await _authenticate_host_http(request, authorization)
+    validated = validate_session_id(session_id)
+    session = get_session(validated)
+    if not session or not _is_session_owner(session, host_uid, (x_host_secret or "").strip()):
+        raise HTTPException(status_code=404, detail="Room not found")
+    if not await discard_session_if_idle(session, force=True):
+        raise HTTPException(status_code=409, detail="The room is in use (a broadcast or listeners).")
+    logger.info("Host Mode: Room %s ended by its owner", validated)
+    return {"ended": True}
 
 
 @app.get("/api/session/{session_id}")
@@ -4187,7 +4251,7 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
         # Host authentication: the token is checked first, so only a failing one is ever refused
         host_uid: Optional[str] = None
         if HOST_LOGIN_REQUIRED:
-            host_uid, too_many_failures = await _verify_host_login(ip, config_msg.get("id_token"))
+            host_uid, too_many_failures, email_not_verified = await _verify_host_login(ip, config_msg.get("id_token"))
             if too_many_failures:
                 await websocket.send_json({
                     "type": "error",
@@ -4201,7 +4265,8 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 await websocket.send_json({
                     "type": "error",
                     "code": "login_required",
-                    "message": "Please sign in to host a session. If you are signed in, sign out and back in, then try again.",
+                    "message": HOST_EMAIL_NOT_VERIFIED_MESSAGE if email_not_verified else
+                    "Please sign in to host a session. If you are signed in, sign out and back in, then try again.",
                 })
                 await websocket.close(code=4001, reason="Login required")
                 return
