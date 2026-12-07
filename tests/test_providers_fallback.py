@@ -210,8 +210,11 @@ class MockOpenAIMixin:
         real = openai.AsyncOpenAI
 
         def factory(*args: Any, **kwargs: Any) -> openai.AsyncOpenAI:
-            http_client = httpx.AsyncClient(transport=httpx.MockTransport(transport))
-            return real(*args, base_url="http://openai.test/v1", http_client=http_client, **kwargs)
+            # In place of the pool the caller passes (a room passes the shared one, see
+            # providers.openai_http_client); a client per room, like before.
+            kwargs.update(base_url="http://openai.test/v1",
+                          http_client=httpx.AsyncClient(transport=httpx.MockTransport(transport)))
+            return real(*args, **kwargs)
 
         patcher = mock.patch.object(target, "AsyncOpenAI", factory)
         patcher.start()

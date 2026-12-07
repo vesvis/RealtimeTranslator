@@ -63,15 +63,43 @@ def get_http_client() -> httpx.AsyncClient:
     return _http_client
 
 
+# One connection pool for every room's OpenAI SDK client (AsyncOpenAI(http_client=...)): without it each
+# room builds its own, about 0.8 MB and 0.27 s of certificate loading that blocks the event loop. The pool
+# shares connections only: each client sends its own key in each request's headers (strict BYOK; the pool
+# has no auth headers of its own) and the pool keeps no cookies. AsyncOpenAI.close() closes the http_client
+# it was given, so a room never closes its client (see server.Session.close_openai_client).
+_openai_http_client: Optional[httpx.AsyncClient] = None
+
+
+def new_openai_http_client(**kwargs) -> httpx.AsyncClient:
+    """A pool like the shared one (kwargs go to httpx, e.g. a test's transport)."""
+    from http.cookiejar import CookieJar, DefaultCookiePolicy
+    from openai import DefaultAsyncHttpxClient
+
+    # The SDK's own settings (connection limits, redirects), which each room's client used to get; every
+    # request sets its own timeout. allowed_domains=[]: no cookie is stored or sent.
+    return DefaultAsyncHttpxClient(cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])), **kwargs)
+
+
+def openai_http_client() -> httpx.AsyncClient:
+    """The shared pool for the OpenAI SDK clients (created on first use; closed by close_http_client)."""
+    global _openai_http_client
+    if _openai_http_client is None or _openai_http_client.is_closed:
+        _openai_http_client = new_openai_http_client()
+    return _openai_http_client
+
+
 async def close_http_client() -> None:
-    """Close the shared client (call from the app's shutdown hook)."""
-    global _http_client
-    client, _http_client = _http_client, None
-    if client is not None:
-        try:
-            await client.aclose()
-        except Exception:
-            pass
+    """Close the shared clients (call from the app's shutdown hook)."""
+    global _http_client, _openai_http_client
+    clients = (_http_client, _openai_http_client)
+    _http_client = _openai_http_client = None
+    for client in clients:
+        if client is not None:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
 
 
 # ============== Tier selection ==============
@@ -225,11 +253,31 @@ class TokenUsage:
     personal-engine.js TokenUsage keeps the same totals and gives the same summary().
     """
 
+    _COUNTS = ("requests", "failed", "prompt", "cached", "cache_write", "completion", "reasoning")
+
     def __init__(self) -> None:
         self.requests = 0
+        # Requests sent that got no answer: an error, a timeout, or abandoned in flight; a failed try that
+        # was retried counts here too (see _chat_once). Shown in the server's usage line, not in summary().
+        self.failed = 0
         self.prompt = self.cached = self.cache_write = self.completion = self.reasoning = 0
         # Answered requests per model (the server's usage line names the models; not part of summary())
         self.models: Dict[str, int] = {}
+
+    def copy(self) -> "TokenUsage":
+        other = TokenUsage()
+        for name in self._COUNTS:
+            setattr(other, name, getattr(self, name))
+        other.models = dict(self.models)
+        return other
+
+    def since(self, earlier: "TokenUsage") -> "TokenUsage":
+        """What was added after `earlier`, an earlier copy() of this object."""
+        delta = TokenUsage()
+        for name in self._COUNTS:
+            setattr(delta, name, getattr(self, name) - getattr(earlier, name))
+        delta.models = {m: n - earlier.models.get(m, 0) for m, n in self.models.items() if n > earlier.models.get(m, 0)}
+        return delta
 
     def add(self, usage, model: Optional[str] = None) -> None:
         """Count one answered request on `model` and its `usage` (an SDK object, a dict or None)."""
@@ -277,10 +325,13 @@ async def _chat_once(client, model: str, messages: list, temperature: float, max
             kwargs["extra_body"] = extra
         try:
             response = await client.chat.completions.create(**kwargs)
+        except asyncio.CancelledError:
             if usage is not None:
-                usage.add(getattr(response, "usage", None), model=model)
-            return (response.choices[0].message.content or "").strip()
+                usage.failed += 1  # sent, then abandoned in flight (e.g. at the caller's time limit)
+            raise
         except Exception as e:
+            if usage is not None:
+                usage.failed += 1
             last_error = e
             if getattr(e, "status_code", None) == 400:
                 quirk_tries += 1
@@ -302,6 +353,9 @@ async def _chat_once(client, model: str, messages: list, temperature: float, max
                 await asyncio.sleep(TRANSLATION_RETRY_BACKOFF_S)
                 continue
             raise
+        if usage is not None:
+            usage.add(getattr(response, "usage", None), model=model)
+        return (response.choices[0].message.content or "").strip()
     raise last_error
 
 

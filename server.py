@@ -749,6 +749,8 @@ class ProcessingTask:
     spoken_at: Optional[float] = None
     # Holds a carried chunk in front of its own text (see TranslationProcessor._take_carry)
     merged: bool = False
+    # The host connection whose speech this is (Session.host_conn_id; 0 if none)
+    host_conn_id: int = 0
 
 
 _MP3_BITRATES_V1_L3 = (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
@@ -983,9 +985,10 @@ class TranslationProcessor:
         # The last chunk whose translation failed for a transient reason (see _take_carry).
         self._carry: Optional[ProcessingTask] = None
         self._carry_failed_at = 0.0
-        # What this lane translated since the host connected, for the next request: the source texts
-        # ([PREVIOUS_SOURCE], newest last) and the speaker whose sentence the last one left open
-        # (continues=yes for that speaker's next chunk; None after a finished sentence or a drop).
+        # What this lane translated, for the next request: the source texts ([PREVIOUS_SOURCE], newest
+        # last; kept across a host reconnect in the same languages, see forget_context) and the speaker
+        # whose sentence the last one left open (continues=yes for that speaker's next chunk; None after a
+        # finished sentence, a drop or a host (re)connect).
         # Chunks never translated (carried, dropped, fillers, empty replies) are in neither.
         self._sources: List[str] = []
         self._open_speaker: Optional[int] = None
@@ -1022,6 +1025,7 @@ class TranslationProcessor:
         src_end_s: Optional[float] = None,
         speaker_gap_s: float = 0.0,
         spoken_at: Optional[float] = None,
+        host_conn_id: int = 0,
     ) -> None:
         if not self.is_running:
             return
@@ -1035,6 +1039,7 @@ class TranslationProcessor:
             src_end_s=src_end_s,
             speaker_gap_s=speaker_gap_s,
             spoken_at=spoken_at,
+            host_conn_id=host_conn_id,
         )
         if self.queue.full():
             try:
@@ -1159,12 +1164,17 @@ class TranslationProcessor:
 
     def reset_faults(self) -> None:
         """Forget failure state when a host (re)connects, which may bring new keys. A stage that is
-        still down is reported again on its next failure. The new connection's speech starts its own
-        [PREVIOUS_SOURCE] and never continues an earlier sentence."""
+        still down is reported again on its next failure. The new connection's speech never continues
+        an earlier sentence; the context ([PREVIOUS_SOURCE], [PREVIOUS_TRANSLATION]) stays unless the
+        languages changed (forget_context)."""
         self._faults.clear()
         self._carry = None
-        self._sources = []
         self._open_speaker = None
+
+    def forget_context(self) -> None:
+        """Drop the earlier sources and translations: a host reconnect changed the languages."""
+        self._sources = []
+        self.session.translation_context.clear()
 
     def fault_notices(self) -> List[dict]:
         """Listener notices for the stages that are down now, for a listener joining mid-outage."""
@@ -1277,7 +1287,10 @@ class TranslationProcessor:
             logger.info("Session %s: nothing to translate in a %d-word chunk", session.id, _effective_word_units(text))
             return
         self._sources = (self._sources + [text])[-6:]  # the buffer's history kept 6; the payload uses 5
-        self._open_speaker = None if task.ends_sentence else speaker_id
+        # A replaced connection's last chunk, translated after the new one connected (reset_faults),
+        # leaves no sentence open: the new connection's speech never continues it.
+        current = task.host_conn_id == session.host_conn_id
+        self._open_speaker = None if task.ends_sentence or not current else speaker_id
 
         if LOG_TRANSCRIPTS:
             logger.info("[%s/%s] TGT: %s", session.id, speaker_name, translation)
@@ -1459,6 +1472,9 @@ class Session:
     # Voice clips made per model, for the same log line
     voice_models: Dict[str, int] = field(default_factory=dict, repr=False)
     usage_logged: bool = field(default=False, repr=False)
+    # Both as of the room's last usage line, for the next one's counts (see log_usage_since_last_line)
+    usage_mark: providers.TokenUsage = field(default_factory=providers.TokenUsage, repr=False)
+    voice_models_mark: Dict[str, int] = field(default_factory=dict, repr=False)
 
     # Ownership, reservation lifecycle & concurrency
     host_ws: Optional[WebSocket] = None
@@ -1488,28 +1504,23 @@ class Session:
             return None  # never AsyncOpenAI(api_key=None): the SDK would read OPENAI_API_KEY
         if self.openai_client is not None and self._openai_client_key == key:
             return self.openai_client
-        # Key changed or not initialized yet; create a pooled client with explicit timeout (a translation's;
-        # translate_text also limits its total time, and voice requests set their own with with_options).
+        # Key changed or not initialized yet: a client with this key on the shared connection pool
+        # (providers.openai_http_client), with an explicit timeout (a translation's; translate_text also
+        # limits its total time, and voice requests set their own with with_options).
         # No SDK retry: it would repeat a request that failed for good (e.g. 429 insufficient_quota);
         # providers._chat_once and the voice loop retry only what providers.classify_failure allows.
-        old_client = self.openai_client
-        self.openai_client = AsyncOpenAI(api_key=key, timeout=TRANSLATION_TIMEOUT_S, max_retries=0)
+        # The old client is just dropped, never closed: closing it would close the shared pool, and the
+        # requests it still has in flight (a voice clip) finish normally on that pool.
+        self.openai_client = AsyncOpenAI(api_key=key, timeout=TRANSLATION_TIMEOUT_S, max_retries=0,
+                                         http_client=providers.openai_http_client())
         self._openai_client_key = key
-        if old_client is not None:
-            try:
-                asyncio.create_task(old_client.close())
-            except RuntimeError:
-                pass
         return self.openai_client
 
     async def close_openai_client(self) -> None:
-        client, self.openai_client = self.openai_client, None
+        """Let go of the room's OpenAI client. It is not closed: AsyncOpenAI.close() would close the
+        connection pool every room shares, which only the app's shutdown closes (providers.close_http_client)."""
+        self.openai_client = None
         self._openai_client_key = None
-        if client is not None:
-            try:
-                await client.close()
-            except Exception:
-                pass
 
     def to_dict(self) -> dict:
         raw_ceiling = self.config.get("buffer_ceiling_s") if isinstance(self.config, dict) else None
@@ -2835,27 +2846,50 @@ def _model_counts(counts: Dict[str, int]) -> str:
     return ",".join(f"{model}({n})" for model, n in counts.items()) or "none"
 
 
-def log_session_usage(session: Session) -> None:
-    """Log the room's translation token totals (counts only) once, when the room ends, with the models
-    actually used: answered translations and voice clips per model (e.g. tts-1 after a voice fallback).
+def _log_usage_line(session: Session, which: str, usage: providers.TokenUsage, voice_models: Dict[str, int]) -> None:
+    # Counts only: answered and failed translations, tokens, and the models actually used (answered
+    # translations and voice clips per model, e.g. tts-1 after a voice fallback).
+    logger.info("Translation usage for room %s %s: %s failed=%d translation_models=%s voice_models=%s",
+                session.id, which, usage.summary(), usage.failed, _model_counts(usage.models),
+                _model_counts(voice_models))
 
-    Called where a room is discarded and at shutdown, never from a host connection's cleanup: a room
-    outlives reconnects and takeovers, so its totals are logged once whichever connection ended last.
-    """
+
+def log_usage_since_last_line(session: Session) -> None:
+    """At the end of every host connection: log what the room used since its last usage line, so the
+    counts show up within minutes, not only when the room ends (an open tab keeps it for hours) or
+    never (a crash). Nothing is logged when nothing was used."""
+    usage = session.token_usage.since(session.usage_mark)
+    voice = {m: n - session.voice_models_mark.get(m, 0) for m, n in session.voice_models.items()
+             if n > session.voice_models_mark.get(m, 0)}
+    session.usage_mark = session.token_usage.copy()
+    session.voice_models_mark = dict(session.voice_models)
+    if usage.requests or usage.failed or voice:
+        _log_usage_line(session, "since its last usage line (a host connection ended)", usage, voice)
+
+
+def log_session_usage(session: Session) -> None:
+    """Log the room's totals once, when the room ends (discarded, or at shutdown); never from a host
+    connection's cleanup, which logs only what was used since the last line (log_usage_since_last_line)."""
     if session.usage_logged:
         return
     session.usage_logged = True
     usage = session.token_usage
-    if usage.requests:
-        logger.info("Translation usage for room %s: %s translation_models=%s voice_models=%s", session.id,
-                    usage.summary(), _model_counts(usage.models), _model_counts(session.voice_models))
+    if usage.requests or usage.failed:
+        _log_usage_line(session, "in total (room ended)", usage, session.voice_models)
+
+
+def _room_is_idle(session: Session) -> bool:
+    """No host, no listeners, and no host connection being set up: that one holds the room's connect
+    lock while speech recognition starts (seconds), and then takes the room."""
+    return session.host_ws is None and not session.listener_ws_set and not session.connect_lock.locked()
 
 
 async def discard_session_if_idle(session: Optional[Session], *, force: bool = False) -> bool:
-    """Remove a host session that has neither a host nor listeners once its reservation expires (or when forced)."""
+    """Remove a host session that has neither a host nor listeners once its reservation expires (or when forced).
+    Never while a host connection is starting up (see _room_is_idle)."""
     if session is None:
         return False
-    if session.host_ws is not None or session.listener_ws_set:
+    if not _room_is_idle(session):
         return False
     now = time.monotonic()
     if not force and now < session.reserved_until:
@@ -2877,10 +2911,7 @@ async def _cleanup_expired_sessions() -> int:
     """Reap idle sessions whose reservation TTL has expired."""
     now = time.monotonic()
     _prune_recently_ended_codes(now)
-    candidates = [
-        s for s in list(sessions.values())
-        if s.host_ws is None and not s.listener_ws_set and now >= s.reserved_until
-    ]
+    candidates = [s for s in list(sessions.values()) if _room_is_idle(s) and now >= s.reserved_until]
     removed = 0
     for sess in candidates:
         if await discard_session_if_idle(sess, force=True):
@@ -2889,17 +2920,16 @@ async def _cleanup_expired_sessions() -> int:
 
 
 async def _session_sweeper_loop(interval: float = 60.0) -> None:
-    """Periodically reap expired idle room reservations."""
-    try:
-        while True:
-            await asyncio.sleep(interval)
+    """Periodically reap expired idle room reservations (which also logs their usage). A sweep that
+    fails is logged and the next one runs as usual; only a cancel (shutdown) ends the loop."""
+    while True:
+        await asyncio.sleep(interval)
+        try:
             removed = await _cleanup_expired_sessions()
             if removed:
                 logger.info("Reaped %d expired idle room(s)", removed)
-    except asyncio.CancelledError:
-        raise
-    except Exception as e:
-        logger.warning("Session sweeper error: %s", type(e).__name__)
+        except Exception as e:  # not asyncio.CancelledError, a BaseException: shutdown still ends the loop
+            logger.error("Session sweeper error (the next sweep runs as usual): %s", type(e).__name__)
 
 
 # ============== Shared WebSocket Helpers ==============
@@ -3368,6 +3398,7 @@ async def lifespan(app: FastAPI):
         f"Tier: {d['tier'].upper()}  |  speech-to-text: {d['stt_provider']}  |  "
         f"translation: {d['translation_model']}  |  default voice service: {d['tts_provider']}"
     )
+    providers.openai_http_client()  # build the shared pool now, so no room's first request waits for it
     sweeper_task = asyncio.create_task(_session_sweeper_loop())
     try:
         yield
@@ -3520,20 +3551,15 @@ async def create_or_resume_session(
         # 3. Explicitly retire the host's previous idle room when requesting a new code
         if isinstance(raw_replace, str) and SESSION_ID_RE.fullmatch(raw_replace.strip()):
             old = sessions.get(raw_replace.strip())
-            if (
-                old is not None
-                and old.host_ws is None
-                and not old.listener_ws_set
-                and _is_session_owner(old, host_uid, provided_secret)
-            ):
+            if old is not None and _room_is_idle(old) and _is_session_owner(old, host_uid, provided_secret):
                 await discard_session_if_idle(old, force=True)
 
-        # 4. Cap idle pending rooms per host (evict oldest 0-listener reservation)
+        # 4. Cap idle pending rooms per host (evict oldest 0-listener reservation; a room whose host is
+        # connecting is not idle)
         owner_key = host_uid or ip
         owned_idle = [
             s for s in sessions.values()
-            if s.host_ws is None
-            and not s.listener_ws_set
+            if _room_is_idle(s)
             and ((s.owner_uid == owner_key) if host_uid else (s.owner_uid is None and s.owner_ip == owner_key))
         ]
         if len(owned_idle) >= MAX_PENDING_SESSIONS_PER_HOST:
@@ -3834,16 +3860,26 @@ HOST_TAKEOVER_CLOSE_CODE = 4010
 HOST_TAKEOVER_CLOSE_REASON = "Taken over by a new connection"
 HOST_CLOSE_TIMEOUT_S = 3.0
 _host_connection_ids = itertools.count(1)  # arrival order of host connections
+ROOM_UNAVAILABLE_ERROR = {
+    "type": "error",
+    "code": "session_not_found",
+    "message": "This room code has expired or is unavailable. Please generate a new room code.",
+}
 
 
-async def _close_host_socket(ws: WebSocket) -> None:
-    """Close a host socket that lost the room to a newer connection. A half-open socket's close can
-    hang, so it is bounded, and it never raises (the socket may already be closed)."""
+async def _close_host_socket(ws: WebSocket, code: int = HOST_TAKEOVER_CLOSE_CODE,
+                             reason: str = HOST_TAKEOVER_CLOSE_REASON) -> None:
+    """Close a host socket that can't have the room (taken over, superseded or refused). Never raises
+    (the socket may already be closed).
+
+    Not really bounded by HOST_CLOSE_TIMEOUT_S: with uvicorn's websockets 12, a half-open socket's
+    close ignores the cancel and finishes its own closing handshake, about 13 s in all, and the ASGI
+    layer gives no way to abort the connection sooner. So it is never awaited under the room's connect
+    lock: a replaced socket is closed in a tracked background task, and a refused connection's own
+    handler closes it after leaving the lock (the server drops a close sent after the handler returned).
+    """
     try:
-        await asyncio.wait_for(
-            ws.close(code=HOST_TAKEOVER_CLOSE_CODE, reason=HOST_TAKEOVER_CLOSE_REASON),
-            timeout=HOST_CLOSE_TIMEOUT_S,
-        )
+        await asyncio.wait_for(ws.close(code=code, reason=reason), timeout=HOST_CLOSE_TIMEOUT_S)
     except Exception:
         pass
 
@@ -3871,6 +3907,9 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
     stt_closing = False
     stt_error_sent = False
     stt_dead_event = asyncio.Event()
+    # (close code, reason) for a connection refused under the connect lock; closed in `finally`,
+    # after the lock is released, so the owner's next connection never waits on that close.
+    refused_close: Optional[Tuple[int, str]] = None
 
     try:
         try:
@@ -3972,6 +4011,7 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                     src_end_s=flushed.src_end_s,
                     speaker_gap_s=flushed.speaker_gap_s,
                     spoken_at=flushed.spoken_at,
+                    host_conn_id=conn_id,
                 )
 
         async def on_transcript(self, result, **kwargs):
@@ -4055,19 +4095,15 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             existing = sessions.get(session_id)
             if existing is None or not _is_session_owner(existing, host_uid, provided_host_secret):
                 logger.warning("Host Mode: Rejected unavailable/unowned room %s", session_id)
-                await websocket.send_json({
-                    "type": "error",
-                    "code": "session_not_found",
-                    "message": "This room code has expired or is unavailable. Please generate a new room code.",
-                })
-                await websocket.close(code=4004, reason="Room unavailable")
+                refused_close = (4004, "Room unavailable")
+                await websocket.send_json(ROOM_UNAVAILABLE_ERROR)
                 return
 
             if conn_id < existing.host_conn_id:
                 # A newer connection from this owner took the room while this one was still being
                 # set up (e.g. a slow sign-in check). This one is stale: it must not take the room back.
                 logger.info("Host Mode: Refused a superseded host connection for room %s", session_id)
-                await _close_host_socket(websocket)
+                refused_close = (HOST_TAKEOVER_CLOSE_CODE, HOST_TAKEOVER_CLOSE_REASON)
                 return
 
             stt_connection = make_stt(
@@ -4096,6 +4132,14 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 })
                 return
 
+            if sessions.get(session_id) is not existing:
+                # The room ended during the handshake (e.g. at shutdown; a room isn't discarded while
+                # its connect lock is held). Never go live on a room listeners can't reach.
+                logger.warning("Host Mode: Room %s ended while speech recognition was starting", session_id)
+                refused_close = (4004, "Room unavailable")
+                await websocket.send_json(ROOM_UNAVAILABLE_ERROR)
+                return
+
             # Same owner, newer connection: take the room over. The old connection keeps its own
             # cleanup (STT, pending text), but no longer touches the room's ownership (see finally).
             replaced_ws = existing.host_ws
@@ -4119,6 +4163,10 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 session.owner_uid = host_uid
 
             session.api_keys = user_keys
+            # The earlier translations are context only in the same languages (kept across a plain reconnect)
+            previous_langs = (session.config.get("source_lang"), session.config.get("target_lang"))
+            if previous_langs != (source_lang_code, target_lang_code):
+                session.processor.forget_context()
             session.config = {
                 "source_lang": source_lang_code,
                 "target_lang": target_lang_code,
@@ -4223,7 +4271,11 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                     src_end_s=trailing.src_end_s,
                     speaker_gap_s=trailing.speaker_gap_s,
                     spoken_at=trailing.spoken_at,
+                    host_conn_id=conn_id,
                 )
+
+        if session is not None:
+            log_usage_since_last_line(session)
 
         # "Paused" only if no connection owns the room by now. After a takeover, or a reconnect that
         # finished while this one was closing, listeners are hearing the newer connection.
@@ -4234,6 +4286,9 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 "message": "The speaker has paused or ended the session.",
             })
             await discard_session_if_idle(session)
+
+        if refused_close is not None:
+            await _close_host_socket(websocket, *refused_close)
 
         _release_ip_ws_slot(ip)
         logger.info("Host Mode: Session %s ended", session_id)

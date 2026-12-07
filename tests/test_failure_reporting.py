@@ -687,13 +687,20 @@ class ContinuityTest(PipelineTestBase):
         self.assertEqual([text for text, _ in self.sent()], [first] + queued[1:])
         self.assertEqual(self.sent()[1:3], [(queued[1], False), (queued[2], True)])
 
-    async def test_host_reconnect_starts_a_new_context(self) -> None:
+    async def test_host_reconnect_keeps_the_context_but_never_continues(self) -> None:
         await self.enqueue("Bu durum adaletli,", ends_sentence=False)
         await self.settle()
-        self.processor.reset_faults()  # what a host (re)connect does
+        self.processor.reset_faults()  # what every host (re)connect does
         await self.enqueue("münasip düşmüyor.")
         await self.settle()
-        self.assertEqual(self.translation.calls[-1], ("münasip düşmüyor.", [], False))
+        self.assertEqual(self.translation.calls[-1], ("münasip düşmüyor.", ["Bu durum adaletli,"], False))
+        self.assertEqual(len(self.session.translation_context), 2)
+
+        self.processor.forget_context()  # what a reconnect in other languages adds
+        self.assertEqual(self.session.translation_context, [])
+        await self.enqueue("Yeni bir konu.")
+        await self.settle()
+        self.assertEqual(self.translation.calls[-1], ("Yeni bir konu.", [], False))
 
 
 if __name__ == "__main__":

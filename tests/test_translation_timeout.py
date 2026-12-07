@@ -33,6 +33,7 @@ for _p in (str(REPO_ROOT), str(TESTS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import providers  # noqa: E402
 import server  # noqa: E402
 from _bounded import BoundedAsyncTestCase  # noqa: E402
 from _node import NODE, needs_node  # noqa: E402
@@ -60,13 +61,14 @@ class TranslateTextTimeLimitTest(BoundedAsyncTestCase):
             result = self.handler(request)
             return await result if asyncio.iscoroutine(result) else result
 
-        # The real client from Session.get_openai_client, talking to the fake transport.
-        http_client = httpx.AsyncClient(transport=httpx.MockTransport(transport))
+        # The real client from Session.get_openai_client, on a shared pool that talks to the fake transport.
+        http_client = providers.new_openai_http_client(transport=httpx.MockTransport(transport))
         self.addAsyncCleanup(http_client.aclose)
-        factory = functools.partial(server.AsyncOpenAI, base_url="http://openai.test/v1", http_client=http_client)
-        patcher = mock.patch.object(server, "AsyncOpenAI", factory)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        factory = functools.partial(server.AsyncOpenAI, base_url="http://openai.test/v1")
+        for patcher in (mock.patch.object(server, "AsyncOpenAI", factory),
+                        mock.patch.object(providers, "_openai_http_client", http_client)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.session = server.Session(id="975310", api_keys={"openai": "sk-test-not-a-key"})
         self.session.config = {"translation_model": "gpt-test"}
 
@@ -103,6 +105,8 @@ class TranslateTextTimeLimitTest(BoundedAsyncTestCase):
         self.assertLess(elapsed, 0.6, "the retry must not double the wait")
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(self.session.translation_context, [])
+        usage = self.session.token_usage
+        self.assertEqual((usage.requests, usage.failed), (0, 1), "the abandoned request is counted as failed")
 
     async def test_a_fast_connection_error_is_still_retried_within_the_limit(self) -> None:
         def fail_once(request: httpx.Request) -> httpx.Response:
@@ -113,6 +117,8 @@ class TranslateTextTimeLimitTest(BoundedAsyncTestCase):
         self.handler = fail_once
         self.assertEqual(await server.translate_text("Merhaba.", self.session), "EN.")
         self.assertEqual(len(self.requests), 2)
+        usage = self.session.token_usage
+        self.assertEqual((usage.requests, usage.failed), (1, 1), "the failed try isn't hidden by the retry")
 
     async def test_an_answer_with_no_text_is_not_a_failure(self) -> None:
         for content in ("", "  ", None, ",", " . ", "Um."):

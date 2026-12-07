@@ -221,6 +221,7 @@ class ChatCompleteUsageAndCacheKeyTest(BoundedAsyncTestCase):
         self.assertEqual(retry["extra_body"]["max_completion_tokens"], 500)
         self.assertEqual(retry["temperature"], 0.3)
         self.assertEqual(totals.requests, 1, "only the answered request is counted")
+        self.assertEqual(totals.failed, 1, "the refused one is counted as failed")
         self.assertEqual(totals.models, {PRIMARY: 1})
 
         # Remembered: the next request goes without the key straight away.
@@ -285,8 +286,8 @@ class TranslateTextUsageTest(BoundedAsyncTestCase):
             await server.discard_session_if_idle(self.session, force=True)  # a second discard of the same room
             await server._cleanup_expired_sessions()
         lines = [r.getMessage() for r in logs.records if USAGE_LINE in r.getMessage()]
-        self.assertEqual(lines, ["Translation usage for room 246810: requests=3 prompt=5685 cached=5376 "
-                                 "cache_hit=95% cache_write=309 completion=120 reasoning=0 "
+        self.assertEqual(lines, ["Translation usage for room 246810 in total (room ended): requests=3 prompt=5685 "
+                                 "cached=5376 cache_hit=95% cache_write=309 completion=120 reasoning=0 failed=0 "
                                  f"translation_models={PRIMARY}(3) voice_models=none"])
         for secret_or_text in ("Merhaba", "Risale", self.client.api_key, "rt-"):
             self.assertNotIn(secret_or_text, lines[0])
@@ -301,13 +302,14 @@ class TranslateTextUsageTest(BoundedAsyncTestCase):
             await server.discard_session_if_idle(self.session, force=True)
         lines = [r.getMessage() for r in logs.records if USAGE_LINE in r.getMessage()]
         self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith("Translation usage for room 246810: requests=1 "))
+        self.assertTrue(lines[0].startswith("Translation usage for room 246810 in total (room ended): requests=1 "))
 
 
 class TakeoverUsageLogTest(takeover.HostTakeoverTestBase):
-    """A takeover and a normal host disconnect don't log; discarding the room logs exactly once."""
+    """Every host connection that ends (taken over or not) logs what the room used since its last usage
+    line; discarding the room logs its total once."""
 
-    async def test_logged_once_after_takeover_and_disconnect(self) -> None:
+    async def test_a_line_per_host_connection_and_the_total_once(self) -> None:
         with self.assertLogs(server.logger, level="INFO") as logs:
             a = takeover.FakeHostSocket("A", self.config())
             a_task = await self.connect_live(a)
@@ -316,18 +318,30 @@ class TakeoverUsageLogTest(takeover.HostTakeoverTestBase):
             b_task = await self.connect_live(b)
             await asyncio.wait_for(a_task, timeout=2.0)  # the old connection's cleanup has run
             self.session.token_usage.add(sdk_usage(1900, 1792, 38, 0))
+            self.session.token_usage.failed += 1         # e.g. a timed-out request
+            self.session.voice_models["gpt-4o-mini-tts"] = 2
             await self.end(b, b_task)                     # the owner's connection ends normally
             await self.settle()
-            during_host_cleanup = [r for r in logs.output if USAGE_LINE in r]
+            c = takeover.FakeHostSocket("C", self.config())
+            await self.end(c, await self.connect_live(c))  # a connection that used nothing logs nothing
+            during_host_cleanup = [r.getMessage() for r in logs.records if USAGE_LINE in r.getMessage()]
 
             self.session.listener_ws_set.clear()          # the last listener leaves; the room is reaped
             self.assertTrue(await server.discard_session_if_idle(self.session, force=True))
             await server.discard_session_if_idle(self.session, force=True)
-        self.assertEqual(during_host_cleanup, [])
+        room = takeover.ROOM
+        self.assertEqual(during_host_cleanup, [
+            f"Translation usage for room {room} since its last usage line (a host connection ended): requests=1 "
+            "prompt=1895 cached=0 cache_hit=0% cache_write=0 completion=40 reasoning=0 failed=0 "
+            "translation_models=none voice_models=none",
+            f"Translation usage for room {room} since its last usage line (a host connection ended): requests=1 "
+            "prompt=1900 cached=1792 cache_hit=94% cache_write=0 completion=38 reasoning=0 failed=1 "
+            "translation_models=none voice_models=gpt-4o-mini-tts(2)",
+        ])
         lines = [r.getMessage() for r in logs.records if USAGE_LINE in r.getMessage()]
-        self.assertEqual(lines, [f"Translation usage for room {takeover.ROOM}: requests=2 prompt=3795 cached=1792 "
-                                 "cache_hit=47% cache_write=0 completion=78 reasoning=0 "
-                                 "translation_models=none voice_models=none"])
+        self.assertEqual(lines[2:], [f"Translation usage for room {room} in total (room ended): requests=2 prompt=3795 "
+                                     "cached=1792 cache_hit=47% cache_write=0 completion=78 reasoning=0 failed=1 "
+                                     "translation_models=none voice_models=gpt-4o-mini-tts(2)"])
 
 
 # ---------------------------------------------------------------------------------------------
