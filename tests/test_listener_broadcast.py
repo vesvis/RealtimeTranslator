@@ -1,10 +1,17 @@
 """Listener broadcast: per-listener queues, and closing listeners that can't keep up (no network, no API keys).
 
-- A listener whose send fails, hangs past LISTENER_SEND_TIMEOUT_S or whose queue fills is removed
-  from the room, its socket is closed with 1013 so the phone reconnects, and the host gets the new count.
+- A listener whose send fails, hangs past LISTENER_SEND_TIMEOUT_S, whose queue fills or whose oldest
+  frame waited past LISTENER_MAX_QUEUE_WAIT_S is removed from the room, its socket is closed with 1013
+  so the phone reconnects, and the host gets the new count from a background task (never awaited by
+  a broadcast; one update per burst of drops).
 - Healthy listeners get every frame in order, and a slow one never delays them.
-- A close that hangs or raises stays quiet and doesn't break later broadcasts.
-- listener_websocket's own cleanup still runs once after the server closed the socket.
+- A frame is packed once and shared, so its age is stamped when it is queued.
+- A sender stops after its listener is detached, even if the cancel is lost (Python 3.11's wait_for).
+- A close that hangs or raises stays quiet; an unexpected error is logged by type as a warning; none
+  breaks later broadcasts.
+- Shutdown cancels the background tasks and waits for them at most BACKGROUND_TASKS_SHUTDOWN_TIMEOUT_S.
+- listener_websocket's own cleanup still runs once after the server closed the socket, and the close is
+  sent while the handler still runs (uvicorn discards a close sent after it returned).
 
 Run: python tests/test_listener_broadcast.py   (or python -m unittest discover -s tests)
 """
@@ -12,13 +19,16 @@ Run: python tests/test_listener_broadcast.py   (or python -m unittest discover -
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import json
+import logging
 import sys
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -92,11 +102,18 @@ class FakeListener:
 
 
 class FakeHost:
+    """The host's socket. Give it an unset `gate` and every send hangs until the gate is set."""
+
     def __init__(self) -> None:
         self.statuses: List[int] = []
         self.close_codes: List[int] = []
+        self.gate: Optional[asyncio.Event] = None
+        self.sends_started = 0
 
     async def send_json(self, data: dict) -> None:
+        self.sends_started += 1
+        if self.gate is not None:
+            await self.gate.wait()
         if data.get("type") == "status":
             self.statuses.append(data["listener_count"])
 
@@ -112,14 +129,14 @@ class BroadcastTestBase(BoundedAsyncTestCase):
         self.session.host_ws = self.host
 
     async def asyncTearDown(self) -> None:
-        tasks = [t for t in server._listener_tasks if not t.done()]
+        tasks = [t for t in server._background_tasks if not t.done()]
         for t in tasks:
             t.cancel()
         proc = self.session.processor
         tasks.extend(t for t in (proc._worker_task, proc._delivery_task) if t is not None)
         proc.stop()
         await asyncio.gather(*tasks, return_exceptions=True)
-        self.assertEqual(server._listener_tasks, set(), "a listener task outlived its test")
+        self.assertEqual(server._background_tasks, set(), "a listener task outlived its test")
 
     def patch_limits(self, **limits: Any) -> None:
         patcher = mock.patch.multiple(server, **limits)
@@ -227,18 +244,18 @@ class ListenerBroadcastTest(BroadcastTestBase):
         self.assertEqual(self.host.statuses, [1])
         self.assertEqual(healthy.seqs(), list(range(6)))
         await asyncio.sleep(0)
-        self.assertEqual({t for t in server._listener_tasks if not t.done()},
+        self.assertEqual({t for t in server._background_tasks if not t.done()},
                          {self.session.listener_outboxes[healthy].task}, "the stalled sender kept running")
 
     async def test_close_that_hangs_or_raises_does_not_break_broadcast(self) -> None:
         created: List[asyncio.Task] = []
-        real_track = server._track_listener_task
+        real_track = server._track_background_task
 
         def track(coro: Any) -> asyncio.Task:
             created.append(real_track(coro))
             return created[-1]
 
-        self.patch_limits(LISTENER_CLOSE_TIMEOUT_S=0.05, _track_listener_task=track)
+        self.patch_limits(LISTENER_CLOSE_TIMEOUT_S=0.05, _track_background_task=track)
         healthy = FakeListener("healthy")
         hangs = FakeListener("close-hangs", send="raise", close="hang")
         raises = FakeListener("close-raises", send="raise", close="raise")
@@ -256,13 +273,216 @@ class ListenerBroadcastTest(BroadcastTestBase):
         self.assertEqual(healthy.seqs(), [0, 1, 2])
         self.assertEqual(self.host.statuses[-1], 1)
         await asyncio.sleep(0)
-        self.assertEqual({t for t in server._listener_tasks if not t.done()},
+        self.assertEqual({t for t in server._background_tasks if not t.done()},
                          {self.session.listener_outboxes[healthy].task}, "a close task is still running")
         finished = [t for t in created if t.done()]
-        self.assertEqual(len(finished), 4, "two senders and two closes should have finished")
+        self.assertEqual(sorted(t.get_coro().__name__ for t in finished),
+                         ["_close_dropped_listener"] * 2 + ["_run"] * 2 + ["_send_host_status_while_due"],
+                         "two senders, two closes and one host status update (for both drops) should have finished")
         for t in finished:  # an exception here would surface as "Task exception was never retrieved"
             self.assertFalse(t.cancelled())
             self.assertIsNone(t.exception())
+
+
+class GatedListener(FakeListener):
+    """Each send waits until `gate` is set; `sending` tells when the sender is inside a send."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.gate = asyncio.Event()
+        self.sending = False
+
+    async def _send(self, kind: str, payload: dict) -> None:
+        self.sending = True
+        await self.gate.wait()
+        await super()._send(kind, payload)
+
+
+class HalfOpenListener(FakeListener):
+    """Its close() swallows the first cancel and goes on until `release` is set, like websockets 12 on a
+    half-open socket: it ignores the cancel and finishes its closing handshake (about 13 s on the real
+    server). A second cancel ends it, as one ends websockets' final wait."""
+
+    def __init__(self, name: str, **kwargs: Any) -> None:
+        super().__init__(name, **kwargs)
+        self.release = asyncio.Event()
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        self.closed = True
+        self.close_codes.append(code)
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            self.close_cancelled = True  # swallowed
+            await self.release.wait()
+
+
+class OutboxBoundsTest(BroadcastTestBase):
+    async def test_stale_frames_drop_a_slow_listener_while_a_fast_one_keeps_everything(self) -> None:
+        # R1: the slow phone needs less than the send timeout per frame, so it is never timed out, and its
+        # queue never fills; only the wait of its oldest frame shows it falling further behind.
+        self.patch_limits(LISTENER_SEND_TIMEOUT_S=1.0, LISTENER_MAX_QUEUE_WAIT_S=0.25)
+        fast, slow = FakeListener("fast", send_delay=0.01), FakeListener("slow", send_delay=0.1)
+        self.join(fast, slow)
+        frames = 12
+        self.assertLess(frames, server.LISTENER_QUEUE_MAX_FRAMES)
+        queued_at: Dict[int, float] = {}
+
+        with self.assertLogs(server.logger, level="INFO") as logs:
+            for seq in range(frames):  # one every 0.04 s: the slow phone falls 0.06 s further behind each time
+                queued_at[seq] = time.monotonic()
+                await server.broadcast_audio_to_listeners(self.session, {"text": f"t{seq}", "seq": seq}, FAKE_AUDIO)
+                await asyncio.sleep(0.04)
+            await wait_until(lambda: slow.close_codes and self.host.statuses, what="slow listener dropped")
+            await wait_until(lambda: len(fast.frames) == frames, what="fast frames")
+
+        self.assertEqual(fast.seqs(), list(range(frames)))
+        self.assert_dropped(slow)
+        self.assertEqual(self.host.statuses, [1])
+        self.assertIn(fast, self.session.listener_ws_set)
+        self.assertTrue(any("whose next frame had waited" in r.getMessage() for r in logs.records), "not a full queue")
+        self.assertGreaterEqual(len(slow.frames), 1, "it was served until it fell behind")
+        self.assertLess(len(slow.frames), frames)
+        # What spoken_age_ms leaves out for a frame that was sent: its wait plus its send, both bounded.
+        cap = server.LISTENER_MAX_QUEUE_WAIT_S + server.LISTENER_SEND_TIMEOUT_S
+        for f in slow.frames:
+            self.assertLess(f["at"] - queued_at[f["payload"]["seq"]], cap)
+
+    async def test_audio_frame_is_packed_once_so_its_age_is_stamped_when_queued(self) -> None:
+        # No copy of the clip per listener: every listener's sender sends the same bytes object, so a
+        # phone whose send starts later gets the same spoken_age_ms (the error the bounds above cap).
+        sent: Dict[str, Any] = {}
+
+        class RawListener(FakeListener):
+            async def send_bytes(self, data: bytes) -> None:
+                sent[self.name] = data
+                await super().send_bytes(data)
+
+        fast, slow = RawListener("fast"), RawListener("slow", send_delay=0.05)
+        self.join(fast, slow)
+        await self.send_status(0)  # the slow phone's next send starts about 0.05 s later
+        await server.broadcast_audio_to_listeners(self.session, {"text": "t", "seq": 1}, FAKE_AUDIO,
+                                                  spoken_at=time.monotonic() - 15.0)
+        await wait_until(lambda: len(fast.frames) == 2 and len(slow.frames) == 2, what="both frames")
+        self.assertIs(sent["fast"], sent["slow"])
+        age = fast.frames[1]["payload"]["spoken_age_ms"]
+        self.assertGreaterEqual(age, 15000)
+        self.assertEqual(slow.frames[1]["payload"]["spoken_age_ms"], age)
+
+    async def test_sender_stops_after_detach_even_when_the_cancel_is_lost(self) -> None:
+        # R4: on Python 3.11, wait_for drops a cancel that arrives just as the send finishes (3.13 never
+        # does). Simulate it: detach the listener mid-send the way _detach_listener does, minus the cancel.
+        ws = GatedListener("phone")
+        self.join(ws)
+        await self.send_status(0)
+        await self.send_status(1)
+        outbox = self.session.listener_outboxes[ws]
+        await wait_until(lambda: ws.sending, what="the sender is inside its send")
+
+        self.session.listener_ws_set.discard(ws)
+        self.session.listener_outboxes.pop(ws)
+        ws.gate.set()
+        await wait_until(outbox.task.done, what="the sender stopped by itself")
+
+        self.assertFalse(outbox.task.cancelled())
+        self.assertEqual(ws.seqs(), [0], "nothing is sent after the detach")
+        self.assertEqual(ws.close_codes, [], "it left on its own: no close")
+
+    async def test_overflow_never_waits_on_a_hanging_host(self) -> None:
+        # A full queue used to make the broadcast await notify_host_status, up to 5 s on a slow host.
+        self.patch_limits(LISTENER_QUEUE_MAX_FRAMES=1)
+        self.host.gate = asyncio.Event()  # the host's socket is stuck
+        a, b = FakeListener("a"), FakeListener("b")
+        stalled = [FakeListener(f"stalled{i}", send="hang") for i in range(3)]
+        self.join(a, b, *stalled)
+
+        # Frame 0 sticks in each stalled sender, 1 fills its queue and 2 overflows it: 3 drops at once.
+        for seq in range(3):
+            started = time.monotonic()
+            await self.send_status(seq)
+            self.assertLess(time.monotonic() - started, 0.05, "the broadcast waited on the host")
+            await asyncio.sleep(0.01)
+        await wait_until(lambda: len(a.frames) == 3 and len(b.frames) == 3, what="healthy frames")
+        for ws in stalled:
+            self.assert_dropped(ws)
+        await wait_until(lambda: self.host.sends_started, what="the host update started")
+        self.assertEqual(self.host.sends_started, 1, "one update for the whole burst")
+
+        # A drop while that update is stuck on the host's socket: one more update follows it.
+        b.send_mode = "raise"
+        await self.send_status(3)
+        await wait_until(lambda: b.close_codes, what="b dropped")
+        self.assertEqual(self.host.sends_started, 1)
+        self.host.gate.set()
+        await wait_until(lambda: len(self.host.statuses) == 2, what="both updates")
+        self.assertEqual(self.host.statuses, [2, 1])
+        self.assertEqual(a.seqs(), [0, 1, 2, 3])
+
+    async def test_unexpected_errors_are_logged_by_type_and_never_reach_the_broadcast(self) -> None:
+        # A socket without close() (a broken fake once hid behind `except Exception: pass`) and a send
+        # failing with an unexpected error: each logged as a warning naming the type only.
+        class NoCloseListener(FakeListener):
+            @property
+            def close(self) -> Any:  # type: ignore[override]
+                raise AttributeError(f"'{type(self).__name__}' object has no attribute 'close'")
+
+        class OddSendListener(FakeListener):
+            async def _send(self, kind: str, payload: dict) -> None:
+                raise TypeError("frame body 12345")
+
+        healthy, no_close, odd = FakeListener("healthy"), NoCloseListener("no-close", send="raise"), OddSendListener("odd")
+        self.join(healthy, no_close, odd)
+        with self.assertLogs(server.logger, level="DEBUG") as logs:
+            for seq in range(3):
+                await self.send_status(seq)
+            await wait_until(lambda: len(healthy.frames) == 3, what="healthy frames")
+            await wait_until(lambda: self.host.statuses, what="host status")
+            await server._close_host_socket(NoCloseListener("host"))  # awaited directly: must not raise either
+        self.assertEqual(healthy.seqs(), [0, 1, 2])
+        self.assertEqual(self.session.listener_ws_set, {healthy})
+        warnings = [r.getMessage() for r in logs.records if r.levelno >= logging.WARNING]
+        self.assertEqual(sorted(warnings), [
+            "Closing a socket with 1013: unexpected AttributeError",  # no-close, dropped (ConnectionError: info)
+            "Closing a socket with 4010: unexpected AttributeError",  # the host socket
+            "Dropped a slow or disconnected listener from 246810 (TypeError)",  # odd
+        ])
+        self.assertIn("Dropped a slow or disconnected listener from 246810 (ConnectionError)",
+                      [r.getMessage() for r in logs.records if r.levelno == logging.INFO])
+        self.assertTrue(all("12345" not in r.getMessage() for r in logs.records), "never a body")
+        await asyncio.sleep(0)
+        self.assertEqual({t for t in server._background_tasks if not t.done()},
+                         {self.session.listener_outboxes[healthy].task})
+
+
+class ShutdownTest(BroadcastTestBase):
+    async def test_shutdown_cancels_background_tasks_and_waits_at_most_its_bound(self) -> None:
+        self.patch_limits(BACKGROUND_TASKS_SHUTDOWN_TIMEOUT_S=0.2, sessions={self.session.id: self.session},
+                          _recently_ended_codes={})
+        idle = FakeListener("idle")                               # its sender waits on an empty queue
+        half_open = HalfOpenListener("half-open", send="raise")   # its close ignores the cancel
+        self.join(idle, half_open)
+        self.host.gate = asyncio.Event()                          # the host status update hangs
+        try:
+            await self.send_status(0)
+            await wait_until(lambda: half_open.close_codes and self.host.sends_started and idle.frames,
+                             what="a close and a host update in progress")
+            sender = self.session.listener_outboxes[idle].task
+            status = self.session.host_status_task
+            close = next(t for t in server._background_tasks if t.get_coro().__name__ == "_close_dropped_listener")
+
+            with self.assertLogs(server.logger, level="INFO") as logs, contextlib.redirect_stdout(io.StringIO()):
+                async with server.lifespan(server.app):
+                    started = time.monotonic()  # the shutdown starts here
+            self.assertLess(time.monotonic() - started, 1.0, "shutdown waited past its bound")
+            self.assertTrue(sender.cancelled())
+            self.assertTrue(status.cancelled())
+            self.assertFalse(close.done(), "a close that ignores the cancel is left behind, not waited for")
+            self.assertTrue(half_open.close_cancelled)
+            self.assertIn("Shutdown: 1 background task(s) still closing sockets",
+                          [r.getMessage() for r in logs.records])
+        finally:
+            half_open.release.set()  # the close finishes (also when an assertion failed)
+        await asyncio.wait_for(close, timeout=1.0)
 
 
 class EndpointSocket(FakeListener):
@@ -343,6 +563,33 @@ class ListenerEndpointCleanupTest(BroadcastTestBase):
 
     async def test_endpoint_cleans_up_when_the_close_hangs(self) -> None:
         await self.drop_through_endpoint(close="hang")
+
+    async def test_dropped_listeners_close_is_sent_while_its_handler_still_runs(self) -> None:
+        # uvicorn discards a close sent after the handler has returned (the phone would never get 1013).
+        # So the background close must find listener_websocket still running, and the handler must stay in
+        # receive() while a half-open socket's close drags on, until the socket reports the disconnect.
+        handler_done_at_close: List[bool] = []
+
+        class HalfOpenEndpoint(EndpointSocket):
+            async def close(self, code: int = 1000, reason: str = "") -> None:  # no reply from the phone
+                handler_done_at_close.append(task.done())
+                await FakeListener.close(self, code, reason)
+
+        ws = HalfOpenEndpoint("half-open", close="hang")
+        task = await self.connect(ws)
+        ws.fail_broadcasts = True
+        await self.send_status(0)
+        await wait_until(lambda: ws.close_codes, what="the server closed the socket")
+
+        self.assertEqual(handler_done_at_close, [False])
+        self.assert_dropped(ws)
+        await asyncio.sleep(0.1)  # the close has timed out (LISTENER_CLOSE_TIMEOUT_S); the socket is still open
+        self.assertFalse(task.done(), "the handler returned before its socket reported the disconnect")
+        self.assertEqual(server._listener_ws_connections_by_ip[IP], 1, "its IP slot is held while the socket is open")
+
+        ws.incoming.put_nowait({"type": "websocket.disconnect", "code": 1006})
+        await asyncio.wait_for(task, timeout=2.0)
+        self.assertEqual(dict(server._listener_ws_connections_by_ip), {})
 
 
 if __name__ == "__main__":

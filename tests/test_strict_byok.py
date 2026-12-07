@@ -216,7 +216,7 @@ class StrictByokTestBase(BoundedAsyncTestCase):
             tasks.extend(t for t in (proc._worker_task, proc._delivery_task) if t is not None)
             tasks.extend(proc._in_flight_tts)
             proc.stop()
-        tasks.extend(t for t in server._listener_tasks if not t.done())
+        tasks.extend(t for t in server._background_tasks if not t.done())
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

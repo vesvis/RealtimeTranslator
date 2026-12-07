@@ -186,7 +186,7 @@ class HostTakeoverTestBase(BoundedAsyncTestCase):
             if not task.done():
                 task.cancel()
         await asyncio.gather(*self.handlers, return_exceptions=True)
-        tasks = [t for t in server._listener_tasks if not t.done()]
+        tasks = [t for t in server._background_tasks if not t.done()]
         for t in tasks:
             t.cancel()
         proc = self.session.processor
@@ -254,7 +254,7 @@ class HostTakeoverTestBase(BoundedAsyncTestCase):
     @staticmethod
     def host_close_tasks() -> List[asyncio.Task]:
         """Pending background closes of replaced host sockets (listener senders share the set)."""
-        return [t for t in server._listener_tasks
+        return [t for t in server._background_tasks
                 if not t.done() and t.get_coro().__name__ == "_close_host_socket"]
 
     def assert_owner(self, ws: FakeHostSocket) -> None:

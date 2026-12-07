@@ -73,6 +73,47 @@ Source: `app-review-round7.md`. One fix agent per item (11–22), sequentially, 
     - The reviewer's sweep-during-connect repro: at HEAD the sweeper removed the room mid-handshake (processor stopped, 0 translations, a listener can't find it); now it removes nothing, the room stays registered, 1 translation reaches the host and a listener finds the room.
     - Real uvicorn with silent raw clients (`scratchpad\fix15\close_lock_wait.py`): the owner's next reconnect waited 13.0 s (superseded) and 20.0 s (not the owner) for the connect lock at HEAD, 0.00 s now; the clients still get 4010, and `session_not_found` + 4004.
     - `py_compile`; server on 127.0.0.1:8040: `/health` 200, `verify_security.py` 23 PASS. No `static/` change (no browser check), no live provider calls.
+- [x] **Listener outbox (review fix 16) (R1, R4, Q8 server parts, fix-4 and fix-15 loose ends)**:
+  - [x] R1: each queued frame carries the time it was queued (`ListenerOutbox.put`). When the sender takes a frame that waited longer than `LISTENER_MAX_QUEUE_WAIT_S` (10 s), the listener is dropped like a full queue: 1013, the phone reconnects fresh. The check runs at most one send (5 s) after the bound is crossed, also in silence.
+  - [x] `spoken_age_ms` stays stamped when a frame is queued. The frame is packed once and shared by every listener, so a per-listener age would mean a copy of every clip per listener; that copy was not added. The age leaves out the frame's wait in its listener's queue and its send. The bounds cap that at 10 s + 5 s. The comments and `_compute_spoken_age_ms`'s docstring say so; it no longer claims the age is exact.
+  - [x] R4: after each send, the sender returns when `session.listener_outboxes.get(ws) is not self`. On Python 3.11, `wait_for` drops a cancel that arrives just as the send finishes; the sender used to wait on its empty queue for good.
+  - [x] Fix-4 loose end:
+    - No broadcast or sender awaits `notify_host_status` any more. `_drop_listener` calls `_schedule_host_status`, which sends the count from one tracked background task per room.
+    - The count is read when it is sent, so a burst of drops sends one update, and a drop during a stuck send is followed by one more.
+    - The listener handler's own join and leave updates are unchanged.
+  - [x] Q8:
+    - `_listener_tasks`/`_track_listener_task` are now `_background_tasks`/`_track_background_task`.
+    - The lifespan shutdown cancels them and waits at most `BACKGROUND_TASKS_SHUTDOWN_TIMEOUT_S` (3 s). A close that ignores the cancel is left behind, and one INFO line counts them.
+    - The close helpers share `_close_socket`, which never raises: the errors of a closing or gone socket (timeout, `OSError`, Starlette's/uvicorn's `RuntimeError`, `WebSocketDisconnect`) are logged at debug; anything else (e.g. a socket with no `close()`) as a warning. Both are logged by exception type only. `notify_host_status` does the same.
+    - The sender logs the drop with the type: INFO, or WARNING for an unexpected one.
+  - [x] Fix-15 loose ends:
+    - `LISTENER_CLOSE_TIMEOUT_S` and `_close_dropped_listener` now say what happens: about 13 s on a half-open socket. Only a background task awaits it, and the listener's IP slot is released when its handler ends, i.e. once that socket really closed.
+    - `_drop_listener` and the listener handler's receive loop note that the close must be sent while the handler still runs (uvicorn discards a later one), and a test checks it.
+  - [x] Tests in `tests/test_listener_broadcast.py` (16 tests, was 9):
+    - the stale bound drops a slow listener while a fast one keeps every frame;
+    - the frame is shared, so its age is stamped at queue time;
+    - a lost cancel, simulated;
+    - an overflow with a hanging host, with coalescing;
+    - unexpected close and send errors are logged by type and never reach the broadcast;
+    - shutdown, with a close that swallows the cancel;
+    - the close is sent while the handler runs, and the handler stays until the disconnect.
+    - `test_failure_reporting.py`, `test_host_takeover.py`, `test_providers_fallback.py` and `test_strict_byok.py` follow the rename.
+  - **Verified:**
+    - `python -m unittest discover -s tests`: 205 OK, 0 skipped (was 198). The test file run 8 times in a row and 6 times in parallel: all OK.
+    - 13 mutants in a scratch copy (`scratchpad\fix16\mutate.py`), each undoing one part: all caught. They were: no stale bound; no detach check; the overflow awaits the host; no status from drops; an update per drop; no follow-up update; no shutdown cancel; an unbounded shutdown wait; a silent `except`; a narrowed `except` without a fallback; unexpected send errors at INFO; the close only after the handler returned; a copy of the frame per listener.
+    - The reviewer's `outbox_staleness.py` (copy with the new bound scaled the same way), before and after:
+      - At HEAD the slow phone was dropped after 540 s, by a full queue, with up to 119 s of lateness its frames didn't report.
+      - Now it is dropped after 47 s, with at most 14 s unreported. The healthy one had 0.01 s both times.
+    - R4 on Python 3.11.9 (`scratchpad\fix16\outbox_cancel_py311.py`): no app imports; the real `ListenerOutbox` and the detach functions are taken from `server.py` by `ast`.
+      - HEAD's sender is still running after a cancel that came 0–2 loop steps after the send finished.
+      - The new one returns by itself in those cases.
+      - 3.13 never loses the cancel.
+    - Real uvicorn with a silent raw client (`scratchpad\fix16\listener_drop_real.py`):
+      - The drop and the next broadcast return in 0.1 ms. The healthy phone gets the broadcast in 1 ms and another one 1 s later in 0.5 ms.
+      - The silent client has the 1013 close frame at once. Its close takes 13.1 s, and only then do its handler and IP slot end.
+      - A stale-frame drop of a websockets client: close code 1013 in 3 ms, handler gone in 33 ms.
+      - The host's counts come from the background task.
+    - `py_compile`, import check. Server on 127.0.0.1:8061: `/health` 200, `verify_security.py` 23 PASS. No `static/` change (no browser check), no live provider calls.
 
 # Round 6 Review Fixes (2026-12-06)
 

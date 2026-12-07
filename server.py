@@ -726,7 +726,10 @@ def compute_target_delay_s(ceiling_s: float = DEFAULT_BUFFER_CEILING_S) -> float
 
 
 def _compute_spoken_age_ms(spoken_at: Optional[float]) -> Optional[int]:
-    """Compute elapsed ms since monotonic `spoken_at` at the exact moment a frame is sent."""
+    """Elapsed ms since monotonic `spoken_at`, when a message is made: sent to the host, or queued for
+    every listener. A listener's frame then waits in its own queue and is sent, which this age leaves
+    out: under LISTENER_MAX_QUEUE_WAIT_S + LISTENER_SEND_TIMEOUT_S, as a listener whose frames wait or
+    send longer is dropped (see ListenerOutbox)."""
     if spoken_at is None or not math.isfinite(spoken_at):
         return None
     return max(0, round((time.monotonic() - spoken_at) * 1000))
@@ -1454,6 +1457,9 @@ class Session:
     listener_ws_set: Set[WebSocket] = field(default_factory=set)
     # Per-listener outbound queues, created on a listener's first broadcast (see ListenerOutbox)
     listener_outboxes: Dict[WebSocket, "ListenerOutbox"] = field(default_factory=dict, repr=False)
+    # A listener count update for the host is due / being sent (see _schedule_host_status)
+    host_status_due: bool = field(default=False, repr=False)
+    host_status_task: Optional[asyncio.Task] = field(default=None, repr=False)
     speaker_map: Dict[int, str] = field(default_factory=dict)
 
     # Session-specific API keys (strict BYOK) and config
@@ -2703,34 +2709,79 @@ def pack_audio_frame(metadata: dict, audio_data: bytes) -> bytes:
 
 
 # Each listener has its own bounded outbound queue drained by its own sender task, so one slow
-# phone never delays the room. A listener whose send fails or takes longer than
-# LISTENER_SEND_TIMEOUT_S, or that falls LISTENER_QUEUE_MAX_FRAMES frames behind, is removed and
-# its socket closed with 1013 ("try again later"); listener.js treats that as a transient drop
-# and reconnects. The queue is larger than a delivery burst (SESSION_QUEUE_MAXSIZE items).
+# phone never delays the room. A listener is removed and its socket closed with 1013 ("try again
+# later"; listener.js treats that as a transient drop and reconnects fresh) when:
+# - a send fails or takes longer than LISTENER_SEND_TIMEOUT_S;
+# - its queue is full: LISTENER_QUEUE_MAX_FRAMES, more than a delivery burst (SESSION_QUEUE_MAXSIZE);
+# - its oldest queued frame has waited longer than LISTENER_MAX_QUEUE_WAIT_S. Without this a phone
+#   that needs just under the send timeout for each clip drifts minutes behind before its queue fills.
+#   The check runs when the sender takes the frame, at most one send (LISTENER_SEND_TIMEOUT_S) later.
+# A frame's spoken_age_ms is stamped when it is queued: the frame is packed once and shared by every
+# listener, and a per-listener age would mean a copy of each clip per listener. So the age leaves out
+# the frame's wait in this queue and its send, which these bounds cap (see _compute_spoken_age_ms).
 LISTENER_SEND_TIMEOUT_S = 5.0
-LISTENER_CLOSE_TIMEOUT_S = 3.0
 LISTENER_QUEUE_MAX_FRAMES = 32
+LISTENER_MAX_QUEUE_WAIT_S = 10.0
 LISTENER_SLOW_CLOSE_CODE = 1013
-_listener_tasks: Set[asyncio.Task] = set()  # strong refs to sender and close tasks (also replaced host sockets)
+# Asked of every close, but not a real bound: on a half-open socket uvicorn's websockets 12 ignores the
+# cancel and finishes its own closing handshake, about 13 s in all, and ASGI gives no way to abort it
+# sooner. So no broadcast, lock holder or limiter check ever awaits a listener's close: it runs in a
+# background task (_drop_listener). The listener's per-IP slot is released when its handler ends, i.e.
+# once that socket is really closed.
+LISTENER_CLOSE_TIMEOUT_S = 3.0
+# Strong refs to fire-and-forget tasks: listener senders, closes of dropped listeners and of replaced
+# host sockets, and host status updates. At shutdown they are cancelled and awaited for at most
+# BACKGROUND_TASKS_SHUTDOWN_TIMEOUT_S (a close that ignores the cancel is left behind).
+_background_tasks: Set[asyncio.Task] = set()
+BACKGROUND_TASKS_SHUTDOWN_TIMEOUT_S = 3.0
 
 
-def _track_listener_task(coro: Coroutine[Any, Any, None]) -> asyncio.Task:
+def _track_background_task(coro: Coroutine[Any, Any, None]) -> asyncio.Task:
     task = asyncio.create_task(coro)
-    _listener_tasks.add(task)
-    task.add_done_callback(_listener_tasks.discard)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
     return task
 
 
-async def _close_dropped_listener(ws: WebSocket) -> None:
-    """Close a dropped listener's socket so the phone reconnects. A stuck socket's close can hang,
-    so it is bounded, and it never raises (the socket may already be closed)."""
+async def _cancel_background_tasks() -> None:
+    """At shutdown: cancel every tracked background task and wait for them, but not for longer than
+    BACKGROUND_TASKS_SHUTDOWN_TIMEOUT_S."""
+    tasks = [t for t in _background_tasks if not t.done()]
+    for t in tasks:
+        t.cancel()
+    if tasks:
+        _, pending = await asyncio.wait(tasks, timeout=BACKGROUND_TASKS_SHUTDOWN_TIMEOUT_S)
+        if pending:
+            logger.info("Shutdown: %d background task(s) still closing sockets", len(pending))
+
+
+# What a send or close raises on a socket that is closing or already gone: the timeout, a connection
+# error or uvicorn's ClientDisconnected (OSError), Starlette's RuntimeError (a close was already sent)
+# or uvicorn's (the handler already returned), and WebSocketDisconnect.
+_SOCKET_GONE_ERRORS = (asyncio.TimeoutError, OSError, RuntimeError, WebSocketDisconnect)
+
+
+def _log_socket_error(what: str, e: Exception) -> None:
+    """Log a failed send or close by exception type only (never a body or a key): at debug level when
+    the socket was closing or gone, as a warning otherwise (a bug, e.g. a socket without close())."""
+    if isinstance(e, _SOCKET_GONE_ERRORS):
+        logger.debug("%s: %s", what, type(e).__name__)
+    else:
+        logger.warning("%s: unexpected %s", what, type(e).__name__)
+
+
+async def _close_socket(ws: WebSocket, code: int, reason: str, timeout_s: float) -> None:
+    """Close a socket that may already be closing or gone. Never raises (see _log_socket_error)."""
     try:
-        await asyncio.wait_for(
-            ws.close(code=LISTENER_SLOW_CLOSE_CODE, reason="Connection too slow"),
-            timeout=LISTENER_CLOSE_TIMEOUT_S,
-        )
-    except Exception:
-        pass
+        await asyncio.wait_for(ws.close(code=code, reason=reason), timeout=timeout_s)
+    except Exception as e:
+        _log_socket_error(f"Closing a socket with {code}", e)
+
+
+async def _close_dropped_listener(ws: WebSocket) -> None:
+    """Close a dropped listener's socket with 1013 so the phone reconnects. On a half-open socket this
+    takes about 13 s, not LISTENER_CLOSE_TIMEOUT_S (see there), so only a background task awaits it."""
+    await _close_socket(ws, LISTENER_SLOW_CLOSE_CODE, "Connection too slow", LISTENER_CLOSE_TIMEOUT_S)
 
 
 def _detach_listener(session: Session, ws: WebSocket) -> bool:
@@ -2744,29 +2795,52 @@ def _detach_listener(session: Session, ws: WebSocket) -> bool:
 
 
 def _drop_listener(session: Session, ws: WebSocket) -> bool:
-    """Detach a listener that can't keep up and close its socket in the background."""
+    """Detach a listener that can't keep up, close its socket and tell the host, without waiting for
+    either: both run in background tasks. Returns whether it was still in the room.
+
+    The close is sent while the listener's own handler is still running: listener_websocket stays in
+    receive() until the socket reports the disconnect, which comes only after this close (or the phone's
+    own). Keep it that way: uvicorn discards a close sent after the handler has returned (it raises
+    RuntimeError and the socket stays open), so the phone would never get 1013.
+    """
     if not _detach_listener(session, ws):
         return False
-    _track_listener_task(_close_dropped_listener(ws))
+    _track_background_task(_close_dropped_listener(ws))
+    _schedule_host_status(session)
     return True
 
 
 class ListenerOutbox:
-    """One listener's bounded outbound queue, sent in order by a single sender task."""
+    """One listener's bounded outbound queue of (queued_at, send_fn), sent in order by a single sender task."""
 
     def __init__(self, session: Session, ws: WebSocket) -> None:
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=LISTENER_QUEUE_MAX_FRAMES)
-        self.task = _track_listener_task(self._run(session, ws))
+        self.task = _track_background_task(self._run(session, ws))
+
+    def put(self, send_fn: Callable[[WebSocket], Coroutine[Any, Any, None]]) -> None:
+        """Queue a frame without waiting. Raises asyncio.QueueFull."""
+        self.queue.put_nowait((time.monotonic(), send_fn))
 
     async def _run(self, session: Session, ws: WebSocket) -> None:
         while True:
-            send_fn = await self.queue.get()
+            queued_at, send_fn = await self.queue.get()
+            waited = time.monotonic() - queued_at
+            if waited > LISTENER_MAX_QUEUE_WAIT_S:
+                if _drop_listener(session, ws):
+                    logger.info("Dropped a listener from %s whose next frame had waited %.1f s", session.id, waited)
+                return
             try:
                 await asyncio.wait_for(send_fn(ws), timeout=LISTENER_SEND_TIMEOUT_S)
-            except Exception:
+            except Exception as e:
                 if _drop_listener(session, ws):
-                    logger.info("Dropped a slow or disconnected listener from %s", session.id)
-                    await notify_host_status(session)
+                    logger.log(logging.INFO if isinstance(e, _SOCKET_GONE_ERRORS) else logging.WARNING,
+                               "Dropped a slow or disconnected listener from %s (%s)", session.id,
+                               "send timed out" if isinstance(e, asyncio.TimeoutError) else type(e).__name__)
+                return
+            # Detached (the listener left or was dropped) while this send ran. _detach_listener cancels
+            # this task, but on Python 3.11 wait_for drops a cancel that arrives just as the send
+            # finishes; the task would then wait on an empty queue for good, holding the session and its keys.
+            if session.listener_outboxes.get(ws) is not self:
                 return
 
 
@@ -2785,13 +2859,12 @@ async def _broadcast_raw_to_listeners(
         if outbox is None:
             outbox = session.listener_outboxes[ws] = ListenerOutbox(session, ws)
         try:
-            outbox.queue.put_nowait(send_fn)
+            outbox.put(send_fn)
         except asyncio.QueueFull:
             dropped += _drop_listener(session, ws)
 
-    if dropped:
+    if dropped:  # the host hears of it from a background task (_drop_listener): this never waits on it
         logger.info("Dropped %d listener(s) whose send queue was full from %s", dropped, session.id)
-        await notify_host_status(session)
 
 
 async def broadcast_to_listeners(session: Session, message: dict) -> None:
@@ -2826,7 +2899,8 @@ async def broadcast_audio_to_listeners(
 
 
 async def notify_host_status(session: Session) -> None:
-    """Tell the host how many listeners are connected."""
+    """Tell the host how many listeners are connected. Can take up to 5 s on a slow host socket; code
+    that must not wait for that (a broadcast, a listener's sender) uses _schedule_host_status."""
     host_ws = session.host_ws
     if host_ws is None:
         return
@@ -2838,8 +2912,23 @@ async def notify_host_status(session: Session) -> None:
             }),
             timeout=5.0,
         )
-    except Exception:
-        pass
+    except Exception as e:
+        _log_socket_error(f"Listener count not sent to the host of {session.id}", e)
+
+
+def _schedule_host_status(session: Session) -> None:
+    """Send the host the listener count from a tracked background task. Coalesced: the update reads
+    the count when it is sent, so a burst of drops sends one, and a change while one is being sent is
+    followed by one more."""
+    session.host_status_due = True
+    if session.host_status_task is None or session.host_status_task.done():
+        session.host_status_task = _track_background_task(_send_host_status_while_due(session))
+
+
+async def _send_host_status_while_due(session: Session) -> None:
+    while session.host_status_due:
+        session.host_status_due = False
+        await notify_host_status(session)
 
 
 def _model_counts(counts: Dict[str, int]) -> str:
@@ -3413,6 +3502,7 @@ async def lifespan(app: FastAPI):
             sess.processor.stop()
             log_session_usage(sess)
             await sess.close_openai_client()
+        await _cancel_background_tasks()  # listener senders, socket closes, host status updates
         await providers.close_http_client()
 
 
@@ -3822,6 +3912,9 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
         for notice in session.processor.fault_notices():
             await websocket.send_json(notice)
 
+        # Return only once the socket reports the disconnect (or a send on it fails). The server may
+        # drop this listener and close its socket from a background task (_drop_listener); uvicorn
+        # discards a close sent after this handler has returned, so the phone would never get 1013.
         while True:
             try:
                 message = await asyncio.wait_for(websocket.receive(), timeout=30.0)
@@ -3878,10 +3971,7 @@ async def _close_host_socket(ws: WebSocket, code: int = HOST_TAKEOVER_CLOSE_CODE
     lock: a replaced socket is closed in a tracked background task, and a refused connection's own
     handler closes it after leaving the lock (the server drops a close sent after the handler returned).
     """
-    try:
-        await asyncio.wait_for(ws.close(code=code, reason=reason), timeout=HOST_CLOSE_TIMEOUT_S)
-    except Exception:
-        pass
+    await _close_socket(ws, code, reason, HOST_CLOSE_TIMEOUT_S)
 
 
 @app.websocket("/ws/host/{session_id}")
@@ -4158,7 +4248,7 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             session.host_conn_id = conn_id
             if replaced_ws is not None:
                 logger.info("Host Mode: A new connection took over room %s", session_id)
-                _track_listener_task(_close_host_socket(replaced_ws))
+                _track_background_task(_close_host_socket(replaced_ws))
             if host_uid:
                 session.owner_uid = host_uid
 

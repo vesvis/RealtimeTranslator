@@ -414,7 +414,7 @@ class PipelineTest(MockOpenAIMixin, BoundedAsyncTestCase):
         self.session.listener_ws_set.add(self.listener)
 
     async def asyncTearDown(self) -> None:
-        tasks = [t for t in server._listener_tasks if not t.done()]
+        tasks = [t for t in server._background_tasks if not t.done()]
         for t in tasks:
             t.cancel()
         proc = self.processor
