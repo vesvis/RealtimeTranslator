@@ -9,6 +9,8 @@
   way first; past that a new room is refused with a clear 429. Resuming a room, the host page's "new
   code" (replace_code) and reconnects never count as a new room.
 - DELETE /api/sessions/{code}: the owner ends a room nobody is using (409 while in use, 404 otherwise).
+- A sign-in check that couldn't run (Google's certificates unreachable) is not a failing token: never
+  counted, 503 on HTTP, login_unavailable + close 1013 on /ws/host (host.html retries it; fix 19).
 - The shared REST pool (providers.get_http_client) keeps no cookie, so one user's provider answer can't
   set a cookie that goes out with another user's request.
 
@@ -101,7 +103,7 @@ def jwt_shaped(kid: str = "test-kid") -> str:
     return f"{header}.e30.c2ln"
 
 
-class EmailVerifiedTest(BoundedAsyncTestCase):
+class HostSignInTestBase(BoundedAsyncTestCase):
     LISTED = "host@example.org"
 
     async def asyncSetUp(self) -> None:
@@ -152,6 +154,8 @@ class EmailVerifiedTest(BoundedAsyncTestCase):
         await server.host_broadcast_ws(ws, takeover.ROOM)
         return ws
 
+
+class EmailVerifiedTest(HostSignInTestBase):
     async def test_no_allowlist_anyone_signed_in_may_host(self) -> None:
         for changes in ({"email_verified": False}, {"email_verified": None}, {"email": None, "email_verified": None}):
             self.set_claims(**changes)
@@ -203,6 +207,52 @@ class EmailVerifiedTest(BoundedAsyncTestCase):
         self.set_claims(email_verified=False)
         with self.assertRaises(server.HostEmailNotVerified):
             await server.verify_host_token(jwt_shaped())
+
+
+class SignInCheckUnavailableTest(HostSignInTestBase):
+    """Review round 7 H4 (fix 19): Google's certificates unreachable (a network error, or an HTTP error
+    status) is not a failing token: never counted, and the host is asked to try again (login_unavailable
+    + close 1013 on the socket, which host.html retries; 503 on HTTP). A forged token is still refused."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        from google.auth.exceptions import TransportError
+
+        patcher = mock.patch("google.oauth2.id_token.verify_firebase_token",
+                             side_effect=TransportError("Could not fetch certificates at https://example.invalid"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def test_the_check_is_unavailable_not_failed(self) -> None:
+        with self.assertLogs(server.logger, level="WARNING") as logs:
+            with self.assertRaises(server.HostLoginUnavailable):
+                await server.verify_host_token(jwt_shaped())
+        self.assertIn("unavailable", "\n".join(logs.output))
+
+    async def test_http_sign_in_gets_503_and_is_not_counted(self) -> None:
+        for _ in range(12):  # past the failure limit (10): still 503, never 429
+            with self.assertRaises(HTTPException) as refused:
+                await self.sign_in_http()
+            self.assertEqual((refused.exception.status_code, refused.exception.detail),
+                             (503, server.HOST_LOGIN_UNAVAILABLE_MESSAGE))
+        self.assertEqual(server._host_auth_fail_limiter.count(IP), 0)
+
+    async def test_host_socket_is_told_to_try_again(self) -> None:
+        for _ in range(12):
+            ws = await self.host_ws()
+            self.assertEqual([(m.get("code"), m.get("message")) for m in ws.messages("error")],
+                             [("login_unavailable", server.HOST_LOGIN_UNAVAILABLE_MESSAGE)])
+            self.assertEqual(ws.close_codes, [1013])
+        self.assertEqual(server._host_auth_fail_limiter.count(IP), 0)
+        self.assertEqual(sum(server._ws_connections_by_ip.values()), 0, "the socket slots are released")
+
+    async def test_a_forged_token_is_still_refused_once_google_answers(self) -> None:
+        with mock.patch("google.oauth2.id_token.verify_firebase_token", side_effect=ValueError("bad signature")):
+            with self.assertLogs(server.logger, level="WARNING"):
+                ws = await self.host_ws()
+        self.assertEqual([m.get("code") for m in ws.messages("error")], ["login_required"])
+        self.assertEqual(ws.close_codes, [4001])
+        self.assertEqual(server._host_auth_fail_limiter.count(IP), 1)
 
 
 # ---------------------------------------------------------------------------------------------

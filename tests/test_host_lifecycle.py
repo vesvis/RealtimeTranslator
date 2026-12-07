@@ -1,0 +1,67 @@
+"""
+The host page's broadcast lifecycle in static/js/host-page.js (review round 7: H1, H2, H3, H4, Q1).
+
+Each test runs one scenario of tests/host_lifecycle_harness.js in Node: the page's module runs unchanged in
+a fake browser (tests/host_page_env.js) with a fake clock, fake sockets the test answers as the server
+(accept-then-close too), a fake recorder whose first blob carries the WebM header, and visibility changes
+with background-tab timer throttling. No network, audio or keys. Skipped when Node isn't installed.
+
+Usage: python tests/test_host_lifecycle.py -v
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+HARNESS = TESTS_DIR / "host_lifecycle_harness.js"
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from _node import needs_node  # noqa: E402
+from test_host_transcript import run_host_page_scenario  # noqa: E402
+
+
+@needs_node("host page lifecycle checks")
+class HostLifecycleTest(unittest.TestCase):
+    def run_scenario(self, name: str) -> None:
+        run_host_page_scenario(self, HARNESS, name)
+
+    def test_muted_reconnect_sends_the_webm_header_first_on_unmute(self) -> None:
+        self.run_scenario("mute_reconnect_unmute_sends_header_first")
+
+    def test_unmuted_reconnect_starts_recording_at_ready(self) -> None:
+        self.run_scenario("unmuted_reconnect_starts_recording_at_ready")
+
+    def test_translations_from_the_kept_socket_are_shown(self) -> None:
+        self.run_scenario("retired_socket_translations_kept")
+
+    def test_stop_leaves_no_translating_row(self) -> None:
+        self.run_scenario("stop_clears_the_draft")
+
+    def test_a_stale_sign_in_token_opens_no_second_socket(self) -> None:
+        self.run_scenario("stale_token_never_opens_a_second_socket")
+
+    def test_watchdog_stays_quiet_while_pongs_arrive(self) -> None:
+        self.run_scenario("watchdog_quiet_while_pongs_arrive")
+
+    def test_watchdog_fires_on_a_missing_pong(self) -> None:
+        self.run_scenario("watchdog_fires_on_a_missing_pong")
+
+    def test_a_sign_in_check_that_could_not_run_is_retried(self) -> None:
+        self.run_scenario("transient_sign_in_check_failure_retries")
+
+    def test_model_fault_and_voice_warnings_show_without_a_reconnect(self) -> None:
+        self.run_scenario("model_fault_and_voice_warnings_without_reconnecting")
+
+    def test_room_cap_and_missing_keys_are_both_shown(self) -> None:
+        self.run_scenario("room_cap_and_missing_keys_both_shown")
+
+    def test_accept_then_close_backs_off_then_gives_up(self) -> None:
+        self.run_scenario("accept_then_close_backs_off_then_gives_up")
+
+
+if __name__ == "__main__":
+    unittest.main()

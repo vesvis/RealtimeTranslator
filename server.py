@@ -619,6 +619,21 @@ HOST_EMAIL_NOT_VERIFIED_MESSAGE = (
 )
 
 
+class HostLoginUnavailable(Exception):
+    """The sign-in check couldn't run: Google's certificates were unreachable (a network error or an HTTP
+    error status). Not the token's fault, so it isn't counted as a failed login. The host is asked to try
+    again (login_unavailable and close 1013 on /ws/host, 503 on HTTP); host.html retries a live broadcast."""
+
+
+HOST_LOGIN_UNAVAILABLE_MESSAGE = "The sign-in check is unavailable right now. Try again in a moment."
+
+
+def _is_cert_fetch_failure(exc: BaseException) -> bool:
+    from google.auth.exceptions import TransportError
+
+    return isinstance(exc, TransportError)
+
+
 def _verify_firebase_token_sync(token: str) -> Optional[str]:
     """Verify a Firebase ID token and return the user's uid."""
     from google.oauth2 import id_token as google_id_token
@@ -659,7 +674,8 @@ def _verify_firebase_token_sync(token: str) -> Optional[str]:
 
 async def verify_host_token(token: Any) -> Optional[str]:
     """Return the signed-in user's uid for a valid Firebase ID token, otherwise None.
-    Raises HostEmailNotVerified for a listed email that isn't verified, so the host can be told why."""
+    Raises HostEmailNotVerified for a listed email that isn't verified, so the host can be told why, and
+    HostLoginUnavailable when Google's certificates can't be fetched (the token wasn't checked)."""
     if not _prevalidate_firebase_jwt(token):
         return None
     try:
@@ -667,7 +683,11 @@ async def verify_host_token(token: Any) -> Optional[str]:
     except HostEmailNotVerified:
         raise
     except Exception as e:
-        # Invalid/expired/forged token, or Google's certs unreachable. Never log the token itself.
+        # Never log the token itself.
+        if _is_cert_fetch_failure(e):
+            logger.warning("Host login check unavailable: %s", type(e).__name__)
+            raise HostLoginUnavailable() from None
+        # Invalid/expired/forged token.
         logger.warning("Host login check failed: %s", type(e).__name__)
         return None
 
@@ -1786,7 +1806,8 @@ async def _verify_host_login(ip: str, token: Any) -> Tuple[Optional[str], bool, 
     The token is always verified first, and only a failing token is counted and refused, so a valid
     token is never refused because other devices on the same network (a venue's Wi-Fi) sent bad ones.
     The failure count only picks the refusal of a failing token (429/4429 instead of 401/4001).
-    An unverified email is a failing token like any other; only the message differs.
+    An unverified email is a failing token like any other; only the message differs. A check that
+    couldn't run (Google's certificates unreachable) raises HostLoginUnavailable and is never counted.
 
     No cap runs before the check, because none is needed: a token that isn't a well-formed RS256 JWT is
     refused without any crypto; a well-formed one costs one signature check against Google's cached
@@ -1806,8 +1827,11 @@ async def _authenticate_host_http(request: Request, authorization: Optional[str]
     """Verify Firebase host token on HTTP endpoints when HOST_LOGIN_REQUIRED is enabled."""
     if not HOST_LOGIN_REQUIRED:
         return None
-    host_uid, too_many_failures, email_not_verified = await _verify_host_login(
-        _client_key(request), _extract_bearer_token(authorization))
+    try:
+        host_uid, too_many_failures, email_not_verified = await _verify_host_login(
+            _client_key(request), _extract_bearer_token(authorization))
+    except HostLoginUnavailable:
+        raise HTTPException(status_code=503, detail=HOST_LOGIN_UNAVAILABLE_MESSAGE) from None
     if host_uid:
         return host_uid
     if too_many_failures:
@@ -4251,7 +4275,17 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
         # Host authentication: the token is checked first, so only a failing one is ever refused
         host_uid: Optional[str] = None
         if HOST_LOGIN_REQUIRED:
-            host_uid, too_many_failures, email_not_verified = await _verify_host_login(ip, config_msg.get("id_token"))
+            try:
+                host_uid, too_many_failures, email_not_verified = await _verify_host_login(ip, config_msg.get("id_token"))
+            except HostLoginUnavailable:
+                # Not a refusal: the page tries again (a live broadcast reconnects by itself).
+                await websocket.send_json({
+                    "type": "error",
+                    "code": "login_unavailable",
+                    "message": HOST_LOGIN_UNAVAILABLE_MESSAGE,
+                })
+                await websocket.close(code=1013, reason="Sign-in check unavailable")
+                return
             if too_many_failures:
                 await websocket.send_json({
                     "type": "error",
