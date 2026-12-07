@@ -2,9 +2,10 @@
 
 - _client_ip ignores client-written X-Forwarded-For entries, honours TRUSTED_PROXY_HOPS and
   CLIENT_IP_HEADER, normalizes IPv4/IPv6 and falls back to the socket peer on garbage.
+- The defaults trust no client-written header (the module's own values, imported without any .env).
 - Listener and host sockets have separate per-IP caps.
-- A miss-limited IP can still join rooms it joined recently, but not new codes; that memory is
-  bounded and pruned.
+- A miss-limited IP can still join rooms it joined recently, however many wrong codes it sends, but
+  not new codes; that memory is bounded and pruned.
 
 Run: python tests/test_client_ip_limits.py   (or python -m unittest discover -s tests)
 """
@@ -12,7 +13,9 @@ Run: python tests/test_client_ip_limits.py   (or python -m unittest discover -s 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -87,6 +90,12 @@ class ClientIpTest(unittest.TestCase):
         c = conn([("X-Forwarded-For", "6.6.6.6, 198.51.100.9"), ("CF-Connecting-IP", " 203.0.113.7 ")])
         self.assertEqual(server._client_ip(c), "203.0.113.7")
 
+    def test_a_repeated_client_ip_header_uses_its_last_value(self) -> None:
+        # A client can send its own CF-Connecting-IP line; the edge's value comes after it.
+        ip_config(self, header="cf-connecting-ip")
+        c = conn([("CF-Connecting-IP", "6.6.6.6"), ("CF-Connecting-IP", "203.0.113.7")])
+        self.assertEqual(server._client_ip(c), "203.0.113.7")
+
     def test_client_ip_header_garbage_or_missing_uses_hops_then_peer(self) -> None:
         ip_config(self, hops=1, header="true-client-ip")
         c = conn([("X-Forwarded-For", "6.6.6.6, 198.51.100.9"), ("True-Client-IP", "not-an-ip")])
@@ -110,6 +119,50 @@ class ClientIpTest(unittest.TestCase):
     def test_missing_peer(self) -> None:
         ip_config(self)
         self.assertEqual(server._client_ip(conn(peer=None)), "unknown")
+
+
+# Imports server.py in a fresh interpreter with no .env and no client-IP variables, and reports the
+# module's own defaults and the IP it picks for a request carrying every common client-IP header.
+_DEFAULTS_PROBE = r"""
+import json, sys
+import dotenv
+dotenv.load_dotenv = lambda *args, **kwargs: False  # no .env: the module's own defaults
+sys.path.insert(0, sys.argv[1])
+from types import SimpleNamespace
+from starlette.datastructures import Headers
+import server
+headers = [("cf-connecting-ip", "198.51.100.1"), ("x-real-ip", "198.51.100.2"),
+           ("x-forwarded-for", "198.51.100.3, 198.51.100.4"), ("true-client-ip", "198.51.100.5"),
+           ("forwarded", "for=198.51.100.6")]
+request = SimpleNamespace(headers=Headers(raw=[(k.encode(), v.encode()) for k, v in headers]),
+                          client=SimpleNamespace(host="10.20.30.40", port=1234))
+print(json.dumps({"header": server.CLIENT_IP_HEADER, "hops": server.TRUSTED_PROXY_HOPS,
+                  "ip": server._client_ip(request)}))
+"""
+
+
+class ClientIpDefaultsTest(unittest.TestCase):
+    """The defaults trust no client-written header; render.yaml opts in for production."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        env = {k: v for k, v in os.environ.items() if k not in ("CLIENT_IP_HEADER", "TRUSTED_PROXY_HOPS")}
+        env["PYTHONIOENCODING"] = "utf-8"
+        run = subprocess.run([sys.executable, "-c", _DEFAULTS_PROBE, str(REPO_ROOT)], cwd=str(REPO_ROOT), env=env,
+                             capture_output=True, text=True, encoding="utf-8", timeout=120)
+        if run.returncode != 0:
+            raise AssertionError(f"importing server.py failed:\n{run.stderr[-2000:]}")
+        cls.defaults = json.loads(run.stdout.strip().splitlines()[-1])
+
+    def test_no_client_ip_header_by_default(self) -> None:
+        self.assertEqual(self.defaults["header"], "", "CLIENT_IP_HEADER must default to none (not CF-Connecting-IP)")
+
+    def test_no_trusted_proxy_hops_by_default(self) -> None:
+        self.assertEqual(self.defaults["hops"], 0)
+
+    def test_every_client_written_header_is_ignored_by_default(self) -> None:
+        # CF-Connecting-IP, X-Real-IP, X-Forwarded-For, True-Client-IP and Forwarded all ignored: the peer.
+        self.assertEqual(self.defaults["ip"], "10.20.30.40")
 
 
 class ListenerCapDefaultTest(unittest.TestCase):
@@ -216,7 +269,8 @@ class MissLimiterExemptionTest(BoundedAsyncTestCase):
             server,
             sessions={self.room.id: self.room},
             _listener_miss_limiter=server.RateLimiter(limit=10, window_seconds=60.0),
-            _listener_limited_probe_limiter=server.RateLimiter(limit=30, window_seconds=60.0),
+            _listener_global_misses=server.RateLimiter(limit=300, window_seconds=60.0, max_keys=1),
+            _listener_join_rate=server.ListenerJoinRate(per_minute=60),
             _recent_listener_joins=server.RecentRoomJoins(),
             _ws_connections_by_ip=server.defaultdict(int),
             _listener_ws_connections_by_ip=server.defaultdict(int),
@@ -228,6 +282,7 @@ class MissLimiterExemptionTest(BoundedAsyncTestCase):
 
     async def asyncTearDown(self) -> None:
         tasks = [t for s in self._sessions for t in (s.processor._worker_task, s.processor._delivery_task) if t]
+        tasks.extend(server._background_tasks)  # the host-count updates of joins and leaves
         for s in self._sessions:
             s.processor.stop()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -273,12 +328,15 @@ class MissLimiterExemptionTest(BoundedAsyncTestCase):
         self.assertEqual((await self.join("000001")).close_code, 4029)
         self.assertTrue(self.joined(await self.join(self.room.id, ip="198.51.100.9")))  # other IPs unaffected
 
-    async def test_exemption_stops_when_a_limited_ip_keeps_guessing(self) -> None:
+    async def test_no_number_of_wrong_codes_cancels_the_exemption(self) -> None:
+        # One device on the venue's Wi-Fi keeps guessing; the phones in the room keep reconnecting.
         self.assertTrue(self.joined(await self.join(self.room.id)))
         await self.limit_ip()
-        for i in range(30):
-            self.assertEqual((await self.join(f"{100000 + i}")).close_code, 4029)
-        self.assertEqual((await self.join(self.room.id)).close_code, 4029)
+        for i in range(200):
+            self.assertEqual((await self.join(f"{100000 + i}")).close_code, 4029, "wrong codes stay refused")
+            if i % 50 == 49:
+                self.assertTrue(self.joined(await self.join(self.room.id)), f"rejoin after {i + 1} wrong codes")
+        self.assertEqual(len(server._listener_miss_limiter._hits[self.IP]), 10, "refused codes aren't looked up")
 
     async def test_exemption_expires(self) -> None:
         clock = FakeClock()

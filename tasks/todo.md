@@ -114,6 +114,57 @@ Source: `app-review-round7.md`. One fix agent per item (11–22), sequentially, 
       - A stale-frame drop of a websockets client: close code 1013 in 3 ms, handler gone in 33 ms.
       - The host's counts come from the background task.
     - `py_compile`, import check. Server on 127.0.0.1:8061: `/health` 200, `verify_security.py` 23 PASS. No `static/` change (no browser check), no live provider calls.
+- [x] **Security limiters (review fix 17) (S3, S2, S1 owner answer, Q4, fix-16 loose end)**:
+  - [x] S3 listeners: a room this network joined recently can always be rejoined; wrong-code probes never cancel that.
+    - `_listener_lookup_blocked` returns False for a remembered code before any limit; `_listener_limited_probe_limiter` is gone.
+    - Wrong codes are still limited: 10 a minute per IP, and the exemption never adds to the count.
+  - [x] S3 hosts: the token is verified first, and only failing tokens are counted and refused.
+    - `_verify_host_login` is shared by `/ws/host` and `_authenticate_host_http` (POST/GET/PATCH `/api/sessions`).
+    - `_host_auth_fail_limiter` only picks 4429/429 over 4001/401 for a failing token, so a valid token is never refused.
+    - No cap before the check: junk fails the syntax pre-check without crypto, and a well-formed forgery costs one RSA check against the cached certificates (about 0.14 ms here).
+    - `create_or_resume_session` counts `_session_create_limiter` only after sign-in.
+  - [x] S2: per-network keys, O(1) eviction, and a global slow-down.
+    - `_network_key` / `_client_key`: IPv6 is keyed on its /64, IPv4 per address, and IPv4-mapped IPv6 as IPv4. Every per-IP limit and socket count uses it.
+    - `RateLimiter` is an LRU `OrderedDict` (`move_to_end`, `popitem(last=False)`) with an injectable clock and `count()`; `record()` is gone.
+    - `LISTENER_GLOBAL_MISSES_PER_MINUTE = 300` (all clients together). Past it, an IP that already had a wrong code this minute gets no more lookups of new codes, on both WS and `GET /api/session/{id}`.
+    - IPs with no wrong code, and codes this network joined recently, are never affected.
+  - [x] S1: two new listener limits.
+    - `MAX_LISTENERS_TOTAL` (env, default 1000). Past it a new listener gets 4029 "Server is full".
+    - `LISTENER_JOINS_PER_MINUTE` (env, default 60): `ListenerJoinRate`, a token bucket per network. Past it a new listener gets 4029 "Too many new connections from this network".
+      - Only growth past the network's peak in the last 2 h costs a token. Reconnects up to that peak are free and never refused, so join/leave loops can't use them up.
+      - Its state is bounded: exact counts while in rooms, and an LRU of 5000 budgets.
+    - Both are in `.env.example`. listener.js already retries 4029 after 15 s, 30 s, then every minute.
+  - [x] Fix-16 loose end: a listener's join and leave call `_schedule_host_status` instead of awaiting `notify_host_status`.
+  - [x] Q4 tests:
+    - The client-IP defaults, in a subprocess with `.env` loading disabled: no `CLIENT_IP_HEADER`, 0 hops, and `X-Real-IP`, `CF-Connecting-IP`, XFF, `True-Client-IP` and `Forwarded` all ignored.
+    - The last value of a repeated client-IP header is used.
+    - A takeover is ready while the old socket's close hangs. Fix 15 had no such test; it is now `TakeoverDoesNotWaitOnTheOldCloseTest`.
+  - [x] Tests: new `tests/test_security_limiters.py` (26 tests); `test_client_ip_limits.py` 24 (was 20); `test_host_takeover.py` 12 (was 11).
+    - They cover every new limit and the 200-phone hall on one IP on a fake clock: all in within 180 s when they arrive at once, and none refused when they trickle in.
+  - **Verified:**
+    - `python -m unittest discover -s tests -v`: 236 OK, 0 skipped (was 205).
+      - The new test file ran 5 times in a row: all OK.
+      - The three touched files ran 4 at a time in parallel: all OK.
+    - 26 mutants in a scratch copy (`scratchpad\fix17\mutate.py`), each undoing one part of the fix: all caught.
+    - The reviewer's scripts, before (HEAD c3047c5) and after:
+      - `venue_host_lockout.py`:
+        - At HEAD, the owner's reconnect after 10 junk tokens from the same IP got 4429.
+        - Now it passes sign-in, and the junk sender's 11th token gets 4429.
+      - `limiter_cost.py`: 0.223 ms per call before, 0.001 ms after.
+      - `ip_limits_probe.py`:
+        - One IPv6 /64 rotating addresses, 100k probes: at HEAD 7 rooms found (99,993 lookups served); now 0 found (10 lookups served, 99,990 refused).
+        - Venue rejoin after probe exhaustion: 4029 ×5 at HEAD, 5 of 5 joined now.
+      - `room_fill_and_hoard.py` (fake clock):
+        - At HEAD, one IP holds 200/200 seats, so the victim gets "Session is full", and hoards 100/100 rooms, so other hosts get 503.
+        - Now, arriving all at once, it holds 60 seats (the victim joins) and 65 rooms (another host can create).
+        - Paced at 1 join a second it still fills 200/200 after 206 s and 100/100 rooms after 100 s: the join rate only slows filling.
+      - `scratchpad\fix17\global_guessing_probe.py` (10k sources × 10 codes): 100,000 lookups and 11/100 rooms found at HEAD; 10,273 lookups and 3 found now.
+    - Capacity for the 1000 default (scratch launcher, this Windows machine, deflate off): RSS 89 MB idle and 191 MB with 1000 listener sockets.
+      - After 50 frames of 6 KB to each it was 263 MB.
+      - 38 µs CPU per send, so 1000 listeners at one clip a second is about 4% of a core here.
+      - At 2000, the 512 MB starter instance would be near its limit.
+    - `py_compile`, import check. Server on 127.0.0.1:8964: `/health` 200, `verify_security.py` 23 PASS.
+    - No `static/` change (no browser check), no live provider calls.
 
 # Round 6 Review Fixes (2026-12-06)
 

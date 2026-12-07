@@ -3,7 +3,8 @@
 Drives host_broadcast_ws with fake sockets and a fake speech-recognition stream.
 
 - A second connection from the same owner (the same signed-in user, or the host secret when login
-  is off) takes the room over; the old socket is closed with HOST_TAKEOVER_CLOSE_CODE (4010).
+  is off) takes the room over; the old socket is closed with HOST_TAKEOVER_CLOSE_CODE (4010), in the
+  background: the new connection is live while a half-open old socket's close still hangs.
 - A connection that fails the ownership check is refused as before (session_not_found, 4004), and
   the owner's live connection is left alone.
 - An older connection that reaches the room after a newer one took it is refused with 4010 and never
@@ -21,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -383,6 +385,34 @@ class SameOwnerTakeoverTest(HostTakeoverTestBase):
         self.assert_owner(b)
         await self.settle()
         self.assertEqual(self.listener.live_flags(), [True, True])
+
+
+class TakeoverDoesNotWaitOnTheOldCloseTest(HostTakeoverTestBase):
+    """The new connection is live while the replaced socket's close still hangs (review round 7, Q4)."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        # As on the real server, where a half-open socket's close takes about 13 s, not 3 s
+        patcher = mock.patch.object(server, "HOST_CLOSE_TIMEOUT_S", 30.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def test_the_takeover_is_ready_while_the_old_close_hangs(self) -> None:
+        a = FakeHostSocket("A", self.config(), close="hang")
+        a_task = await self.connect_live(a)
+
+        b = FakeHostSocket("B", self.config())
+        started = time.monotonic()
+        await self.connect_live(b)
+        self.assertLess(time.monotonic() - started, 1.0, "the takeover waited on the old socket's close")
+        self.assertEqual(a.close_codes, [server.HOST_TAKEOVER_CLOSE_CODE])
+        self.assertEqual(len(self.host_close_tasks()), 1, "the close still runs, in the background")
+        self.assertFalse(self.session.connect_lock.locked())
+        self.assert_owner(b)
+
+        a.drop()  # later, the server's ping timeout ends the dead connection
+        await asyncio.wait_for(a_task, timeout=2.0)
+        self.assert_owner(b)
 
 
 class RefusedAndNormalDisconnectTest(HostTakeoverTestBase):

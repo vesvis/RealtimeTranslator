@@ -23,7 +23,7 @@ import re
 import secrets
 import struct
 import threading
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -83,11 +83,23 @@ ALLOWED_ORIGINS: Set[str] = {
 
 MAX_SESSIONS = _int_env("MAX_SESSIONS", 100)
 MAX_LISTENERS_PER_SESSION = _int_env("MAX_LISTENERS_PER_SESSION", 200)
+# Listener sockets in all rooms together. Sized for one small instance (Render's starter plan: 512 MB,
+# half a CPU): every listener gets every audio frame, and each socket holds its own buffers and queue.
+MAX_LISTENERS_TOTAL = _int_env("MAX_LISTENERS_TOTAL", 1000)
+# Per-IP limits key an IPv6 client on its /64 (see _client_key): "per IP" below means per network.
 # Host sockets per IP (each one can open a paid speech-recognition stream).
 MAX_WS_PER_IP = _int_env("MAX_WS_PER_IP", 20)
 # Listener sockets per IP, counted separately: a lecture hall or mosque often puts every phone
 # behind one public IP, so this must fit a whole room.
 MAX_LISTENER_WS_PER_IP = _int_env("MAX_LISTENER_WS_PER_IP", MAX_LISTENERS_PER_SESSION)
+# New listener sockets per IP per minute, after a burst of as many (ListenerJoinRate). Reconnects
+# don't count, so at 60 a 200-phone hall that all arrives at once is in within 3 minutes.
+LISTENER_JOINS_PER_MINUTE = _int_env("LISTENER_JOINS_PER_MINUTE", 60)
+# Wrong room codes allowed per IP a minute. Past LISTENER_GLOBAL_MISSES_PER_MINUTE from all clients
+# together, an IP that already missed gets no more (_listener_lookup_blocked); 300 leaves room for a
+# 200-phone hall that all mistype the code at once.
+LISTENER_MISSES_PER_MINUTE = 10
+LISTENER_GLOBAL_MISSES_PER_MINUTE = 300
 # Where the client IP comes from (see _client_ip). Defaults trust no header: the socket peer is used.
 TRUSTED_PROXY_HOPS = _int_env("TRUSTED_PROXY_HOPS", 0, minimum=0)
 CLIENT_IP_HEADER = os.getenv("CLIENT_IP_HEADER", "").strip().lower()
@@ -186,50 +198,53 @@ def _split_next_sentence(text: str) -> Optional[Tuple[str, str]]:
 
 
 class RateLimiter:
-    """In-memory sliding-window per-IP rate limiter."""
+    """In-memory sliding-window rate limiter per key (per IP: see _client_key).
 
-    def __init__(self, limit: int, window_seconds: float = 60.0, max_keys: int = 5000):
+    Keys are kept in the order they were last hit. Past max_keys the one hit least recently is
+    dropped, in O(1), however many keys a client rotates through.
+    """
+
+    def __init__(self, limit: int, window_seconds: float = 60.0, max_keys: int = 5000,
+                 clock: Callable[[], float] = time.monotonic):
         self.limit = limit
         self.window = window_seconds
         self.max_keys = max_keys
-        self._hits: Dict[str, List[float]] = {}
+        self._clock = clock
+        self._hits: "OrderedDict[str, List[float]]" = OrderedDict()
 
     def _prune(self, key: str, now: float) -> List[float]:
-        recent = [t for t in self._hits.get(key, []) if now - t < self.window]
+        hits = self._hits.get(key)
+        if not hits:
+            return []
+        recent = [t for t in hits if now - t < self.window]
         if recent:
-            self._hits[key] = recent
+            self._hits[key] = recent  # keeps the key's place in the order
         else:
-            self._hits.pop(key, None)
+            del self._hits[key]
         return recent
 
-    def _evict_if_large(self, now: float) -> None:
-        if len(self._hits) <= self.max_keys:
-            return
-        for k in [k for k, v in self._hits.items() if not v or now - v[-1] >= self.window]:
-            self._hits.pop(k, None)
-        while len(self._hits) > self.max_keys:
-            self._hits.pop(next(iter(self._hits)), None)
-
-    def is_limited(self, key: str) -> bool:
-        now = time.monotonic()
-        return len(self._prune(key, now)) >= self.limit
-
-    def record(self, key: str) -> None:
-        now = time.monotonic()
-        recent = self._prune(key, now)
+    def _hit(self, key: str, recent: List[float], now: float) -> None:
         recent.append(now)
         self._hits[key] = recent
-        self._evict_if_large(now)
+        self._hits.move_to_end(key)
+        while len(self._hits) > self.max_keys:
+            self._hits.popitem(last=False)
+
+    def count(self, key: str) -> int:
+        """Hits in the current window."""
+        return len(self._prune(key, self._clock()))
+
+    def is_limited(self, key: str) -> bool:
+        return self.count(key) >= self.limit
 
     def allow(self, key: str) -> bool:
-        """Check and record in one step. Returns True if allowed, False if rate-limited."""
-        now = time.monotonic()
+        """Check and record in one step. Returns True if allowed, False if rate-limited (then nothing is
+        recorded, so a limited key's list stops growing)."""
+        now = self._clock()
         recent = self._prune(key, now)
         if len(recent) >= self.limit:
             return False
-        recent.append(now)
-        self._hits[key] = recent
-        self._evict_if_large(now)
+        self._hit(key, recent, now)
         return True
 
 
@@ -282,16 +297,91 @@ class RecentRoomJoins:
         return joined_at is not None and self._clock() - joined_at < self.ttl
 
 
+@dataclass(slots=True)
+class _JoinBudget:
+    tokens: float
+    updated_at: float
+    peak: int  # the most listeners this IP had in rooms at once, as of peak_at
+    peak_at: float
+
+
+class ListenerJoinRate:
+    """How fast one IP (see _client_key) may add listener sockets, without ever slowing a reconnect.
+
+    A token bucket per IP: `per_minute` tokens, refilled at per_minute a minute. Only growth costs a
+    token: a join that takes the IP's listeners in rooms above its peak, the most it had at once in the
+    last memory_s seconds. Joining again up to that peak (phones back after a Wi-Fi blip, a dropped
+    socket reconnecting) is free and never refused, so nothing another device on the same network does,
+    joining and leaving in a loop included, can use up those phones' way back in.
+
+    Bounded: the counts of listeners in rooms are exact and kept only while an IP has some; budgets and
+    peaks are kept for at most max_keys IPs, the one seen least recently dropped first (O(1)), and a
+    dropped IP starts again with a full bucket and no peak.
+    """
+
+    def __init__(self, per_minute: int, memory_s: float = LISTENER_JOIN_MEMORY_SECONDS,
+                 max_keys: int = 5000, clock: Callable[[], float] = time.monotonic):
+        self.capacity = float(per_minute)
+        self.refill_per_s = per_minute / 60.0
+        self.memory = memory_s
+        self.max_keys = max_keys
+        self._clock = clock
+        self._in_rooms: Dict[str, int] = {}
+        self._budgets: "OrderedDict[str, _JoinBudget]" = OrderedDict()
+
+    def _budget(self, key: str, now: float) -> _JoinBudget:
+        budget = self._budgets.pop(key, None)
+        if budget is None:
+            budget = _JoinBudget(self.capacity, now, 0, now)
+        else:
+            budget.tokens = min(self.capacity, budget.tokens + (now - budget.updated_at) * self.refill_per_s)
+            budget.updated_at = now
+            if now - budget.peak_at >= self.memory:
+                budget.peak = 0
+        self._budgets[key] = budget  # most recently seen last
+        while len(self._budgets) > self.max_keys:
+            self._budgets.popitem(last=False)
+        return budget
+
+    def admit(self, key: str) -> bool:
+        """Whether this IP may add a listener to a room now. If so it is counted: call leave() when it goes."""
+        now = self._clock()
+        budget = self._budget(key, now)
+        in_rooms = self._in_rooms.get(key, 0)
+        if in_rooms >= budget.peak:  # growth
+            if budget.tokens < 1:
+                return False
+            budget.tokens -= 1
+        self._in_rooms[key] = in_rooms + 1
+        budget.peak, budget.peak_at = max(budget.peak, in_rooms + 1), now
+        return True
+
+    def leave(self, key: str) -> None:
+        """A listener admitted for this IP left. Its count is kept as the IP's peak for memory_s more,
+        also when the IP had no join for longer than that (a long lecture), so it can come back for free."""
+        in_rooms = self._in_rooms.get(key, 0)
+        if in_rooms <= 0:
+            return
+        now = self._clock()
+        budget = self._budget(key, now)
+        budget.peak, budget.peak_at = max(budget.peak, in_rooms), now
+        if in_rooms == 1:
+            del self._in_rooms[key]
+        else:
+            self._in_rooms[key] = in_rooms - 1
+
+
 _key_test_limiter = RateLimiter(limit=20, window_seconds=60.0)
 _voices_limiter = RateLimiter(limit=30, window_seconds=60.0)
 _session_info_limiter = RateLimiter(limit=60, window_seconds=60.0)
 _session_create_limiter = RateLimiter(limit=20, window_seconds=60.0)
-_listener_miss_limiter = RateLimiter(limit=10, window_seconds=60.0)
-# Codes a miss-limited IP tries that it has not joined before; when these run out, the
-# remembered codes are refused too, so they can't be found by guessing at full speed.
-_listener_limited_probe_limiter = RateLimiter(limit=30, window_seconds=60.0)
+_listener_miss_limiter = RateLimiter(limit=LISTENER_MISSES_PER_MINUTE, window_seconds=60.0)
+# Wrong codes from every client together, under one key: past its limit, many addresses are guessing.
+_listener_global_misses = RateLimiter(limit=LISTENER_GLOBAL_MISSES_PER_MINUTE, window_seconds=60.0, max_keys=1)
+_ALL_CLIENTS = "*"
 _host_auth_fail_limiter = RateLimiter(limit=10, window_seconds=60.0)
 _recent_listener_joins = RecentRoomJoins()
+_listener_join_rate = ListenerJoinRate(per_minute=LISTENER_JOINS_PER_MINUTE)
 
 _ws_connections_by_ip: Dict[str, int] = defaultdict(int)  # host sockets
 _listener_ws_connections_by_ip: Dict[str, int] = defaultdict(int)
@@ -313,7 +403,7 @@ def _parse_ip(value: Optional[str]) -> Optional[str]:
 
 
 def _client_ip(conn: Any) -> str:
-    """The client IP that keys every per-IP limit. Never log it.
+    """The client IP. Every per-IP limit is keyed on _client_key, which groups IPv6 by /64. Never log it.
 
     Sources, in order (configured per deployment, see render.yaml):
     1. CLIENT_IP_HEADER (e.g. CF-Connecting-IP), when set and its last value is a valid IP. Only
@@ -340,6 +430,27 @@ def _client_ip(conn: Any) -> str:
     return _parse_ip(peer) or peer or "unknown"
 
 
+def _network_key(ip: str) -> str:
+    """The key per-IP limits use for one client address: an IPv6 address's /64, an IPv4 address as is,
+    an IPv4-mapped IPv6 address as its IPv4 address. A home, a phone or a server gets a whole /64, so
+    keys per IPv6 address could be rotated at will. Anything that isn't an address is returned unchanged."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if addr.version == 4:
+        return str(addr)
+    if addr.ipv4_mapped:
+        return str(addr.ipv4_mapped)
+    return str(ipaddress.IPv6Network((int(addr) >> 64 << 64, 64)))
+
+
+def _client_key(conn: Any) -> str:
+    """The key of every per-IP limit and count: the client IP (_client_ip), an IPv6 one grouped by its
+    /64 (_network_key). Never log it."""
+    return _network_key(_client_ip(conn))
+
+
 def _acquire_ip_ws_slot(ip: str, listener: bool = False) -> bool:
     counts = _listener_ws_connections_by_ip if listener else _ws_connections_by_ip
     if counts[ip] >= (MAX_LISTENER_WS_PER_IP if listener else MAX_WS_PER_IP):
@@ -358,18 +469,31 @@ def _release_ip_ws_slot(ip: str, listener: bool = False) -> None:
 
 
 def _listener_lookup_blocked(ip: str, session_id: str) -> bool:
-    """Whether the invalid-code limiter stops this IP from looking up session_id.
+    """Whether the wrong-code limits stop this IP (_client_key) from looking up session_id.
 
-    Checked before the room lookup, so a limited guesser gains nothing from a hit. A limited IP
-    may still join codes it joined in the last two hours (classmates on the same Wi-Fi, phones
-    reconnecting) while its budget for other codes lasts.
+    Checked before the room lookup, so a limited guesser gains nothing from a hit.
+    - A code this IP joined in the last two hours is never blocked: phones reconnecting, classmates on
+      the same Wi-Fi. No number of wrong codes from any device on the network changes that.
+    - Any other code is blocked once the IP had LISTENER_MISSES_PER_MINUTE wrong codes in the last
+      minute, or just one while wrong codes from all clients together pass
+      LISTENER_GLOBAL_MISSES_PER_MINUTE (many addresses guessing at once). An IP without a recent
+      wrong code is never blocked, so valid codes keep working.
     """
-    if not _listener_miss_limiter.is_limited(ip):
-        return False
     if _recent_listener_joins.contains(ip, session_id):
-        return _listener_limited_probe_limiter.is_limited(ip)
-    _listener_limited_probe_limiter.allow(ip)  # count the refused code; stops growing at the limit
-    return True
+        return False
+    allowed = 1 if _listener_global_misses.is_limited(_ALL_CLIENTS) else _listener_miss_limiter.limit
+    return _listener_miss_limiter.count(ip) >= allowed
+
+
+def _record_listener_miss(ip: str) -> None:
+    """A lookup of a room code that doesn't exist. Neither count grows past its limit."""
+    _listener_miss_limiter.allow(ip)
+    _listener_global_misses.allow(_ALL_CLIENTS)
+
+
+def _listener_total() -> int:
+    """Listener sockets in all rooms together (MAX_LISTENERS_TOTAL)."""
+    return sum(len(s.listener_ws_set) for s in sessions.values())
 
 
 def _normalize_host_netloc(host: str, scheme: str) -> str:
@@ -1627,22 +1751,36 @@ def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
     return token or None
 
 
+HOST_LOGIN_FAILURES_MESSAGE = "Too many failed login attempts. Wait a minute and try again."
+
+
+async def _verify_host_login(ip: str, token: Any) -> Tuple[Optional[str], bool]:
+    """Check a host's sign-in token: (uid or None, too many failures from this IP).
+
+    The token is always verified first, and only a failing token is counted and refused, so a valid
+    token is never refused because other devices on the same network (a venue's Wi-Fi) sent bad ones.
+    The failure count only picks the refusal of a failing token (429/4429 instead of 401/4001).
+
+    No cap runs before the check, because none is needed: a token that isn't a well-formed RS256 JWT is
+    refused without any crypto; a well-formed one costs one signature check against Google's cached
+    certificates (an unknown key id refetches them at most once a minute, _CachedCertRequest).
+    """
+    uid = await verify_host_token(token)
+    if uid:
+        return uid, False
+    return None, not _host_auth_fail_limiter.allow(ip)
+
+
 async def _authenticate_host_http(request: Request, authorization: Optional[str]) -> Optional[str]:
     """Verify Firebase host token on HTTP endpoints when HOST_LOGIN_REQUIRED is enabled."""
     if not HOST_LOGIN_REQUIRED:
         return None
-    ip = _client_ip(request)
-    if _host_auth_fail_limiter.is_limited(ip):
-        raise HTTPException(
-            status_code=429,
-            detail="Too many failed login attempts. Wait a minute and try again.",
-        )
-    token = _extract_bearer_token(authorization)
-    host_uid = await verify_host_token(token)
-    if not host_uid:
-        _host_auth_fail_limiter.record(ip)
-        raise HTTPException(status_code=401, detail="Sign in required to host a session.")
-    return host_uid
+    host_uid, too_many_failures = await _verify_host_login(_client_key(request), _extract_bearer_token(authorization))
+    if host_uid:
+        return host_uid
+    if too_many_failures:
+        raise HTTPException(status_code=429, detail=HOST_LOGIN_FAILURES_MESSAGE)
+    raise HTTPException(status_code=401, detail="Sign in required to host a session.")
 
 
 def _is_session_owner(
@@ -3589,11 +3727,11 @@ async def create_or_resume_session(
     x_host_secret: Optional[str] = Header(default=None),
 ):
     """Allocate a server-generated 6-digit room code (or resume an owned pending room)."""
-    ip = _client_ip(request)
+    ip = _client_key(request)
+    host_uid = await _authenticate_host_http(request, authorization)
+    # Counted only after the sign-in check, so other devices' failing requests can't use up the budget.
     if not _session_create_limiter.allow(ip):
         raise HTTPException(status_code=429, detail="Too many room requests. Please wait a minute.")
-
-    host_uid = await _authenticate_host_http(request, authorization)
 
     body: dict = {}
     try:
@@ -3747,13 +3885,15 @@ async def update_owned_session_metadata(
 @app.get("/api/session/{session_id}")
 async def get_session_info(request: Request, session_id: str):
     """Minimal public session existence/liveness probe with strict failed-lookup throttling."""
-    ip = _client_ip(request)
-    if not _session_info_limiter.allow(ip) or _listener_miss_limiter.is_limited(ip):
+    ip = _client_key(request)
+    if not _session_info_limiter.allow(ip):
         raise HTTPException(status_code=429, detail="Too many requests")
     validated = validate_session_id(session_id)
+    if _listener_lookup_blocked(ip, validated):
+        raise HTTPException(status_code=429, detail="Too many requests")
     session = get_session(validated)
     if not session:
-        _listener_miss_limiter.record(ip)
+        _record_listener_miss(ip)
         raise HTTPException(status_code=404, detail="Session not found")
     return {"exists": True, "is_live": session.is_live}
 
@@ -3780,7 +3920,7 @@ async def test_api_key(
     if service not in ("deepgram", "openai", "elevenlabs", "gemini"):
         raise HTTPException(status_code=400, detail="Unknown service")
 
-    if not _key_test_limiter.allow(_client_ip(request)):
+    if not _key_test_limiter.allow(_client_key(request)):
         return JSONResponse(
             status_code=429,
             content={
@@ -3807,7 +3947,7 @@ async def get_voices(
     x_api_key: Optional[str] = Header(default=None),
 ):
     """Get available voices for a specific TTS service, using only the caller's own key (X-API-Key)."""
-    if not _voices_limiter.allow(_client_ip(request)):
+    if not _voices_limiter.allow(_client_key(request)):
         raise HTTPException(status_code=429, detail="Too many requests")
 
     service = (service or "").strip().lower()
@@ -3863,7 +4003,7 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
         await websocket.close(code=4403, reason="Origin not allowed")
         return
 
-    ip = _client_ip(websocket)
+    ip = _client_key(websocket)
     if not _acquire_ip_ws_slot(ip, listener=True):
         await websocket.accept()
         await websocket.close(code=4029, reason="Too many connections")
@@ -3871,6 +4011,7 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
 
     session: Optional[Session] = None
     added = False
+    admitted = False  # counted by _listener_join_rate
     try:
         try:
             session_id = validate_session_id(session_id)
@@ -3886,15 +4027,25 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
 
         session = get_session(session_id)
         if not session:
-            _listener_miss_limiter.allow(ip)  # records the miss; stops growing once the IP is limited
+            _record_listener_miss(ip)
             await websocket.accept()
             await websocket.close(code=4004, reason="Session not found")
             return
 
+        # 4029 for each: listener.js retries it after 15 s, 30 s, then every minute.
         if len(session.listener_ws_set) >= MAX_LISTENERS_PER_SESSION:
             await websocket.accept()
             await websocket.close(code=4029, reason="Session is full")
             return
+        if _listener_total() >= MAX_LISTENERS_TOTAL:
+            await websocket.accept()
+            await websocket.close(code=4029, reason="Server is full")
+            return
+        if not _listener_join_rate.admit(ip):
+            await websocket.accept()
+            await websocket.close(code=4029, reason="Too many new connections from this network")
+            return
+        admitted = True
 
         await websocket.accept()
         session.listener_ws_set.add(websocket)
@@ -3902,7 +4053,7 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
         added = True
         _recent_listener_joins.record(ip, session_id)
 
-        await notify_host_status(session)
+        _schedule_host_status(session)  # never waits on a slow host socket: session_info goes out now
         logger.info("Listener connected to %s (%d total)", session_id, len(session.listener_ws_set))
 
         await websocket.send_json({
@@ -3939,8 +4090,10 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
         if added and session is not None:
             _detach_listener(session, websocket)  # no-op for the set if the server already dropped it
             logger.info("Listener disconnected from %s (%d remaining)", session.id, len(session.listener_ws_set))
-            await notify_host_status(session)
+            _schedule_host_status(session)
             await discard_session_if_idle(session)
+        if admitted:
+            _listener_join_rate.leave(ip)
         _release_ip_ws_slot(ip, listener=True)
 
 
@@ -3983,7 +4136,7 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
         await websocket.close(code=4403, reason="Origin not allowed")
         return
 
-    ip = _client_ip(websocket)
+    ip = _client_key(websocket)
     if not _acquire_ip_ws_slot(ip):
         await websocket.accept()
         await websocket.close(code=4029, reason="Too many connections")
@@ -4031,21 +4184,19 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
 
         config_msg = parsed["raw"]
 
-        # Host authentication
+        # Host authentication: the token is checked first, so only a failing one is ever refused
         host_uid: Optional[str] = None
         if HOST_LOGIN_REQUIRED:
-            if _host_auth_fail_limiter.is_limited(ip):
+            host_uid, too_many_failures = await _verify_host_login(ip, config_msg.get("id_token"))
+            if too_many_failures:
                 await websocket.send_json({
                     "type": "error",
                     "code": "login_required",
-                    "message": "Too many failed login attempts. Wait a minute and try again.",
+                    "message": HOST_LOGIN_FAILURES_MESSAGE,
                 })
                 await websocket.close(code=4429, reason="Too many auth failures")
                 return
-
-            host_uid = await verify_host_token(config_msg.get("id_token"))
             if not host_uid:
-                _host_auth_fail_limiter.record(ip)
                 logger.warning("Host Mode: Rejected unauthenticated host for session %s", session_id)
                 await websocket.send_json({
                     "type": "error",
