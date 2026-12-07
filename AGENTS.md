@@ -71,9 +71,11 @@ FastAPI + WebSocket real-time speech-to-speech translation app (`Speak -> Transc
 ### Key Files
 - `server.py` — FastAPI app, WebSocket host/listener pipelines, Firebase host auth, audio/session orchestration.
 - `providers.py` — Provider tier config (`TRANSLATOR_TIER=premium|budget`), STT (Deepgram/Soniox), OpenAI translation, TTS (ElevenLabs/Inworld/OpenAI/Deepgram).
-- `static/` — Web UI (`index.html`, `host.html`, `listener.html`, `personal.html`, `login.html`, `settings.html`, `setup.html`, `css/styles.css`, `js/auth.js`, `js/listener.js`, `js/audio-utils.js`).
-- `verify_security.py` — API isolation, path traversal, and strict BYOK WebSocket verification script.
-- `render.yaml` — Production deployment config (`uvicorn server:app --host 0.0.0.0 --port $PORT`, health check `/health`).
+- `static/` — Web UI (`index.html`, `host.html`, `listener.html`, `personal.html`, `compare.html` (internal Compare Lab), `login.html`, `settings.html`, `setup.html`, `css/styles.css`, `js/auth.js`, `js/listener.js`, `js/audio-utils.js`).
+- `static/js/personal-engine.js` — Browser-only pipeline for Personal and Compare (user's own keys, no server). Its buffer, prompt, payload, batch flags and cache key must stay byte-identical to `server.py`; `tests/test_buffer_sync.py`, `tests/test_prompt_parity.py` and `tests/test_token_usage.py` enforce it.
+- `tests/` — Standard-library `unittest` suite, fakes only (no keys, no network); the JS checks run the real `static/` files in Node.
+- `verify_security.py` — Smoke checks against a running server: room-code validation (incl. an encoded `../`), removed routes (`/api/context/*`, `/ws/personal`), security headers, host sign-in on `/api/sessions` and `/ws/host` (with login off: empty BYOK keys refused), the WebSocket Origin check, and faked client-IP headers vs the invalid-code limiter (runs last; limits your IP for ~1 min). It does not cover server-key fallback, takeover, listener caps or deflate.
+- `render.yaml` — Production deployment config (`uvicorn server:app` with one worker, no proxy-header rewrite and no WebSocket deflate; client-IP env vars; health check `/health`).
 
 ### Commands & Verification
 ```powershell
@@ -84,12 +86,15 @@ python -m py_compile server.py providers.py verify_security.py
 python -c "import providers, server; print(providers.describe())"
 
 # Run all tests (fakes only, no keys or network); detailed parity report: python tests/test_buffer_sync.py
+# The JS checks need Node (on PATH, or in C:\Program Files\nodejs or %LOCALAPPDATA%\Programs\nodejs);
+# without it they are skipped, so check the summary for skips.
 python -m unittest discover -s tests -v
 
 # Run local server
 uvicorn server:app --host 127.0.0.1 --port 8000
 
-# Run security & BYOK checks (while server is running on port 8000)
+# Run security checks against a running server (default port 8000; for another server set
+# VERIFY_BASE_URL=http://127.0.0.1:PORT and VERIFY_WS_URL=ws://127.0.0.1:PORT)
 python verify_security.py
 ```
 
@@ -97,4 +102,5 @@ python verify_security.py
 - **Never commit or log secrets**: Never print or commit API keys, Firebase ID tokens, `.env`, `custom_voices.json`, or `prompts.json`.
 - **Preserve Host Auth & Strict BYOK**: Do not bypass `verify_host_token`, weaken `HOST_LOGIN_REQUIRED` defaults, or silently fall back to server keys when strict BYOK is required.
 - **Keep `load_dotenv()` before `import providers`**: `providers.py` reads tier env vars at import time.
+- **One uvicorn worker in production**: rooms live in process memory; keep `--workers 1` in `render.yaml` and `workers=1` in `server.py`'s `__main__`.
 - **No unverified frontend edits**: When modifying `static/`, verify both served pages and browser console/network behavior before declaring done.

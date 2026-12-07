@@ -1,3 +1,18 @@
+# Round 7 Review Fixes (2026-12-06)
+
+Source: `app-review-round7.md`. One fix agent per item (11–22), sequentially, each committed on its own.
+
+- [x] **Fix 11 — Deploy config and docs (O1, S1 deflate, O4 stopgap, Q7)**:
+  - `render.yaml`: start command adds `--workers 1` (rooms are in memory; uvicorn otherwise reads `WEB_CONCURRENCY`) and `--ws-per-message-deflate false`; new env `PYTHONUNBUFFERED=1` until `providers.py`'s `print()` calls become a logger. `PYTHON_VERSION` stays 3.11.0 (tests run on 3.13; owner/CI decision).
+  - `server.py` `__main__`: `uvicorn.run` adds `workers=1`, `proxy_headers=False`, `ws_per_message_deflate=False`, matching `render.yaml`. Nothing else changed.
+  - `.env.example`: `MAX_LISTENER_WS_PER_IP`, `CLIENT_IP_HEADER`, `TRUSTED_PROXY_HOPS` with their defaults and the behind-a-proxy note.
+  - `AGENTS.md`: key files (`compare.html`, `personal-engine.js` and its parity tests, `tests/`), an accurate `verify_security.py` description, the Node requirement, `VERIFY_BASE_URL`/`VERIFY_WS_URL`, and a one-worker guardrail.
+  - This file: the stale `test_pipeline_upgrades.py` claim (Review / Verification, pipeline plan) is struck through and annotated.
+  - **Verified:**
+    - `python -m unittest discover -s tests -v`: 123 tests OK, 0 skipped, buffer parity passes (live Node).
+    - `render.yaml` parses; its new start command (127.0.0.1:8851, `WEB_CONCURRENCY=2` set): `/health` 200; one process (no parent/worker split); a listener WebSocket offering permessage-deflate gets 101 with no `Sec-WebSocket-Extensions`; `verify_security.py` all pass. The old command under the same env: a parent plus 2 worker processes and `permessage-deflate` negotiated.
+    - `python server.py --host 127.0.0.1 --port 8853` (`WEB_CONCURRENCY=2`): `/health` 200, one process, no deflate, and 12 lookups with a rotating `X-Forwarded-For` end in 429. The old `__main__` kwargs: refuses to start with `WEB_CONCURRENCY=2` ("must pass the application as an import string"); without it, deflate is negotiated and the same 12 lookups all get 404 (proxy headers let a local client dodge the limiter).
+
 # Round 6 Review Fixes (2026-12-06)
 
 Source: `app-review-round6.md`. One fix agent per item, sequentially, each committed on its own.
@@ -217,7 +232,7 @@ Each fix is done by one subagent, sequentially; each is reviewed, verified at 39
 - **Automated & Live Checks**:
   - `python -m py_compile server.py providers.py verify_security.py` — passed.
   - `providers.describe()` — `{'tier': 'premium', 'stt_provider': 'deepgram', 'translation_model': 'gpt-6.1-terra', 'tts_provider': 'elevenlabs', 'openai_tts_model': 'gpt-4o-mini-tts'}`.
-  - Unit tests (`test_pipeline_upgrades.py`) — all 6 suites passed (quirks pre-init, pure-Python MP3 duration estimator within 0.25s of `pydub`, closed-loop rate convergence, interim-aware sentence-preserving buffer, continuity payload/prompt, concurrent pipelined Translate+TTS with strict FIFO delivery).
+  - ~~Unit tests (`test_pipeline_upgrades.py`) — all 6 suites passed (quirks pre-init, pure-Python MP3 duration estimator within 0.25s of `pydub`, closed-loop rate convergence, interim-aware sentence-preserving buffer, continuity payload/prompt, concurrent pipelined Translate+TTS with strict FIFO delivery).~~ *Stale (noted in Round 7 Fix 11): `test_pipeline_upgrades.py` was never committed and can't be re-run; the suite is now `python -m unittest discover -s tests -v`.*
   - Live Uvicorn + `verify_security.py` — `ALL SECURITY CHECKS PASSED`; `/health` and `/api/config` and all static assets returned HTTP 200.
   - Live Browser Check (`/personal`, `/listen`, `/`) — all pages and JS modules loaded cleanly with `0` console errors and `0` failed local asset requests.
   - Diff & secret audit — no `.env`, keys, tokens, or temporary scratch files tracked in repo.

@@ -3,15 +3,21 @@ services:
     name: realtime-translator
     runtime: python
     buildCommand: pip install -r requirements.txt
-    # Single worker required: active sessions are kept in process memory.
+    # --workers 1: rooms live in process memory, so there must be exactly one process. Without the
+    # flag uvicorn uses WEB_CONCURRENCY, which can be 2+ on multi-CPU plans, splitting rooms between processes.
     # --no-proxy-headers: uvicorn must not rewrite the client address from X-Forwarded-For (with
     # --forwarded-allow-ips "*" it used the leftmost entry, which the client writes). The app picks
     # the client IP itself (CLIENT_IP_HEADER / TRUSTED_PROXY_HOPS below). Nothing in the app needs the
     # forwarded scheme: the WebSocket Origin check compares hosts using the Origin's own scheme.
-    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT --ws-ping-interval 30 --ws-ping-timeout 60 --ws-max-size 1048576 --no-proxy-headers
+    # --ws-per-message-deflate false: no WebSocket compression. MP3 frames don't shrink, and each
+    # compressed socket holds ~270 KiB of zlib state and spends ~2.6 ms per 96 KiB frame on the event loop.
+    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT --workers 1 --ws-ping-interval 30 --ws-ping-timeout 60 --ws-max-size 1048576 --ws-per-message-deflate false --no-proxy-headers
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.0
+      # Unbuffered stdout/stderr, so print() lines (still used in providers.py) reach Render's log at once.
+      - key: PYTHONUNBUFFERED
+        value: "1"
       - key: HOST_LOGIN_REQUIRED
         value: "true"
       - key: TRANSLATOR_TIER

@@ -4122,11 +4122,17 @@ if __name__ == "__main__":
     print("   - Host Mode: Broadcast translations to listeners")
     print("   - Personal Mode: Private translation for yourself")
 
+    # Same security-relevant settings as render.yaml's start command: one worker (rooms live in
+    # process memory; uvicorn would otherwise read WEB_CONCURRENCY), no proxy-header rewrite
+    # (_client_ip picks the client IP), and no per-message deflate.
     uvicorn.run(
         app,
         host=args.host,
         port=args.port,
+        workers=1,
+        proxy_headers=False,
         ws_ping_interval=30,
         ws_ping_timeout=60,
         ws_max_size=1048576,
+        ws_per_message_deflate=False,
     )
