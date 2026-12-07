@@ -1,8 +1,8 @@
 """Server attack surface and key-source reporting (no network, no API keys).
 
 - The unauthenticated /ws/personal endpoint stays removed; only /ws/host and /ws/listener exist.
-- The startup banner names the providers that would use a server key from the environment,
-  never prints a key value, and only claims strict BYOK when no server key would be used.
+- The startup banner always says strict BYOK. Provider key variables set in the environment are
+  named in one warning, never with their values, and ignored (see test_strict_byok.py).
 
 Run: python tests/test_security_surface.py   (or python -m unittest discover -s tests)
 """
@@ -33,14 +33,15 @@ from _pinned_env import pin_provider_settings  # noqa: E402
 # Sentinel values only; never real keys.
 FAKE_SONIOX = "test-soniox-env-key-sentinel"
 FAKE_INWORLD = "test-inworld-env-key-sentinel"
+FAKE_OPENAI = "test-openai-env-key-sentinel"
 
 
 def set_env_keys(testcase: unittest.TestCase, **keys: str) -> None:
-    """Make SONIOX_API_KEY / INWORLD_API_KEY exactly `keys` for one test (restored afterwards)."""
+    """Make the provider key variables exactly `keys` for one test (restored afterwards)."""
     patcher = mock.patch.dict(os.environ)
     patcher.start()
     testcase.addCleanup(patcher.stop)
-    for name in ("SONIOX_API_KEY", "INWORLD_API_KEY"):
+    for name in server.PROVIDER_KEY_ENV_VARS:
         os.environ.pop(name, None)
     os.environ.update(keys)
 
@@ -58,26 +59,18 @@ class RemovedPersonalEndpointTest(unittest.TestCase):
         self.assertEqual(server.validate_session_id(" 123456 "), "123456")
 
 
-class ServerKeyFallbackTest(unittest.TestCase):
-    def test_premium_stack_never_uses_server_keys(self) -> None:
-        pin_provider_settings(self)
-        set_env_keys(self, SONIOX_API_KEY=FAKE_SONIOX, INWORLD_API_KEY=FAKE_INWORLD)
-        self.assertEqual(server.server_key_fallback_providers(), [])
+class ProviderKeyEnvVarsTest(unittest.TestCase):
+    def test_names_only_the_variables_that_are_set(self) -> None:
+        set_env_keys(self, SONIOX_API_KEY=FAKE_SONIOX, OPENAI_API_KEY=FAKE_OPENAI, INWORLD_API_KEY="  ")
+        self.assertEqual(server.provider_key_env_vars(), ["OPENAI_API_KEY", "SONIOX_API_KEY"])
 
-    def test_budget_stack_lists_providers_with_env_keys(self) -> None:
-        pin_provider_settings(self, STT_PROVIDER="soniox", TTS_PROVIDER="inworld")
-        set_env_keys(self, SONIOX_API_KEY=FAKE_SONIOX, INWORLD_API_KEY=FAKE_INWORLD)
-        self.assertEqual(server.server_key_fallback_providers(), ["soniox", "inworld"])
-
-    def test_budget_stack_without_env_keys_uses_none(self) -> None:
-        pin_provider_settings(self, STT_PROVIDER="soniox", TTS_PROVIDER="inworld")
+    def test_none_set(self) -> None:
         set_env_keys(self)
-        self.assertEqual(server.server_key_fallback_providers(), [])
+        self.assertEqual(server.provider_key_env_vars(), [])
 
-    def test_only_the_active_providers_count(self) -> None:
-        pin_provider_settings(self, STT_PROVIDER="soniox")  # premium voice service (openai)
-        set_env_keys(self, SONIOX_API_KEY=FAKE_SONIOX, INWORLD_API_KEY=FAKE_INWORLD)
-        self.assertEqual(server.server_key_fallback_providers(), ["soniox"])
+    def test_server_key_fallback_is_gone(self) -> None:
+        self.assertFalse(hasattr(server, "server_key_fallback_providers"))
+        self.assertFalse(hasattr(server.providers, "resolve_key"))
 
 
 class StartupBannerTest(BoundedAsyncTestCase):
@@ -92,23 +85,41 @@ class StartupBannerTest(BoundedAsyncTestCase):
                 pass
         return out.getvalue()
 
-    async def test_banner_names_server_key_providers_without_values(self) -> None:
-        pin_provider_settings(self, STT_PROVIDER="soniox", TTS_PROVIDER="inworld")
-        set_env_keys(self, SONIOX_API_KEY=FAKE_SONIOX, INWORLD_API_KEY=FAKE_INWORLD)
-        banner = await self._banner()
-        key_line = next(line for line in banner.splitlines() if line.startswith("API keys:"))
-        self.assertIn("soniox, inworld", key_line)
-        self.assertNotIn("strict BYOK", banner)
-        self.assertNotIn(FAKE_SONIOX, banner)
-        self.assertNotIn(FAKE_INWORLD, banner)
+    async def test_banner_says_strict_byok_on_both_tiers(self) -> None:
+        for tier in ({}, {"STT_PROVIDER": "soniox", "TTS_PROVIDER": "inworld"}):
+            with self.subTest(tier=tier or "premium"):
+                pin_provider_settings(self, **tier)
+                set_env_keys(self, SONIOX_API_KEY=FAKE_SONIOX, INWORLD_API_KEY=FAKE_INWORLD)
+                with self.assertLogs(server.logger, level="WARNING"):
+                    banner = await self._banner()
+                key_line = next(line for line in banner.splitlines() if line.startswith("API keys:"))
+                self.assertIn("strict BYOK", key_line)
+                self.assertIn("never uses its own", key_line)
+                self.assertNotIn(FAKE_SONIOX, banner)
+                self.assertNotIn(FAKE_INWORLD, banner)
 
-    async def test_banner_claims_strict_byok_only_without_server_keys(self) -> None:
+    async def test_env_keys_get_one_warning_with_names_only(self) -> None:
         pin_provider_settings(self)
-        set_env_keys(self, SONIOX_API_KEY=FAKE_SONIOX, INWORLD_API_KEY=FAKE_INWORLD)
-        banner = await self._banner()
+        set_env_keys(self, SONIOX_API_KEY=FAKE_SONIOX, INWORLD_API_KEY=FAKE_INWORLD, OPENAI_API_KEY=FAKE_OPENAI)
+        with self.assertLogs(server.logger, level="WARNING") as logs:
+            banner = await self._banner()
+        self.assertEqual(len(logs.output), 1, logs.output)
+        warning = logs.output[0]
+        for name in ("OPENAI_API_KEY", "SONIOX_API_KEY", "INWORLD_API_KEY"):
+            self.assertIn(name, warning)
+        self.assertNotIn("DEEPGRAM_API_KEY", warning)
+        self.assertIn("ignor", warning.lower())
+        self.assertIn("deleted", warning)
+        for value in (FAKE_SONIOX, FAKE_INWORLD, FAKE_OPENAI):
+            self.assertNotIn(value, warning)
+            self.assertNotIn(value, banner)
+
+    async def test_no_warning_without_env_keys(self) -> None:
+        pin_provider_settings(self)
+        set_env_keys(self)
+        with self.assertNoLogs(server.logger, level="WARNING"):
+            banner = await self._banner()
         self.assertIn("API keys: strict BYOK", banner)
-        self.assertNotIn(FAKE_SONIOX, banner)
-        self.assertNotIn(FAKE_INWORLD, banner)
 
 
 if __name__ == "__main__":

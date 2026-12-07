@@ -40,6 +40,7 @@ services:
       # be faked: delete CLIENT_IP_HEADER (TRUSTED_PROXY_HOPS=1 alone can't be faked, but may group
       # users by Cloudflare edge IP), or try TRUSTED_PROXY_HOPS=2 and keep it only if this check passes.
       # verify_security.py (VERIFY_BASE_URL / VERIFY_WS_URL pointed at the site) runs the same check last.
-      # Optional: set ALLOWED_ORIGINS (comma-separated) in Render dashboard to lock WS origins,
-      # and SONIOX_API_KEY / INWORLD_API_KEY if deploying with TRANSLATOR_TIER=budget.
+      # Optional: set ALLOWED_ORIGINS (comma-separated) in Render dashboard to lock WS origins.
+      # No provider API keys here, on any tier: every key comes from the user (strict BYOK), and the
+      # server ignores DEEPGRAM_/OPENAI_/ELEVENLABS_/SONIOX_/INWORLD_/GEMINI_API_KEY if set.
     healthCheckPath: /health

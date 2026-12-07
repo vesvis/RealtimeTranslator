@@ -2096,6 +2096,9 @@
             if (runPipeline && (!state.keys.deepgram || !state.keys.openai)) {
                 missing.push('Deepgram & OpenAI (for My Pipeline)');
             }
+            if (runPipeline && el.ttsServiceSelect.value === 'elevenlabs' && !state.keys.elevenlabs) {
+                missing.push('ElevenLabs (for the chosen voice engine)');
+            }
             if (runGemini && !state.keys.gemini) {
                 missing.push('Google Gemini (for Gemini 3.5 Live Translate)');
             }

@@ -1275,7 +1275,7 @@
             state.user = user;
 
             if (state.serverConfig.tier === 'budget') {
-                tierNote.textContent = `Server is running in Budget tier (${state.serverConfig.stt_provider || 'Soniox'} STT + ${state.serverConfig.tts_provider || 'Inworld'} TTS). Only an OpenAI key is strictly required from you; Deepgram and ElevenLabs are optional.`;
+                tierNote.textContent = `Server is running in Budget tier (${state.serverConfig.stt_provider || 'Soniox'} STT + ${state.serverConfig.tts_provider || 'Inworld'} TTS). Hosting needs your own Soniox and OpenAI keys: add the Soniox key (and an Inworld key for Inworld voices) in Settings. Deepgram and ElevenLabs are optional for hosting; Personal mode uses Deepgram.`;
                 tierNote.classList.add('show');
                 const dgTag = document.getElementById('tag-deepgram');
                 const s1Tag = document.getElementById('step1-tag');

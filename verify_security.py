@@ -161,6 +161,76 @@ async def test_ws_host_auth_or_byok(host_login_required: bool) -> None:
         check(False, "", f"/ws/host/* test raised unexpected error: {e}")
 
 
+async def test_ws_host_openai_only(host_login_required: bool) -> None:
+    """Strict BYOK: a host that brings only an OpenAI key is refused with 4003, on any tier.
+
+    The server must never fill in the speech-to-text (or any other) key from its own environment.
+    With login on, the key check is behind sign-in, so the host is refused with 4001 first.
+    """
+    print("\nTesting WebSocket /ws/host/* with only an OpenAI key (strict BYOK)...")
+    cfg_resp = requests.get(f"{BASE_URL}/api/config", timeout=5)
+    stt_provider = (cfg_resp.json() if cfg_resp.status_code == 200 else {}).get("stt_provider", "deepgram")
+    stt_name = {"deepgram": "Deepgram", "soniox": "Soniox"}.get(stt_provider, stt_provider)
+    expected_code = 4001 if host_login_required else 4003
+    if host_login_required:
+        print("INFO: login is on, so this host is refused at sign-in; run with HOST_LOGIN_REQUIRED=false to reach the key check")
+    uri = f"{WS_URL}/ws/host/999999"
+    try:
+        async with websockets.connect(uri) as ws:
+            await ws.send(json.dumps({
+                "type": "config",
+                "api_keys": {"openai": "sk-verify-placeholder-not-a-real-key"},
+                "source_lang": "tr",
+                "target_lang": "en",
+            }))
+            data = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
+            message = data.get("message", "")
+            if host_login_required:
+                check(
+                    data.get("type") == "error" and data.get("code") == "login_required",
+                    "OpenAI-only /ws/host/* rejected with login_required",
+                    f"Expected login_required error, got: {data}",
+                )
+            else:
+                check(
+                    data.get("type") == "error" and "Missing API Keys" in message and stt_name in message,
+                    f"OpenAI-only /ws/host/* refused; the message names the missing {stt_name} key",
+                    f"Expected a Missing API Keys error naming {stt_name}, got: {data}",
+                )
+            try:
+                extra = await asyncio.wait_for(ws.recv(), timeout=3)
+                check(False, "", f"OpenAI-only /ws/host/* stayed open and sent: {extra[:200]}")
+            except websockets.exceptions.ConnectionClosed as closed:
+                check(
+                    closed.code == expected_code,
+                    f"OpenAI-only /ws/host/* closed with {expected_code}",
+                    f"Expected close code {expected_code} for an OpenAI-only host, got {closed.code}",
+                )
+    except websockets.exceptions.ConnectionClosed as e:
+        check(
+            e.code == expected_code,
+            f"OpenAI-only /ws/host/* closed immediately with {expected_code}",
+            f"Expected close code {expected_code} for an OpenAI-only host, got {e.code}",
+        )
+    except Exception as e:
+        check(False, "", f"OpenAI-only /ws/host/* test raised unexpected error: {e}")
+
+
+def test_voices_need_own_key() -> None:
+    """Strict BYOK: /api/voices lists voices only with the caller's own key, for every service."""
+    print("\nTesting /api/voices without a key (strict BYOK)...")
+    for service in ("elevenlabs", "openai", "deepgram", "inworld"):
+        r = requests.get(f"{BASE_URL}/api/voices", params={"service": service}, timeout=10)
+        data = r.json() if r.status_code == 200 else {}
+        voices = data.get("voices")
+        check(
+            r.status_code == 200 and voices == [],
+            f"/api/voices?service={service} without a key returns no voices",
+            f"/api/voices?service={service} without a key returned HTTP {r.status_code} with "
+            f"{len(voices) if isinstance(voices, list) else voices!r} voices",
+        )
+
+
 async def test_ws_personal_removed() -> None:
     """The unauthenticated /ws/personal endpoint was removed: the WebSocket handshake must be refused."""
     print("\nTesting removed WebSocket /ws/personal...")
@@ -207,6 +277,7 @@ async def test_ws_disallowed_origin() -> None:
 
 async def run_ws_tests(host_login_required: bool) -> None:
     await test_ws_host_auth_or_byok(host_login_required)
+    await test_ws_host_openai_only(host_login_required)
     await test_ws_personal_removed()
     await test_ws_disallowed_origin()
 
@@ -243,6 +314,7 @@ def test_faked_client_ip_headers() -> None:
 
 if __name__ == "__main__":
     host_login_req = test_api_isolation()
+    test_voices_need_own_key()
     try:
         asyncio.run(run_ws_tests(host_login_req))
     except KeyboardInterrupt:

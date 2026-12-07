@@ -12,8 +12,8 @@ Each part can also be overridden on its own (to test one change at a time):
     TRANSLATION_MODEL=<any OpenAI chat model id>
     TTS_PROVIDER=elevenlabs|inworld|openai|deepgram     (default voice service shown on the pages)
 
-Soniox and Inworld keys are read from the session (if the browser sends them) and otherwise
-from SONIOX_API_KEY / INWORLD_API_KEY in the environment.
+Strict bring-your-own-key: every provider key comes from the user's own session (see session_key).
+The server never reads provider keys from its environment and has no fallback to keys of its own.
 """
 
 import os
@@ -129,12 +129,18 @@ GEMINI_BASE_URL = _env("GEMINI_BASE_URL", "https://generativelanguage.googleapis
 GEMINI_LIVE_TRANSLATE_MODEL = _env("GEMINI_LIVE_TRANSLATE_MODEL", "gemini-3.5-live-translate-preview")
 
 
-def resolve_key(user_keys: Optional[dict], provider: str) -> Optional[str]:
-    """Key for a provider: the session's own key first, then <PROVIDER>_API_KEY from the environment."""
-    key = (user_keys or {}).get(provider)
-    if key and key != "dummy_key":
-        return key
-    return os.getenv(f"{provider.upper()}_API_KEY") or None
+def session_key(user_keys: Optional[dict], provider: str) -> Optional[str]:
+    """The session's own key for `provider`, or None when the user sent none.
+
+    Strict BYOK: there is no fallback. <PROVIDER>_API_KEY in the server's environment is never read,
+    and callers must refuse before building a client: the OpenAI and Deepgram SDKs read
+    OPENAI_API_KEY / DEEPGRAM_API_KEY themselves when given None or "".
+    """
+    key = user_keys.get(provider) if isinstance(user_keys, dict) else None
+    if not isinstance(key, str):
+        return None
+    key = key.strip()
+    return key if key and key != "dummy_key" else None
 
 
 def describe() -> dict:
@@ -555,7 +561,7 @@ class SonioxConnection:
 
     async def start(self, options=None, addons=None) -> bool:
         if not self.api_key:
-            self.error = "No Soniox API key (set SONIOX_API_KEY)"
+            self.error = "No Soniox API key (add your own in Settings)"
             print(f"Soniox: {self.error}")
             return False
         self._starting = True
@@ -871,6 +877,9 @@ async def elevenlabs_tts(api_key: str, voice_id: str, text: str, speed: float = 
 
     Returns None on a transient failure; raises ProviderFailure for a rejected key or no credit.
     """
+    if not api_key:
+        print("⚠️  ElevenLabs TTS Error: no API key")
+        return None
     if not voice_id or not _ELEVENLABS_VOICE_ID_RE.match(voice_id):
         print("⚠️  ElevenLabs TTS Error: invalid voice_id")
         return None
@@ -1021,6 +1030,9 @@ async def inworld_tts(api_key: str, voice_id: str, text: str, language: Optional
 
     Returns None on a transient failure; raises ProviderFailure for a rejected key or no credit.
     """
+    if not api_key:
+        print("⚠️  Inworld TTS Error: no API key")
+        return None
     model = model or INWORLD_MODEL
     # Plain text only: strip any legacy section markers cleanly.
     text = re.sub(r"\s*\|\|\s*", " ", text)

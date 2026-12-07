@@ -32,20 +32,18 @@ cd RealtimeTranslator
 # Install dependencies
 pip install -r requirements.txt
 
-# Create .env file with your API keys
+# Create .env file with the server settings
 cp .env.example .env
-# Edit .env and add your API keys
 ```
 
 ## Configuration
 
-### Environment Variables (.env)
+### API keys (bring your own)
 
-```env
-DEEPGRAM_API_KEY=your_deepgram_key
-OPENAI_API_KEY=your_openai_key
-ELEVENLABS_API_KEY=your_elevenlabs_key
-```
+Provider API keys are never read from `.env` or the server's environment. Each user enters their own
+Deepgram, OpenAI (and optionally ElevenLabs) keys in **Settings** or **Guided setup** (`/setup`); the
+budget tier (`TRANSLATOR_TIER=budget`) needs the user's own Soniox key, and an Inworld key for Inworld
+voices. The server ignores `*_API_KEY` variables for these providers and logs a warning if any is set.
 
 ### Custom Voices (optional)
 

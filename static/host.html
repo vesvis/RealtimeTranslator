@@ -947,9 +947,10 @@
             try { return JSON.parse(localStorage.getItem('rt_api_keys') || '{}'); } catch { return {}; }
         }
 
+        // The user's own keys for speech-to-text and translation (the server never uses its own).
         function hasRequiredKeys(keys) {
-            if (serverConfig.tier === 'budget') return Boolean(keys.openai);
-            return Boolean(keys.deepgram && keys.openai);
+            const sttKey = serverConfig.stt_provider === 'soniox' ? keys.soniox : keys.deepgram;
+            return Boolean(sttKey && keys.openai);
         }
 
         function showToast(msg) {
@@ -1381,6 +1382,7 @@
             if (service === 'elevenlabs' && keys.elevenlabs) headers['X-API-Key'] = keys.elevenlabs;
             else if (service === 'deepgram' && keys.deepgram) headers['X-API-Key'] = keys.deepgram;
             else if (service === 'openai' && keys.openai) headers['X-API-Key'] = keys.openai;
+            else if (service === 'inworld' && keys.inworld) headers['X-API-Key'] = keys.inworld;
 
             try {
                 const res = await fetch(`/api/voices?service=${encodeURIComponent(service)}`, { headers });
@@ -1736,7 +1738,7 @@
         function buildBroadcastConfig(keys) {
             let ttsService = el.ttsService.value;
             if (ttsService === 'elevenlabs' && !keys.elevenlabs) {
-                ttsService = serverConfig.tier === 'budget' ? 'inworld' : 'deepgram';
+                ttsService = serverConfig.tier === 'budget' ? (keys.inworld ? 'inworld' : 'openai') : 'deepgram';
                 showToast(`ElevenLabs key not set — switched voice engine to ${ttsService}.`);
             }
 

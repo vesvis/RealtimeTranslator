@@ -40,8 +40,9 @@ from deepgram import DeepgramClient, DeepgramClientOptions, LiveTranscriptionEve
 from openai import AsyncOpenAI
 
 
-# Load environment variables (server config, plus the Soniox/Inworld server-key fallback; see
-# server_key_fallback_providers). Deepgram, OpenAI and ElevenLabs keys always come from the session.
+# Load environment variables (server config only). Provider API keys never come from here: every key
+# comes from the user's own session (strict BYOK, providers.session_key); any set are ignored (see
+# provider_key_env_vars).
 load_dotenv(override=True)
 
 # Provider tiers (TRANSLATOR_TIER=premium|budget) - must be imported after load_dotenv()
@@ -1430,9 +1431,9 @@ class Session:
         self.reserved_until = time.monotonic() + SESSION_IDLE_TTL_SECONDS
 
     def get_openai_client(self) -> Optional[AsyncOpenAI]:
-        key = self.api_keys.get("openai")
-        if not key or key == "dummy_key":
-            return None
+        key = providers.session_key(self.api_keys, "openai")
+        if not key:
+            return None  # never AsyncOpenAI(api_key=None): the SDK would read OPENAI_API_KEY
         if self.openai_client is not None and self._openai_client_key == key:
             return self.openai_client
         # Key changed or not initialized yet; create a pooled client with explicit timeout
@@ -1652,62 +1653,69 @@ def get_speaker_voice(speaker_id: int, session: Optional[Session] = None, config
     return "29vD33N1CtxCmqQRPOHJ"  # ElevenLabs Drew default
 
 
-def resolve_tts_service(requested: Optional[str], user_keys: dict) -> str:
-    """Validate requested TTS service and prevent cross-tier server key abuse."""
-    service = (requested or providers.TTS_PROVIDER).strip().lower()
-    if service not in ALLOWED_TTS_SERVICES:
-        service = providers.TTS_PROVIDER
-
-    if service == "inworld":
-        has_user_inworld = bool((user_keys or {}).get("inworld")) and (user_keys or {}).get("inworld") != "dummy_key"
-        if not has_user_inworld and providers.TTS_PROVIDER != "inworld":
-            # Prevent clients in premium tier from using a server-side INWORLD_API_KEY
-            if providers.TTS_PROVIDER == "openai":
-                return "openai"
-            if (user_keys or {}).get("elevenlabs"):
-                return "elevenlabs"
-            if (user_keys or {}).get("deepgram"):
-                return "deepgram"
-            return "openai"
-
-    return service
+PROVIDER_NAMES = {
+    "deepgram": "Deepgram", "soniox": "Soniox", "openai": "OpenAI",
+    "elevenlabs": "ElevenLabs", "inworld": "Inworld", "gemini": "Gemini",
+}
+# Provider key variables the server ignores (strict BYOK). Only their names are ever logged.
+PROVIDER_KEY_ENV_VARS = (
+    "DEEPGRAM_API_KEY", "OPENAI_API_KEY", "ELEVENLABS_API_KEY",
+    "SONIOX_API_KEY", "INWORLD_API_KEY", "GEMINI_API_KEY",
+)
 
 
-def check_api_keys(user_keys: dict) -> bool:
-    """Validate that required API keys are present in the provided dictionary."""
-    if not isinstance(user_keys, dict) or not user_keys:
-        return False
-
-    dg = user_keys.get("deepgram")
-    oai = user_keys.get("openai")
-
-    missing = []
-    if providers.STT_PROVIDER == "soniox":
-        if not providers.resolve_key(user_keys, "soniox"):
-            logger.warning("Missing Soniox API key: set SONIOX_API_KEY in .env (STT provider is 'soniox')")
-            missing.append("soniox")
-    elif not isinstance(dg, str) or not dg.strip() or dg == "dummy_key":
-        missing.append("deepgram")
-
-    if not isinstance(oai, str) or not oai.strip() or oai == "dummy_key":
-        missing.append("openai")
-
-    return not missing
+def provider_key_env_vars() -> List[str]:
+    """Names (never values) of the provider key variables set in the environment. All are ignored."""
+    return [name for name in PROVIDER_KEY_ENV_VARS if (os.getenv(name) or "").strip()]
 
 
-def server_key_fallback_providers() -> List[str]:
-    """Providers for which a session without its own key gets the server's key from the environment.
+def requested_tts_service(requested: Any) -> str:
+    """The voice service a host asked for, or the tier default when it asked for none or an unknown one."""
+    service = requested.strip().lower() if isinstance(requested, str) else ""
+    return service if service in ALLOWED_TTS_SERVICES else providers.TTS_PROVIDER
 
-    Mirrors the providers.resolve_key call sites: Soniox when it is the STT provider (check_api_keys,
-    make_stt) and Inworld when it is the default voice service (generate_speech, /api/voices/inworld).
-    Returns provider names only, never key values.
+
+def resolve_tts_service(requested: Any, user_keys: dict) -> str:
+    """The voice service a host session uses.
+
+    The requested one (or the tier default) when the session has its own key for it; otherwise
+    OpenAI, paid by the session's own OpenAI key, which hosting always requires. Never a service
+    only the server's keys could pay for: the server has none (strict BYOK).
     """
-    candidates = []
-    if providers.STT_PROVIDER == "soniox":
-        candidates.append("soniox")
-    if providers.TTS_PROVIDER == "inworld":
-        candidates.append("inworld")
-    return [name for name in candidates if providers.resolve_key(None, name)]
+    service = requested_tts_service(requested)
+    return service if providers.session_key(user_keys, service) else "openai"
+
+
+def missing_api_keys(user_keys: dict, tts_service: Optional[str] = None) -> List[str]:
+    """Providers a host session needs but has no key of its own for, in the order the pipeline uses them.
+
+    Speech-to-text (Deepgram, or Soniox when it is the STT provider), OpenAI for translation, and the
+    session's voice service. There is no server-key fallback for any of them.
+    """
+    needed = [providers.STT_PROVIDER, "openai"]
+    if tts_service and tts_service not in needed:
+        needed.append(tts_service)
+    return [name for name in needed if not providers.session_key(user_keys, name)]
+
+
+def check_api_keys(user_keys: dict, tts_service: Optional[str] = None) -> bool:
+    """True when the session brings its own key for every provider it will use (see missing_api_keys)."""
+    return not missing_api_keys(user_keys, tts_service)
+
+
+def missing_keys_message(missing: List[str]) -> str:
+    """The host's refusal message: names the missing keys and points to Settings."""
+    names = [PROVIDER_NAMES.get(name, name) for name in missing]
+    listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    noun = "key" if len(names) == 1 else "keys"
+    return (f"Missing API Keys: add your own {listed} API {noun} in Settings to host. "
+            "This server never uses its own provider keys.")
+
+
+def voice_fallback_message(requested: str) -> str:
+    """Told to the host when its voice service has no key of its own and OpenAI voices are used instead."""
+    name = PROVIDER_NAMES.get(requested, requested)
+    return f"No {name} key in Settings, so this broadcast uses OpenAI voices (paid by your OpenAI key)."
 
 
 # ============== Translation Buffer ==============
@@ -2450,7 +2458,7 @@ async def generate_openai_audio(
 async def generate_deepgram_audio(text: str, voice_id: str, api_key: str) -> Optional[bytes]:
     """Generate speech using Deepgram TTS (Aura-2) asynchronously via shared httpx pool with transient retries."""
     clean_text = _clean_plain_tts_text(text)
-    if not clean_text:
+    if not clean_text or not api_key:
         return None
     client = providers.get_http_client()
     for attempt in range(len(providers._TTS_RETRY_BACKOFFS) + 1):
@@ -2525,16 +2533,9 @@ async def generate_speech(
             )
 
         if service == "inworld":
-            user_iw = session.api_keys.get("inworld")
-            if user_iw and user_iw != "dummy_key":
-                iw_key = user_iw
-            elif providers.TTS_PROVIDER == "inworld":
-                iw_key = providers.resolve_key(session.api_keys, "inworld")
-            else:
-                logger.warning("TTS error (inworld): server key fallback disallowed when TTS_PROVIDER != inworld")
-                return None
+            iw_key = providers.session_key(session.api_keys, "inworld")
             if not iw_key:
-                logger.warning("TTS error (inworld): missing Inworld API key")
+                logger.warning("TTS error (inworld): missing Inworld API key for session %s", session.id)
                 return None
             return await providers.inworld_tts(
                 iw_key, voice_id, text, language=target_lang,
@@ -3019,10 +3020,17 @@ def make_stt(
     stt_context_text: str = "",
     stt_topic: str = "",
 ):
-    """Create the configured STT streaming connection (Soniox or Deepgram)."""
+    """Create the configured STT streaming connection (Soniox or Deepgram) with the session's own key.
+
+    Raises ValueError without that key (check_api_keys refuses such a host first). DeepgramClient("")
+    would read DEEPGRAM_API_KEY from the environment, so it is never built without one.
+    """
+    stt_key = providers.session_key(user_keys, providers.STT_PROVIDER)
+    if not stt_key:
+        raise ValueError(f"No {providers.STT_PROVIDER} key in the session")
     if providers.STT_PROVIDER == "soniox":
         return providers.SonioxConnection(
-            api_key=providers.resolve_key(user_keys, "soniox") or "",
+            api_key=stt_key,
             language=source_lang_code,
             diarize=diarize,
             interim=interim,
@@ -3031,12 +3039,11 @@ def make_stt(
             stt_context_text=stt_context_text,
             stt_topic=stt_topic,
         )
-    dg_key = user_keys["deepgram"]
     dg_config = DeepgramClientOptions(
-        api_key=dg_key,
+        api_key=stt_key,
         options={"termination_exception_connect": True},
     )
-    dg_client = DeepgramClient(dg_key, dg_config)
+    dg_client = DeepgramClient(stt_key, dg_config)
     return dg_client.listen.asyncwebsocket.v("1")
 
 
@@ -3214,14 +3221,14 @@ async def lifespan(app: FastAPI):
     print("   Host:     http://localhost:8000/host")
     print("   Personal: http://localhost:8000/personal")
     print(f"{'='*50}\n")
-    server_key_providers = server_key_fallback_providers()
-    if server_key_providers:
-        print(
-            "API keys: from each session (BYOK), except the server's own keys from the environment "
-            f"are used for: {', '.join(server_key_providers)} (when a session sends none)"
+    print("API keys: strict BYOK - every provider key comes from the user's session; the server never uses its own")
+    ignored_env_keys = provider_key_env_vars()
+    if ignored_env_keys:
+        logger.warning(
+            "Ignoring provider keys set in the environment: %s. The server never uses its own provider "
+            "keys (strict BYOK); these variables can be deleted.",
+            ", ".join(ignored_env_keys),
         )
-    else:
-        print("API keys: strict BYOK - every provider key comes from the session")
     print(
         f"Tier: {d['tier'].upper()}  |  speech-to-text: {d['stt_provider']}  |  "
         f"translation: {d['translation_model']}  |  default voice service: {d['tts_provider']}"
@@ -3548,7 +3555,7 @@ async def get_voices(
     refresh: bool = False,
     x_api_key: Optional[str] = Header(default=None),
 ):
-    """Get available voices for a specific TTS service."""
+    """Get available voices for a specific TTS service, using only the caller's own key (X-API-Key)."""
     if not _voices_limiter.allow(_client_ip(request)):
         raise HTTPException(status_code=429, detail="Too many requests")
 
@@ -3557,10 +3564,11 @@ async def get_voices(
         raise HTTPException(status_code=400, detail="Unknown service")
 
     api_key = clean_api_key(x_api_key) or None
+    if not api_key:
+        # Strict BYOK, for every service: no key of the caller's own, no voices.
+        return {"voices": [], "error": "API key required"}
 
     if service == "elevenlabs":
-        if not api_key:
-            return {"voices": [], "error": "API key required"}
         voices = None if refresh else get_cached_voices("elevenlabs", api_key)
         if voices is None:
             voices = await providers.fetch_elevenlabs_voices(api_key)
@@ -3573,8 +3581,6 @@ async def get_voices(
         return {"voices": _voices_to_dicts(OPENAI_VOICES)}
 
     if service == "deepgram":
-        if not api_key:
-            return {"voices": [], "error": "API key required"}
         voices = None if refresh else get_cached_voices("deepgram", api_key)
         if voices is None:
             fetched = await providers.fetch_deepgram_voices(
@@ -3586,27 +3592,16 @@ async def get_voices(
         return {"voices": voices}
 
     if service == "inworld":
-        # Only allow server INWORLD_API_KEY fallback when Inworld is the active tier TTS
-        effective_key = api_key
-        if not effective_key and providers.TTS_PROVIDER == "inworld":
-            effective_key = providers.resolve_key(None, "inworld")
-        cache_id = effective_key or "fallback"
-        voices = None if refresh else get_cached_voices("inworld", cache_id)
+        voices = None if refresh else get_cached_voices("inworld", api_key)
         if voices is None:
-            voices = _voices_to_dicts(await providers.inworld_voices(effective_key))
-            if effective_key:
-                set_cached_voices("inworld", cache_id, voices)
+            voices = _voices_to_dicts(await providers.inworld_voices(api_key))
+            set_cached_voices("inworld", api_key, voices)
         return {"voices": voices}
 
     return {"voices": []}
 
 
 # ============== WebSocket Routes ==============
-
-MISSING_KEYS_MESSAGE = (
-    "Missing API Keys. Please provide Deepgram and OpenAI keys in Settings "
-    "(budget tier also needs SONIOX_API_KEY on the server)."
-)
 
 
 @app.websocket("/ws/listener/{session_id}")
@@ -3796,9 +3791,13 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 await websocket.close(code=4001, reason="Login required")
                 return
 
+        # Strict BYOK: the session's own key for every provider it uses, never one of the server's.
         user_keys = parsed["api_keys"]
-        if not check_api_keys(user_keys):
-            await websocket.send_json({"type": "error", "message": MISSING_KEYS_MESSAGE})
+        wanted_tts_service = requested_tts_service(config_msg.get("tts_service"))
+        tts_service = resolve_tts_service(wanted_tts_service, user_keys)
+        missing_keys = missing_api_keys(user_keys, tts_service)
+        if missing_keys:
+            await websocket.send_json({"type": "error", "message": missing_keys_message(missing_keys)})
             await websocket.close(code=4003, reason="Missing API Keys")
             return
 
@@ -3806,7 +3805,6 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
         profile_name = parsed["profile_name"]
         stt_keywords = parsed["stt_keywords"]
         source_lang_code, target_lang_code, source_lang_name, target_lang_name, dg_lang_code = resolve_langs(config_msg)
-        tts_service = resolve_tts_service(config_msg.get("tts_service"), user_keys)
 
         raw_speed = config_msg.get("tts_speed", 1.0)
         try:
@@ -4018,6 +4016,8 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             "name": session.name,
             "listener_count": len(session.listener_ws_set),
         })
+        if tts_service != wanted_tts_service:
+            await websocket.send_json({"type": "warning", "message": voice_fallback_message(wanted_tts_service)})
         await notify_host_status(session)
         if session.listener_ws_set:
             await broadcast_to_listeners(session, {"type": "session_info", "session": session.to_dict()})

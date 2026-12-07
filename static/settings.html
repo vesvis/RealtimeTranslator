@@ -662,6 +662,47 @@
                                         </div>
                                         <div class="key-test-status" id="status-gemini" role="status" aria-live="polite">End-to-end Gemini 3.5 Live Translate (Compare Lab)</div>
                                     </div>
+
+                                    <!-- Budget stack keys: shown only when /api/config says this server uses them -->
+                                    <div class="key-card-item hidden" id="sonioxKeyCard">
+                                        <div class="field-label-row">
+                                            <label class="form-label" for="sonioxKey">
+                                                <span>Soniox</span>
+                                                <span class="badge-chip accent">Required</span>
+                                            </label>
+                                        </div>
+                                        <div class="key-row">
+                                            <div class="key-input-wrap">
+                                                <input type="password" id="sonioxKey" class="form-input" placeholder="Paste Soniox key"
+                                                    autocomplete="off" spellcheck="false">
+                                                <button type="button" class="toggle-visibility" data-toggle="sonioxKey"
+                                                    aria-label="Show Soniox API key" aria-pressed="false">
+                                                    <span data-rt-icon="eye" data-rt-size="16"></span>
+                                                </button>
+                                            </div>
+                                        </div>
+                                        <div class="key-test-status" role="status">Speech-to-text when hosting on this server</div>
+                                    </div>
+
+                                    <div class="key-card-item hidden" id="inworldKeyCard">
+                                        <div class="field-label-row">
+                                            <label class="form-label" for="inworldKey">
+                                                <span>Inworld</span>
+                                                <span class="badge-chip">Optional</span>
+                                            </label>
+                                        </div>
+                                        <div class="key-row">
+                                            <div class="key-input-wrap">
+                                                <input type="password" id="inworldKey" class="form-input" placeholder="Optional Inworld key"
+                                                    autocomplete="off" spellcheck="false">
+                                                <button type="button" class="toggle-visibility" data-toggle="inworldKey"
+                                                    aria-label="Show Inworld API key" aria-pressed="false">
+                                                    <span data-rt-icon="eye" data-rt-size="16"></span>
+                                                </button>
+                                            </div>
+                                        </div>
+                                        <div class="key-test-status" role="status">Inworld voices when hosting (without it: OpenAI voices)</div>
+                                    </div>
                                 </div>
 
                                 <div id="keysFeedback" class="banner" style="margin-top: 12px;" role="status" aria-live="polite"></div>
@@ -854,6 +895,10 @@
             openaiKey: document.getElementById('openaiKey'),
             elevenlabsKey: document.getElementById('elevenlabsKey'),
             geminiKey: document.getElementById('geminiKey'),
+            sonioxKey: document.getElementById('sonioxKey'),
+            inworldKey: document.getElementById('inworldKey'),
+            sonioxKeyCard: document.getElementById('sonioxKeyCard'),
+            inworldKeyCard: document.getElementById('inworldKeyCard'),
             keysFeedback: document.getElementById('keysFeedback'),
             clearLocalKeysBtn: document.getElementById('clearLocalKeysBtn'),
             saveKeysBtn: document.getElementById('saveKeysBtn'),
@@ -1296,7 +1341,9 @@
                 deepgram: el.deepgramKey.value.trim(),
                 openai: el.openaiKey.value.trim(),
                 elevenlabs: el.elevenlabsKey.value.trim(),
-                gemini: el.geminiKey.value.trim()
+                gemini: el.geminiKey.value.trim(),
+                soniox: el.sonioxKey.value.trim(),
+                inworld: el.inworldKey.value.trim()
             };
 
             localStorage.setItem('rt_api_keys', JSON.stringify(keys));
@@ -1398,7 +1445,7 @@
             });
         });
 
-        [el.deepgramKey, el.openaiKey, el.elevenlabsKey, el.geminiKey].forEach((inp) => {
+        [el.deepgramKey, el.openaiKey, el.elevenlabsKey, el.geminiKey, el.sonioxKey, el.inworldKey].forEach((inp) => {
             inp.addEventListener('input', () => { state.keysDirty = true; });
         });
 
@@ -1415,6 +1462,8 @@
                     el.openaiKey.value = '';
                     el.elevenlabsKey.value = '';
                     el.geminiKey.value = '';
+                    el.sonioxKey.value = '';
+                    el.inworldKey.value = '';
                     state.keysDirty = false;
                     if (!state.user) {
                         state.contextProfiles = {};
@@ -1530,10 +1579,16 @@
                 const modeLabel = cfg.tier === 'budget' ? 'BYOK · Budget stack' : 'BYOK · Own API keys';
                 el.tierBadge.textContent = `${modeLabel} (${cfg.stt_provider || 'STT'} / ${cfg.tts_provider || 'TTS'})`;
                 el.tierBadge.classList.remove('hidden');
+                el.sonioxKeyCard.classList.toggle('hidden', cfg.stt_provider !== 'soniox');
+                el.inworldKeyCard.classList.toggle('hidden', cfg.tts_provider !== 'inworld');
                 if (cfg.tier === 'budget') {
                     el.dgReqBadge.textContent = 'Optional';
                     el.dgReqBadge.className = 'badge-chip';
-                    el.tierBanner.textContent = `Server is running the Budget provider stack (${cfg.stt_provider} STT and ${cfg.tts_provider} TTS). Only your OpenAI key is strictly required.`;
+                    const sttName = cfg.stt_provider === 'soniox' ? 'Soniox' : 'Deepgram';
+                    const voiceNote = cfg.tts_provider === 'inworld'
+                        ? ' Add an Inworld key for Inworld voices; without one, broadcasts use OpenAI voices.'
+                        : '';
+                    el.tierBanner.textContent = `Server is running the Budget provider stack (${cfg.stt_provider} STT and ${cfg.tts_provider} TTS). Hosting needs your own ${sttName} and OpenAI keys.${voiceNote}`;
                     el.tierBanner.classList.add('show');
                 }
             }
@@ -1583,6 +1638,8 @@
             el.openaiKey.value = keys.openai || '';
             el.elevenlabsKey.value = keys.elevenlabs || '';
             el.geminiKey.value = keys.gemini || '';
+            el.sonioxKey.value = keys.soniox || '';
+            el.inworldKey.value = keys.inworld || '';
 
             state.contextProfiles = profiles;
             state.activeProfileName = activeName;

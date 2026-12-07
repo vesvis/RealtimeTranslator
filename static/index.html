@@ -736,10 +736,11 @@
             try { return JSON.parse(localStorage.getItem('rt_api_keys') || '{}'); } catch { return {}; }
         }
 
+        // The user's own keys for hosting: speech-to-text and translation (the server never uses its own).
         function hasRequiredKeys(keys) {
             if (!keys) return false;
-            if (serverConfig.tier === 'budget') return Boolean(keys.openai);
-            return Boolean(keys.deepgram && keys.openai);
+            const sttKey = serverConfig.stt_provider === 'soniox' ? keys.soniox : keys.deepgram;
+            return Boolean(sttKey && keys.openai);
         }
 
         function setSetupBadge(text, isReady) {
@@ -788,8 +789,8 @@
             if (ready) {
                 apiWarning.classList.remove('show');
             } else {
-                apiWarningText.textContent = serverConfig.tier === 'budget'
-                    ? 'Add your OpenAI API key to start hosting or using Personal mode.'
+                apiWarningText.textContent = serverConfig.stt_provider === 'soniox'
+                    ? 'Add your Soniox and OpenAI API keys in Settings to start hosting (Personal mode uses Deepgram and OpenAI).'
                     : 'Add your Deepgram and OpenAI API keys to start hosting or using Personal mode.';
                 apiWarning.classList.add('show');
             }

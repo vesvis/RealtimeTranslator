@@ -74,7 +74,7 @@ FastAPI + WebSocket real-time speech-to-speech translation app (`Speak -> Transc
 - `static/` — Web UI (`index.html`, `host.html`, `listener.html`, `personal.html`, `compare.html` (internal Compare Lab), `login.html`, `settings.html`, `setup.html`, `css/styles.css`, `js/auth.js`, `js/listener.js`, `js/audio-utils.js`).
 - `static/js/personal-engine.js` — Browser-only pipeline for Personal and Compare (user's own keys, no server). Its buffer, prompt, payload, batch flags and cache key must stay byte-identical to `server.py`; `tests/test_buffer_sync.py`, `tests/test_prompt_parity.py` and `tests/test_token_usage.py` enforce it.
 - `tests/` — Standard-library `unittest` suite, fakes only (no keys, no network); the JS checks run the real `static/` files in Node.
-- `verify_security.py` — Smoke checks against a running server: room-code validation (incl. an encoded `../`), removed routes (`/api/context/*`, `/ws/personal`), security headers, host sign-in on `/api/sessions` and `/ws/host` (with login off: empty BYOK keys refused), the WebSocket Origin check, and faked client-IP headers vs the invalid-code limiter (runs last; limits your IP for ~1 min). It does not cover server-key fallback, takeover, listener caps or deflate.
+- `verify_security.py` — Smoke checks against a running server: room-code validation (incl. an encoded `../`), removed routes (`/api/context/*`, `/ws/personal`), security headers, host sign-in on `/api/sessions` and `/ws/host` (with login off: empty BYOK keys and an OpenAI-only host refused with 4003), `/api/voices` with no key returning no voices for every service, the WebSocket Origin check, and faked client-IP headers vs the invalid-code limiter (runs last; limits your IP for ~1 min). It does not cover takeover, listener caps or deflate.
 - `render.yaml` — Production deployment config (`uvicorn server:app` with one worker, no proxy-header rewrite and no WebSocket deflate; client-IP env vars; health check `/health`).
 
 ### Commands & Verification
@@ -100,7 +100,7 @@ python verify_security.py
 
 ### Non-Negotiable Project Guardrails
 - **Never commit or log secrets**: Never print or commit API keys, Firebase ID tokens, `.env`, `custom_voices.json`, or `prompts.json`.
-- **Preserve Host Auth & Strict BYOK**: Do not bypass `verify_host_token`, weaken `HOST_LOGIN_REQUIRED` defaults, or silently fall back to server keys when strict BYOK is required.
+- **Preserve Host Auth & Strict BYOK**: Do not bypass `verify_host_token` or weaken `HOST_LOGIN_REQUIRED` defaults. The server never uses its own provider keys, on any tier or path, and has no fallback or switch for it: every key comes from the user's session (`providers.session_key`), and provider `*_API_KEY` variables in the environment are ignored. Refuse before building a client without the user's key; never pass `None` or `""` to an SDK (`AsyncOpenAI` and `DeepgramClient` then read `OPENAI_API_KEY` / `DEEPGRAM_API_KEY`). `tests/test_strict_byok.py` enforces it.
 - **Keep `load_dotenv()` before `import providers`**: `providers.py` reads tier env vars at import time.
 - **One uvicorn worker in production**: rooms live in process memory; keep `--workers 1` in `render.yaml` and `workers=1` in `server.py`'s `__main__`.
 - **No unverified frontend edits**: When modifying `static/`, verify both served pages and browser console/network behavior before declaring done.
