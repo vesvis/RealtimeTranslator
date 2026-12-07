@@ -15,7 +15,7 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.0
-      # Unbuffered stdout/stderr, so print() lines (still used in providers.py) reach Render's log at once.
+      # Unbuffered stdout/stderr, so the startup banner (print) and uvicorn's access log reach Render's log at once.
       - key: PYTHONUNBUFFERED
         value: "1"
       - key: HOST_LOGIN_REQUIRED

@@ -20,20 +20,31 @@ import os
 import re
 import json
 import math
-import time
 import base64
 import hashlib
 import asyncio
+import logging
 from types import SimpleNamespace
-from typing import Optional, Callable, Awaitable, List, Tuple
+from typing import Optional, Callable, Awaitable, Dict, List, NamedTuple, Tuple
 
 import httpx
 import websockets
+
+# Never log a key, a token or a provider's response body: the exception type and HTTP status only.
+logger = logging.getLogger("realtime_translator.providers")
+
+
+def _in_room(room: Optional[str]) -> str:
+    """The room for a log line, as ' (room 123456)', when the caller knows it; otherwise nothing."""
+    return f" (room {room})" if room else ""
 
 
 # ============== Request timeouts ==============
 
 TRANSLATION_TIMEOUT_S = 12.0
+# One more try after this pause for a translation that failed in a way that may pass by itself (see
+# classify_failure); personal-engine.js TRANSLATION_RETRY_BACKOFF_MS is the same.
+TRANSLATION_RETRY_BACKOFF_S = 0.5
 TTS_REQUEST_TIMEOUT_S = 10.0
 
 
@@ -77,21 +88,21 @@ def _env(name: str, default: str = "") -> str:
 
 TIER = _env("TRANSLATOR_TIER", "premium").lower()
 if TIER not in TIERS:
-    print(f"⚠️  Unknown TRANSLATOR_TIER '{TIER}' - using 'premium'. Valid values: {', '.join(TIERS)}")
+    logger.warning("Unknown TRANSLATOR_TIER '%s'; using 'premium'. Valid values: %s", TIER, ", ".join(TIERS))
     TIER = "premium"
 
 STT_PROVIDER = _env("STT_PROVIDER", TIERS[TIER]["stt"]).lower()
 if STT_PROVIDER not in ("deepgram", "soniox"):
-    print(f"⚠️  Unknown STT_PROVIDER '{STT_PROVIDER}' - using '{TIERS[TIER]['stt']}'")
+    logger.warning("Unknown STT_PROVIDER '%s'; using '%s'", STT_PROVIDER, TIERS[TIER]["stt"])
     STT_PROVIDER = TIERS[TIER]["stt"]
 
+# The only model translations use. If the OpenAI account can't use it, translation stops with an error
+# for the host (a "model" failure, see classify_failure); no other model is ever tried.
 TRANSLATION_MODEL = _env("TRANSLATION_MODEL", TIERS[TIER]["translation_model"])
-# Used automatically if the tier's model is rejected by the API (wrong id, no access, ...)
-FALLBACK_TRANSLATION_MODEL = _env("FALLBACK_TRANSLATION_MODEL", "gpt-4o-mini")
 
 TTS_PROVIDER = _env("TTS_PROVIDER", TIERS[TIER]["tts"]).lower()
 if TTS_PROVIDER not in ("elevenlabs", "inworld", "openai", "deepgram"):
-    print(f"⚠️  Unknown TTS_PROVIDER '{TTS_PROVIDER}' - using '{TIERS[TIER]['tts']}'")
+    logger.warning("Unknown TTS_PROVIDER '%s'; using '%s'", TTS_PROVIDER, TIERS[TIER]["tts"])
     TTS_PROVIDER = TIERS[TIER]["tts"]
 
 # Model ids (override to try others, e.g. ELEVENLABS_MODEL=eleven_v4_turbo for 90+ languages)
@@ -115,7 +126,7 @@ _VALID_ELEVENLABS_MP3_FORMATS = frozenset({
 })
 ELEVENLABS_OUTPUT_FORMAT = _env("ELEVENLABS_OUTPUT_FORMAT", "mp3_44100_64")
 if ELEVENLABS_OUTPUT_FORMAT not in _VALID_ELEVENLABS_MP3_FORMATS:
-    print(f"⚠️  Unknown ELEVENLABS_OUTPUT_FORMAT '{ELEVENLABS_OUTPUT_FORMAT}' - using 'mp3_44100_64'")
+    logger.warning("Unknown ELEVENLABS_OUTPUT_FORMAT '%s'; using 'mp3_44100_64'", ELEVENLABS_OUTPUT_FORMAT)
     ELEVENLABS_OUTPUT_FORMAT = "mp3_44100_64"
 INWORLD_MODEL = _env("INWORLD_MODEL", "inworld-tts-2-flash")
 INWORLD_DEFAULT_VOICE = _env("INWORLD_DEFAULT_VOICE", "Dennis")
@@ -217,10 +228,14 @@ class TokenUsage:
     def __init__(self) -> None:
         self.requests = 0
         self.prompt = self.cached = self.cache_write = self.completion = self.reasoning = 0
+        # Answered requests per model (the server's usage line names the models; not part of summary())
+        self.models: Dict[str, int] = {}
 
-    def add(self, usage) -> None:
-        """Count one answered request and its `usage` (an SDK object, a dict or None)."""
+    def add(self, usage, model: Optional[str] = None) -> None:
+        """Count one answered request on `model` and its `usage` (an SDK object, a dict or None)."""
         self.requests += 1
+        if model:
+            self.models[model] = self.models.get(model, 0) + 1
         for name, count in parse_usage(usage).items():
             setattr(self, name, getattr(self, name) + count)
 
@@ -233,12 +248,19 @@ class TokenUsage:
 
 async def _chat_once(client, model: str, messages: list, temperature: float, max_tokens: int,
                      usage: Optional[TokenUsage] = None) -> str:
+    """One chat completion on `model`, adapting to the parameters it turns out to reject (a 400 naming
+    one), plus one more try after TRANSLATION_RETRY_BACKOFF_S for a failure classify_failure calls
+    retryable (network error, timeout, rate limit, 5xx). Never another model, and never a repeat of a
+    request that failed for good (quota, key, model access): the client must not retry on its own either
+    (max_retries=0). personal-engine.js chatOnce does the same."""
     q = _quirks_for(model)
     first = messages[0] if messages else None
     system_prompt = first.get("content") if isinstance(first, dict) and first.get("role") == "system" else ""
     cache_key = prompt_cache_key(model, system_prompt if isinstance(system_prompt, str) else "")
     last_error = None
-    for _ in range(5):  # one try per parameter a model can turn out to reject, plus one
+    quirk_tries = 0
+    retried = False
+    while quirk_tries < 5:  # one try per parameter a model can turn out to reject, plus one
         kwargs = {"model": model, "messages": messages}
         extra = {}
         if q["temperature"]:
@@ -256,65 +278,42 @@ async def _chat_once(client, model: str, messages: list, temperature: float, max
         try:
             response = await client.chat.completions.create(**kwargs)
             if usage is not None:
-                usage.add(getattr(response, "usage", None))
+                usage.add(getattr(response, "usage", None), model=model)
             return (response.choices[0].message.content or "").strip()
         except Exception as e:
             last_error = e
-            if getattr(e, "status_code", None) != 400:
-                raise
-            msg = str(e).lower()
-            # Adapt to what this model accepts, remember it, and try again.
-            if "prompt_cache_key" in msg and q["cache_key"]:
-                q["cache_key"] = False
-            elif "max_tokens" in msg and q["max_key"] == "max_tokens":
-                q["max_key"] = "max_completion_tokens"
-            elif "temperature" in msg and q["temperature"]:
-                q["temperature"] = False
-            elif "reasoning" in msg and q["reasoning"]:
-                q["reasoning"] = False
-            else:
-                raise
+            if getattr(e, "status_code", None) == 400:
+                quirk_tries += 1
+                msg = str(e).lower()
+                # Adapt to what this model accepts, remember it, and try again.
+                if "prompt_cache_key" in msg and q["cache_key"]:
+                    q["cache_key"] = False
+                elif "max_tokens" in msg and q["max_key"] == "max_tokens":
+                    q["max_key"] = "max_completion_tokens"
+                elif "temperature" in msg and q["temperature"]:
+                    q["temperature"] = False
+                elif "reasoning" in msg and q["reasoning"]:
+                    q["reasoning"] = False
+                else:
+                    raise  # any other 400 fails this request only (a transient failure for the caller)
+                continue
+            if not retried and classify_exception(e).retryable:
+                retried = True
+                await asyncio.sleep(TRANSLATION_RETRY_BACKOFF_S)
+                continue
+            raise
     raise last_error
-
-
-_REJECTED_MODEL_TTL = 3600.0  # seconds a rejected (403/404) primary model is skipped
-# (model, sha256(api key)[:12]) -> expiry timestamp. Access is per account, so the key scopes it;
-# only a short hash is kept, never the key.
-_rejected_models: dict = {}
-
-
-def _reject_key(client, model: str) -> tuple:
-    key = str(getattr(client, "api_key", "") or "")
-    return (model, hashlib.sha256(key.encode()).hexdigest()[:12])
-
-
-def _is_rejected(client, model: str) -> bool:
-    k = _reject_key(client, model)
-    expires = _rejected_models.get(k)
-    if expires is None:
-        return False
-    if expires <= time.monotonic():
-        _rejected_models.pop(k, None)
-        return False
-    return True
-
-
-def _mark_rejected(client, model: str) -> None:
-    now = time.monotonic()
-    for k in [k for k, exp in _rejected_models.items() if exp <= now]:
-        _rejected_models.pop(k, None)  # evict expired entries on write
-    _rejected_models[_reject_key(client, model)] = now + _REJECTED_MODEL_TTL
 
 
 async def chat_complete(client, messages: list, temperature: float = 0.3, max_tokens: int = 500,
                         model: Optional[str] = None, api_key: Optional[str] = None,
                         usage: Optional[TokenUsage] = None) -> str:
-    """Run a chat completion on the tier's translation model, falling back once if it is rejected.
+    """Run a chat completion on `model` (default: the tier's translation model), and only on that model.
 
-    Pass an existing AsyncOpenAI as `client` to reuse its connection pool. If `client` is None,
-    a short-lived one is built from `api_key` and closed afterwards.
-    A primary model rejected with 403/404 is skipped for an hour (per API key) so later
-    sentences do not pay a failed round-trip.
+    A model the account can't use fails like any other request: classify_exception calls a 403/404
+    naming the model a "model" failure, and the caller stops translating (see server.translate_text).
+    Pass an existing AsyncOpenAI (built with max_retries=0, see _chat_once) as `client` to reuse its
+    connection pool. If `client` is None, a short-lived one is built from `api_key` and closed afterwards.
     `usage`, if given, adds up the token counts of the answered request (see TokenUsage).
     """
     owns_client = client is None
@@ -322,24 +321,9 @@ async def chat_complete(client, messages: list, temperature: float = 0.3, max_to
         if not api_key:
             raise ValueError("chat_complete needs either a client or an api_key")
         from openai import AsyncOpenAI
-        client = AsyncOpenAI(api_key=api_key, timeout=TRANSLATION_TIMEOUT_S, max_retries=1)
+        client = AsyncOpenAI(api_key=api_key, timeout=TRANSLATION_TIMEOUT_S, max_retries=0)
     try:
-        model = model or TRANSLATION_MODEL
-        fallback = FALLBACK_TRANSLATION_MODEL
-        if model != fallback and _is_rejected(client, model):
-            return await _chat_once(client, fallback, messages, temperature, max_tokens, usage)
-        try:
-            return await _chat_once(client, model, messages, temperature, max_tokens, usage)
-        except Exception as e:
-            status = getattr(e, "status_code", None)
-            if model != fallback and status in (400, 403, 404):
-                # Log only the type and status - never the raw API error body.
-                print(f"⚠️  Translation model '{model}' was rejected ({type(e).__name__}, HTTP {status}). "
-                      f"Falling back to '{fallback}'.")
-                if status in (403, 404):
-                    _mark_rejected(client, model)
-                return await _chat_once(client, fallback, messages, temperature, max_tokens, usage)
-            raise
+        return await _chat_once(client, model or TRANSLATION_MODEL, messages, temperature, max_tokens, usage)
     finally:
         if owns_client:
             try:
@@ -384,23 +368,28 @@ async def test_key(service: str, key: str) -> dict:
             return _result("error", f"Deepgram answered with an unexpected status ({r.status_code}). Try again in a moment.")
 
         if service == "openai":
+            model = TRANSLATION_MODEL
             try:
-                # One tiny request on the model the app will actually use: checks the key,
-                # the account's credit and access to the model in one go.
+                # One tiny request on the model hosting translates with, and only on that model: checks
+                # the key, the account's credit and its access to the model in one go.
                 await chat_complete(None, [{"role": "user", "content": "Reply with: ok"}],
-                                    temperature=0, max_tokens=16, api_key=key)
-                return _result("valid", "OpenAI key works.")
+                                    temperature=0, max_tokens=16, model=model, api_key=key)
+                return _result("valid", f"OpenAI key works with the translation model {model}.")
             except Exception as e:
                 status = getattr(e, "status_code", None)
-                text = str(e).lower()
-                if status == 401:
-                    return _result("invalid", "OpenAI did not accept this key. Create a new secret key and paste the whole thing (it starts with sk-).")
-                if status == 429 and ("quota" in text or "billing" in text):
+                kind = classify_exception(e).kind
+                if kind == "quota":
                     return _result("invalid", "The key is correct, but the OpenAI account has no credit. Add a payment method and a small amount of credit under Billing, then test again.")
+                if kind == "model":
+                    return _result("invalid", f"The key is correct, but this OpenAI account can't use the translation model {model}, so it can't be used for hosting. Use a key from an account that has access to {model} (new accounts sometimes need credit added first).")
+                if kind == "auth" and status == 401:
+                    return _result("invalid", "OpenAI did not accept this key. Create a new secret key and paste the whole thing (it starts with sk-).")
+                if kind == "auth":
+                    return _result("invalid", "OpenAI refused requests with this key (permission denied). Check the key's permissions, or create a new secret key, then test again.")
                 if status == 429:
                     return _result("warning", "The key is correct, but OpenAI is rate-limiting it right now. It should work in a moment.")
-                if status in (403, 404):
-                    return _result("warning", "The key is correct, but this account cannot use the translation model yet. New OpenAI accounts sometimes need credit added first.")
+                if isinstance(status, int):
+                    return _result("error", f"OpenAI answered with an unexpected status ({status}). Try again in a moment.")
                 return _result("error", "Could not reach OpenAI to check the key. Try again in a moment.")
 
         if service == "elevenlabs":
@@ -448,7 +437,7 @@ async def test_key(service: str, key: str) -> dict:
 
         return _result("error", "Unknown service.")
     except Exception as e:
-        print(f"Key test ({service}) failed: {type(e).__name__}")
+        logger.warning("Key test (%s) failed: %s", service, type(e).__name__)
         return _result("error", "Could not reach the provider to check the key. Check the server's internet connection and try again.")
 
 
@@ -470,8 +459,10 @@ class SonioxConnection:
                  on_error: Optional[Callable[[str], Awaitable[None]]] = None,
                  stt_keywords: Optional[List[str]] = None,
                  stt_context_text: str = "",
-                 stt_topic: str = ""):
+                 stt_topic: str = "",
+                 room: str = ""):
         self.api_key = api_key
+        self.room = room  # for log lines only
         self.language = language
         self.diarize = diarize
         self.interim = interim
@@ -562,7 +553,7 @@ class SonioxConnection:
     async def start(self, options=None, addons=None) -> bool:
         if not self.api_key:
             self.error = "No Soniox API key (add your own in Settings)"
-            print(f"Soniox: {self.error}")
+            logger.warning("Soniox%s: %s", _in_room(self.room), self.error)
             return False
         self._starting = True
         try:
@@ -574,7 +565,8 @@ class SonioxConnection:
                     await self._ws.send(json.dumps(self._config(include_key=False)))
                 except Exception as first:
                     # Older auth: key inside the first message. Close the first socket first.
-                    print(f"Soniox: protocols-list auth failed ({type(first).__name__}); trying key-in-message")
+                    logger.info("Soniox%s: protocols-list auth failed (%s); trying key-in-message",
+                                _in_room(self.room), type(first).__name__)
                     await self._close_ws(self._ws)
                     self._ws = None
                     self._ws = await websockets.connect(SONIOX_URL, max_size=2**20)
@@ -583,7 +575,7 @@ class SonioxConnection:
                 await self._close_ws(self._ws)
                 self._ws = None
                 self.error = f"Could not connect to Soniox ({type(e).__name__})"
-                print(f"Soniox: {self.error}")
+                logger.warning("Soniox%s: %s", _in_room(self.room), self.error)
                 return False
 
             self._reader = asyncio.create_task(self._read_loop())
@@ -666,7 +658,7 @@ class SonioxConnection:
         try:
             await self._handler(self, result)
         except Exception as e:
-            print(f"Soniox: transcript handler error: {type(e).__name__}")
+            logger.error("Soniox%s: transcript handler error: %s", _in_room(self.room), type(e).__name__)
 
     async def _flush(self):
         text = self._final_text
@@ -687,7 +679,7 @@ class SonioxConnection:
 
                 if msg.get("error_code"):
                     self.error = f"Soniox error {msg.get('error_code')}"
-                    print(self.error)
+                    logger.warning("Soniox%s: %s", _in_room(self.room), self.error)
                     if not self._starting and not self._finished:
                         if self.on_error:
                             try:
@@ -755,7 +747,7 @@ class SonioxConnection:
         except Exception as e:
             if self.error is None:
                 self.error = f"Soniox connection lost ({type(e).__name__})"
-                print(self.error)
+                logger.warning("Soniox%s: %s", _in_room(self.room), self.error)
                 if not self._starting and not self._finished:
                     if self.on_error:
                         try:
@@ -774,20 +766,49 @@ class SonioxConnection:
                 await self._flush()
 
 
-# ============== TTS retry helpers ==============
+# ============== Classifying provider failures ==============
 
 _TTS_RETRY_BACKOFFS: Tuple[float, ...] = (0.6, 1.4)
-_NON_RETRYABLE_429_MARKERS: Tuple[str, ...] = ("insufficient_quota", "credit_balance_exhausted")
+_QUOTA_MARKERS: Tuple[str, ...] = ("insufficient_quota", "credit_balance_exhausted")
+_QUOTA_WORDS: Tuple[str, ...] = ("quota", "billing", "credit")
 
 
-def is_retryable_tts_status(status_code: Optional[int], body_text: str = "") -> bool:
-    """Return True only for transient 5xx or non-quota 429 HTTP statuses."""
-    if not isinstance(status_code, int):
-        return False
-    if status_code == 429:
-        lower = (body_text or "").lower()
-        return not any(marker in lower for marker in _NON_RETRYABLE_429_MARKERS)
-    return 500 <= status_code < 600
+class FailureClass(NamedTuple):
+    """What a failed provider request means. kind: "quota" (out of credit), "auth" (key refused),
+    "model" (the account can't use the requested model), or None (this request only: transient).
+    retryable: repeating the same request at once may work (never for a kind)."""
+    kind: Optional[str]
+    retryable: bool
+
+
+def classify_failure(status_code: Optional[int], body_text: str = "") -> FailureClass:
+    """The one classifier for every provider failure; personal-engine.js classifyFailure gives the same
+    answers, and tests/failure_cases.json holds the cases both are checked against.
+
+    - "quota": HTTP 402, or 401/403/429 whose body says insufficient_quota or credit_balance_exhausted,
+      or names quota, billing or credit without "rate limit" (ElevenLabs reports used-up credit as 401
+      quota_exceeded; OpenAI rate limits link to the billing page).
+    - "auth": any other 401, and a 403 that doesn't name a model.
+    - "model": a 403 or 404 whose body names a model (OpenAI: model_not_found, "does not have access to
+      model"). A 404 that doesn't (e.g. an unknown voice) is a transient failure of that request.
+    - None: everything else. Retryable: a plain 429 (rate limit), a 5xx, and no HTTP status at all (a
+      network error or a timeout). Not retryable: any other status, e.g. a 400.
+    """
+    if not isinstance(status_code, int) or status_code <= 0:
+        return FailureClass(None, True)
+    lower = (body_text or "").lower()
+    if status_code == 402 or (status_code in (401, 403, 429) and (
+        any(marker in lower for marker in _QUOTA_MARKERS)
+        or ("rate limit" not in lower and any(word in lower for word in _QUOTA_WORDS))
+    )):
+        return FailureClass("quota", False)
+    if status_code == 401:
+        return FailureClass("auth", False)
+    if status_code in (403, 404) and "model" in lower:
+        return FailureClass("model", False)
+    if status_code == 403:
+        return FailureClass("auth", False)
+    return FailureClass(None, status_code == 429 or 500 <= status_code <= 599)
 
 
 def _status_and_body(exc: BaseException) -> Tuple[Optional[int], str]:
@@ -805,63 +826,35 @@ def _status_and_body(exc: BaseException) -> Tuple[Optional[int], str]:
     return status, body or str(exc)
 
 
-def is_retryable_tts_exception(exc: Exception) -> bool:
-    """Return True for transient network/timeout errors or retryable HTTP status exceptions."""
+def classify_exception(exc: BaseException) -> FailureClass:
+    """classify_failure for an SDK/HTTP exception. One without an HTTP status is transient, and
+    retryable only when it is a network error or a timeout (not, say, a bug of ours)."""
     status, body = _status_and_body(exc)
     if status is not None:
-        return is_retryable_tts_status(status, body)
-    if isinstance(exc, (httpx.TransportError, asyncio.TimeoutError, TimeoutError, ConnectionError)):
-        return True
-    return type(exc).__name__ in ("APIConnectionError", "APITimeoutError")
-
-
-# ============== Failures that retrying won't fix ==============
-
-_QUOTA_WORDS: Tuple[str, ...] = ("quota", "billing", "credit")
+        return classify_failure(status, body)
+    network = isinstance(exc, (httpx.TransportError, asyncio.TimeoutError, TimeoutError, ConnectionError)) \
+        or type(exc).__name__ in ("APIConnectionError", "APITimeoutError")
+    return FailureClass(None, network)
 
 
 class ProviderFailure(Exception):
-    """A provider call failed in a way retrying can't fix: kind "auth" (key rejected) or "quota"
-    (account out of credit). Holds only fixed labels, never the provider's response."""
+    """A provider call failed in a way retrying can't fix: kind "auth" (key refused), "quota" (account
+    out of credit) or "model" (the account can't use `model`). Holds only our own labels (the provider's
+    name, the kind, the model we asked for), never the provider's response."""
 
-    def __init__(self, provider: str, kind: str) -> None:
+    def __init__(self, provider: str, kind: str, model: Optional[str] = None) -> None:
         super().__init__(f"{provider} {kind} failure")
         self.provider = provider
         self.kind = kind
+        self.model = model
 
 
-def classify_failure(status_code: Optional[int], body_text: str = "") -> Optional[str]:
-    """Return "quota" or "auth" for a failure that won't fix itself, or None for a transient one.
-
-    "quota": HTTP 402, or 401/403/429 whose body names quota, billing or credit (ElevenLabs reports
-    used-up credit as 401 quota_exceeded). "auth": any other 401 or 403. Timeouts, network errors,
-    5xx and plain 429 rate limits (even ones that link to a billing page) are transient.
-    """
-    if not isinstance(status_code, int):
-        return None
-    if status_code == 402:
-        return "quota"
-    lower = (body_text or "").lower()
-    if status_code in (401, 403, 429) and (
-        any(marker in lower for marker in _NON_RETRYABLE_429_MARKERS)
-        or ("rate limit" not in lower and any(word in lower for word in _QUOTA_WORDS))
-    ):
-        return "quota"
-    if status_code in (401, 403):
-        return "auth"
-    return None
-
-
-def classify_exception(exc: BaseException) -> Optional[str]:
-    """classify_failure for an SDK/HTTP exception; None when it carries no HTTP status."""
-    return classify_failure(*_status_and_body(exc))
-
-
-def raise_if_fatal(provider: str, status_code: Optional[int], body_text: str = "") -> None:
+def raise_if_fatal(provider: str, status_code: Optional[int], body_text: str = "",
+                   model: Optional[str] = None) -> None:
     """Raise ProviderFailure when an HTTP failure won't fix itself; return for transient ones."""
-    kind = classify_failure(status_code, body_text)
+    kind = classify_failure(status_code, body_text).kind
     if kind:
-        raise ProviderFailure(provider, kind)
+        raise ProviderFailure(provider, kind, model=model)
 
 
 # ============== Text-to-speech: ElevenLabs (REST) ==============
@@ -872,16 +865,17 @@ _ELEVENLABS_VOICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 async def elevenlabs_tts(api_key: str, voice_id: str, text: str, speed: float = 1.0,
                          language_code: Optional[str] = None, model: Optional[str] = None,
-                         previous_text: Optional[str] = None) -> Optional[bytes]:
+                         previous_text: Optional[str] = None, room: Optional[str] = None) -> Optional[bytes]:
     """Generate MP3 speech with ElevenLabs using the configured model.
 
-    Returns None on a transient failure; raises ProviderFailure for a rejected key or no credit.
+    Returns None on a transient failure; raises ProviderFailure for a rejected key, no credit or a
+    model the account can't use. `room` only labels the log lines.
     """
     if not api_key:
-        print("⚠️  ElevenLabs TTS Error: no API key")
+        logger.warning("ElevenLabs voice error%s: no API key", _in_room(room))
         return None
     if not voice_id or not _ELEVENLABS_VOICE_ID_RE.match(voice_id):
-        print("⚠️  ElevenLabs TTS Error: invalid voice_id")
+        logger.warning("ElevenLabs voice error%s: invalid voice_id", _in_room(room))
         return None
     model = model or ELEVENLABS_MODEL
     v3_or_v4 = model.startswith(("eleven_v3", "eleven_v4"))
@@ -913,19 +907,19 @@ async def elevenlabs_tts(api_key: str, voice_id: str, text: str, speed: float = 
             )
             if r.status_code == 200:
                 return r.content
-            if attempt < len(_TTS_RETRY_BACKOFFS) and is_retryable_tts_status(r.status_code, r.text):
+            if attempt < len(_TTS_RETRY_BACKOFFS) and classify_failure(r.status_code, r.text).retryable:
                 await asyncio.sleep(_TTS_RETRY_BACKOFFS[attempt])
                 continue
-            print(f"ElevenLabs TTS Error ({model}): HTTP {r.status_code}")
-            raise_if_fatal("ElevenLabs", r.status_code, r.text)
+            logger.warning("ElevenLabs voice error%s (%s): HTTP %s", _in_room(room), model, r.status_code)
+            raise_if_fatal("ElevenLabs", r.status_code, r.text, model=model)
             return None
         except (asyncio.CancelledError, ProviderFailure):
             raise
         except Exception as e:
-            if attempt < len(_TTS_RETRY_BACKOFFS) and is_retryable_tts_exception(e):
+            if attempt < len(_TTS_RETRY_BACKOFFS) and classify_exception(e).retryable:
                 await asyncio.sleep(_TTS_RETRY_BACKOFFS[attempt])
                 continue
-            print(f"ElevenLabs TTS Error ({model}): {type(e).__name__}")
+            logger.warning("ElevenLabs voice error%s (%s): %s", _in_room(room), model, type(e).__name__)
             return None
     return None
 
@@ -942,7 +936,7 @@ async def fetch_elevenlabs_voices(api_key: str) -> List[dict]:
             timeout=10.0,
         )
         if r.status_code != 200:
-            print(f"ElevenLabs voices: HTTP {r.status_code}")
+            logger.warning("ElevenLabs voices: HTTP %s", r.status_code)
             return []
         voices = []
         for v in r.json().get("voices", []):
@@ -958,7 +952,7 @@ async def fetch_elevenlabs_voices(api_key: str) -> List[dict]:
             voices.append({"id": vid, "name": v.get("name") or vid, "description": desc})
         return voices
     except Exception as e:
-        print(f"ElevenLabs voices: {type(e).__name__}")
+        logger.warning("ElevenLabs voices: %s", type(e).__name__)
         return []
 
 
@@ -976,7 +970,7 @@ async def fetch_deepgram_voices(api_key: str, fallback_descriptions: Optional[di
             timeout=10.0,
         )
         if r.status_code != 200:
-            print(f"Deepgram voices: HTTP {r.status_code}")
+            logger.warning("Deepgram voices: HTTP %s", r.status_code)
             return []
         voices = []
         seen_ids = set()
@@ -990,7 +984,7 @@ async def fetch_deepgram_voices(api_key: str, fallback_descriptions: Optional[di
             voices.append({"id": mid, "name": name, "description": desc})
         return voices
     except Exception as e:
-        print(f"Deepgram voices: {type(e).__name__}")
+        logger.warning("Deepgram voices: %s", type(e).__name__)
         return []
 
 
@@ -1025,13 +1019,15 @@ def _split_for_tts(text: str, limit: int) -> List[str]:
 
 
 async def inworld_tts(api_key: str, voice_id: str, text: str, language: Optional[str] = None,
-                      speaking_rate: float = 1.0, model: Optional[str] = None) -> Optional[bytes]:
+                      speaking_rate: float = 1.0, model: Optional[str] = None,
+                      room: Optional[str] = None) -> Optional[bytes]:
     """Generate MP3 speech with Inworld.
 
-    Returns None on a transient failure; raises ProviderFailure for a rejected key or no credit.
+    Returns None on a transient failure; raises ProviderFailure for a rejected key, no credit or a
+    model the account can't use. `room` only labels the log lines.
     """
     if not api_key:
-        print("⚠️  Inworld TTS Error: no API key")
+        logger.warning("Inworld voice error%s: no API key", _in_room(room))
         return None
     model = model or INWORLD_MODEL
     # Plain text only: strip any legacy section markers cleanly.
@@ -1066,23 +1062,23 @@ async def inworld_tts(api_key: str, voice_id: str, text: str, language: Optional
                 if r.status_code == 200:
                     content = r.json().get("audioContent")
                     if not content:
-                        print(f"Inworld TTS Error ({model}): response had no audioContent")
+                        logger.warning("Inworld voice error%s (%s): response had no audioContent", _in_room(room), model)
                         return None
                     piece_audio = base64.b64decode(content)
                     break
-                if attempt < len(_TTS_RETRY_BACKOFFS) and is_retryable_tts_status(r.status_code, r.text):
+                if attempt < len(_TTS_RETRY_BACKOFFS) and classify_failure(r.status_code, r.text).retryable:
                     await asyncio.sleep(_TTS_RETRY_BACKOFFS[attempt])
                     continue
-                print(f"Inworld TTS Error ({model}): HTTP {r.status_code}")
-                raise_if_fatal("Inworld", r.status_code, r.text)
+                logger.warning("Inworld voice error%s (%s): HTTP %s", _in_room(room), model, r.status_code)
+                raise_if_fatal("Inworld", r.status_code, r.text, model=model)
                 return None
             except (asyncio.CancelledError, ProviderFailure):
                 raise
             except Exception as e:
-                if attempt < len(_TTS_RETRY_BACKOFFS) and is_retryable_tts_exception(e):
+                if attempt < len(_TTS_RETRY_BACKOFFS) and classify_exception(e).retryable:
                     await asyncio.sleep(_TTS_RETRY_BACKOFFS[attempt])
                     continue
-                print(f"Inworld TTS Error ({model}): {type(e).__name__}")
+                logger.warning("Inworld voice error%s (%s): %s", _in_room(room), model, type(e).__name__)
                 return None
         if piece_audio is None:
             return None
@@ -1103,7 +1099,7 @@ async def inworld_voices(api_key: Optional[str]) -> List[Tuple[str, str, str]]:
             timeout=10.0,
         )
         if r.status_code != 200:
-            print(f"Inworld voices: HTTP {r.status_code}")
+            logger.warning("Inworld voices: HTTP %s", r.status_code)
             return INWORLD_FALLBACK_VOICES
         voices = []
         for v in r.json().get("voices", []):
@@ -1117,5 +1113,5 @@ async def inworld_voices(api_key: Optional[str]) -> List[Tuple[str, str, str]]:
             voices.append((vid, v.get("displayName") or vid, desc))
         return voices or INWORLD_FALLBACK_VOICES
     except Exception as e:
-        print(f"Inworld voices: {type(e).__name__}")
+        logger.warning("Inworld voices: %s", type(e).__name__)
         return INWORLD_FALLBACK_VOICES

@@ -73,7 +73,7 @@ export const OPENAI_TTS_INSTRUCTIONS =
     'Pauses: Smooth connected phrasing with brief, natural breaths at punctuation.';
 export const DEFAULT_TRANSLATION_MODEL = 'gpt-4o-mini';
 export const TTS_ITEM_DEADLINE_MS = 10000;
-// Wall-clock limit for one translation, its retry and a model fallback included (translateSegment; same as
+// Wall-clock limit for one translation, its retry included (translateSegment; same as
 // server.py TRANSLATION_TIMEOUT_S): past it the segment counts as failed, so a hang can't hold the lane.
 export const TRANSLATION_TIMEOUT_MS = 7000;
 
@@ -1607,6 +1607,49 @@ function getModelQuirks(model) {
     return modelQuirks.get(model);
 }
 
+const QUOTA_MARKERS = ['insufficient_quota', 'credit_balance_exhausted'];
+const QUOTA_WORDS = ['quota', 'billing', 'credit'];
+
+// The one classifier for a failed provider request; providers.py classify_failure gives the same answers,
+// and tests/failure_cases.json holds the cases both are checked against. kind: 'quota' (out of credit:
+// 402, or 401/403/429 naming insufficient_quota, credit_balance_exhausted, or quota/billing/credit without
+// "rate limit"), 'auth' (any other 401, a 403 that doesn't name a model), 'model' (a 403/404 naming a
+// model: the account can't use it) or null (this request only). retryable: repeating the same request at
+// once may work: a plain 429, a 5xx, or no HTTP status at all (null or 0: a network error or a timeout).
+export function classifyFailure(status, body = '') {
+    if (!Number.isInteger(status) || status <= 0) {
+        return { kind: null, retryable: true };
+    }
+    const lower = String(body || '').toLowerCase();
+    if (status === 402 || ((status === 401 || status === 403 || status === 429) && (
+        QUOTA_MARKERS.some((marker) => lower.includes(marker))
+        || (!lower.includes('rate limit') && QUOTA_WORDS.some((word) => lower.includes(word)))
+    ))) {
+        return { kind: 'quota', retryable: false };
+    }
+    if (status === 401) return { kind: 'auth', retryable: false };
+    if ((status === 403 || status === 404) && lower.includes('model')) return { kind: 'model', retryable: false };
+    if (status === 403) return { kind: 'auth', retryable: false };
+    return { kind: null, retryable: status === 429 || (status >= 500 && status <= 599) };
+}
+
+// Personal warning for one segment whose translation failed for a reason that may pass (same text as
+// server.py TRANSIENT_TRANSLATION_WARNING).
+export const TRANSIENT_TRANSLATION_WARNING = 'A segment could not be translated; translation continues with the next one.';
+
+// Shown once per session when the OpenAI voice runs on its fallback model (same as server.py
+// voice_model_fallback_message).
+export function voiceModelFallbackMessage(primary, fallback) {
+    return `This OpenAI account can't use the voice model ${primary}; the voice continues with ${fallback}.`;
+}
+
+// The error Personal and Compare show when the OpenAI account can't use the translation model.
+export function translationModelRefusedMessage(model) {
+    return `Translation stopped: this OpenAI account can't use the translation model ${model}. `
+        + 'Use an OpenAI API key from an account that has access to it.';
+}
+
+// Voice models only: a model the key's account turned down (tts-1 is used instead) is skipped for an hour.
 function isModelRejected(rejectKey, now) {
     const expires = rejectedModels.get(rejectKey);
     if (expires === undefined) return false;
@@ -1625,28 +1668,17 @@ function markModelRejected(rejectKey, now) {
 }
 
 class HttpStatusError extends Error {
-    constructor(status, message) {
+    constructor(status, message, detail = '') {
         super(message || `HTTP ${status}`);
         this.status = status;
+        this.detail = detail; // the response body, for classifyFailure only (never shown)
     }
 }
 
-function isRetryableTranslationStatus(status, errInfo = '') {
-    if (status === 429) {
-        const lower = String(errInfo || '').toLowerCase();
-        if (
-            lower.includes('insufficient_quota')
-            || lower.includes('credit_balance_exhausted')
-            || lower.includes('quota')
-            || lower.includes('billing')
-        ) {
-            return false;
-        }
-        return true;
-    }
-    return status >= 500 && status <= 599;
-}
-
+// One chat completion on `model`, adapting to the parameters it turns out to reject (a 400 naming one),
+// plus one more try after retryBackoffMs for a failure classifyFailure calls retryable. Never another
+// model, and never a repeat of a request that failed for good (quota, key, model access). Same as
+// providers.py _chat_once.
 async function chatOnce({
     apiKey,
     model,
@@ -1693,6 +1725,7 @@ async function chatOnce({
         let hasOkData = false;
         let errMsg = '';
         let errCode = '';
+        let rawBody = '';
         try {
             res = await fetchImpl(`${OPENAI_BASE_URL}/v1/chat/completions`, {
                 method: 'POST',
@@ -1707,7 +1740,6 @@ async function chatOnce({
                 okData = await res.json();
                 hasOkData = true;
             } else {
-                let rawBody = '';
                 if (typeof res.text === 'function') {
                     try {
                         rawBody = String(await res.text() || '');
@@ -1756,7 +1788,9 @@ async function chatOnce({
             return typeof content === 'string' ? content.trim() : '';
         }
 
-        const err = new HttpStatusError(res.status, errMsg);
+        // What classifyFailure reads: the raw body, as providers.py classify_exception does.
+        const detail = rawBody || `${errCode} ${errMsg}`;
+        const err = new HttpStatusError(res.status, errMsg, detail);
         lastError = err;
 
         if (res.status === 400) {
@@ -1781,7 +1815,7 @@ async function chatOnce({
         if (
             !signal?.aborted
             && transientRetries < 1
-            && isRetryableTranslationStatus(res.status, `${errCode} ${errMsg}`)
+            && classifyFailure(res.status, detail).retryable
         ) {
             transientRetries += 1;
             const waited = await sleepWithAbort(retryBackoffMs, signal);
@@ -1799,7 +1833,8 @@ async function chatOnce({
 
 // The translation of `text`, '' when the answer has nothing to say (no text, or only punctuation or a lone
 // filler, as for a batch of fillers), or null when it failed: an error, or no answer within timeoutMs (the
-// retry and a model fallback included).
+// retry included). There is no other model to fall back to: when the OpenAI account can't use `model`
+// (a 403/404 naming it), onFatal gets { kind: 'model', model, message } and the caller stops translating.
 export async function translateSegment({
     text,
     history = [],
@@ -1811,15 +1846,14 @@ export async function translateSegment({
     userContext = '',
     apiKey = '',
     model = null,
-    fallbackModel = DEFAULT_TRANSLATION_MODEL,
     basePrompt = DEFAULT_PROMPT,
     temperature = 0.2,
     maxTokens = 500,
     timeoutMs = TRANSLATION_TIMEOUT_MS,
     signal = null,
     onWarning = null,
+    onFatal = null,
     fetchImpl = globalThis.fetch,
-    nowFn = nowMs,
     usage = null,
 } = {}) {
     const key = cleanKey(apiKey);
@@ -1848,44 +1882,22 @@ export async function translateSegment({
         { role: 'user', content: userContent },
     ];
 
-    const primaryModel = (model || getConfiguredTranslationModel() || DEFAULT_TRANSLATION_MODEL).trim();
-    const fallback = (fallbackModel || DEFAULT_TRANSLATION_MODEL).trim();
-    const keyHash = await hashKey(key);
-    const rejectKey = `${primaryModel}:${keyHash}`;
-    // One deadline for every attempt below (each attempt also has its own timeoutMs).
+    const activeModel = (model || getConfiguredTranslationModel() || DEFAULT_TRANSLATION_MODEL).trim();
+    // One deadline for every attempt (each attempt also has its own timeoutMs).
     const budget = createCombinedSignal(signal, timeoutMs);
 
-    const run = (chosenModel) => chatOnce({
-        apiKey: key,
-        model: chosenModel,
-        messages,
-        temperature,
-        maxTokens,
-        timeoutMs,
-        signal: budget.signal,
-        fetchImpl,
-        usage,
-    });
-
     try {
-        let translated;
-        if (primaryModel !== fallback && isModelRejected(rejectKey, nowFn())) {
-            translated = await run(fallback);
-        } else {
-            try {
-                translated = await run(primaryModel);
-            } catch (err) {
-                const status = err?.status;
-                if (primaryModel !== fallback && (status === 400 || status === 403 || status === 404)) {
-                    if (status === 403 || status === 404) {
-                        markModelRejected(rejectKey, nowFn());
-                    }
-                    translated = await run(fallback);
-                } else {
-                    throw err;
-                }
-            }
-        }
+        const translated = await chatOnce({
+            apiKey: key,
+            model: activeModel,
+            messages,
+            temperature,
+            maxTokens,
+            timeoutMs,
+            signal: budget.signal,
+            fetchImpl,
+            usage,
+        });
         if (typeof translated !== 'string') return null;
         // No text, or only punctuation or a lone filler (the model may answer ','): nothing to say.
         return hasMinimumContent(translated) ? translated : '';
@@ -1893,13 +1905,18 @@ export async function translateSegment({
         if (signal?.aborted) {
             return null;
         }
-        const status = err?.status;
-        if (status === 401) {
+        const status = Number.isInteger(err?.status) ? err.status : null;
+        const { kind } = classifyFailure(status, err?.detail || '');
+        if (kind === 'model') {
+            onFatal?.({ kind, model: activeModel, message: translationModelRefusedMessage(activeModel) });
+        } else if (kind === 'auth') {
             onWarning?.('OpenAI rejected the API key. Check your OpenAI key in Settings.');
+        } else if (kind === 'quota') {
+            onWarning?.('The OpenAI account has no credit left (quota). Add credit to the OpenAI account.');
         } else if (status === 429) {
-            onWarning?.('OpenAI rate limit or quota reached for a segment.');
+            onWarning?.('OpenAI rate limit reached for a segment.');
         } else {
-            onWarning?.('Translation failed for a segment. Please check your OpenAI key or connection.');
+            onWarning?.(TRANSIENT_TRANSLATION_WARNING);
         }
         return null;
     } finally {
@@ -1926,16 +1943,13 @@ function sleepWithAbort(ms, signal) {
     });
 }
 
-function isRetryableTtsHttpStatus(status, errBody = '') {
-    if (status === 401 || status === 403 || status === 404) return false;
-    if (status === 429) {
-        const lower = String(errBody || '').toLowerCase();
-        if (lower.includes('insufficient_quota') || lower.includes('credit_balance_exhausted')) {
-            return false;
-        }
-        return true;
-    }
-    return status >= 500 && status <= 599;
+// The attempt result for a voice request that got a non-OK HTTP answer: classifyFailure decides whether
+// to repeat it and whether the account can't use the model (the body is read for that, never shown).
+async function failedTtsResult(res) {
+    let errBody = '';
+    try { errBody = String(await res.text() || ''); } catch {}
+    const { kind, retryable } = classifyFailure(res.status, errBody);
+    return { ok: false, status: res.status, value: null, retryable, kind };
 }
 
 async function runTtsWithRetries(attemptFn, {
@@ -2025,16 +2039,7 @@ async function synthesizeElevenLabs({
                 }
             );
             if (!res.ok) {
-                let errBody = '';
-                if (res.status === 429) {
-                    try { errBody = await res.text(); } catch {}
-                }
-                return {
-                    ok: false,
-                    status: res.status,
-                    value: null,
-                    retryable: isRetryableTtsHttpStatus(res.status, errBody),
-                };
+                return failedTtsResult(res);
             }
             const buf = await res.arrayBuffer();
             if (!buf || buf.byteLength === 0) {
@@ -2107,16 +2112,7 @@ async function synthesizeOpenAI({
                     signal: reqSignal,
                 });
                 if (!res.ok) {
-                    let errBody = '';
-                    if (res.status === 429) {
-                        try { errBody = await res.text(); } catch {}
-                    }
-                    return {
-                        ok: false,
-                        status: res.status,
-                        value: null,
-                        retryable: isRetryableTtsHttpStatus(res.status, errBody),
-                    };
+                    return failedTtsResult(res);
                 }
                 const buf = await res.arrayBuffer();
                 if (!buf || buf.byteLength === 0) {
@@ -2131,8 +2127,9 @@ async function synthesizeOpenAI({
         }, { maxRetries: 2, backoffsMs: TTS_RETRY_BACKOFFS_MS, signal });
     };
 
+    // onFallbackModel(fallback, primary): the voice runs on the fallback model (the caller tells the user once).
     if (primary !== fallback && isModelRejected(rejectKey, nowFn())) {
-        onFallbackModel?.(fallback);
+        onFallbackModel?.(fallback, primary);
         const res = await attemptModel(fallback);
         return res.value;
     }
@@ -2140,9 +2137,9 @@ async function synthesizeOpenAI({
     const first = await attemptModel(primary);
     if (first.ok) return first.value;
     if (signal?.aborted) return null;
-    if (primary !== fallback && (first.status === 403 || first.status === 404)) {
+    if (primary !== fallback && first.kind === 'model') {
         markModelRejected(rejectKey, nowFn());
-        onFallbackModel?.(fallback);
+        onFallbackModel?.(fallback, primary);
         const second = await attemptModel(fallback);
         return second.value;
     }
@@ -2234,10 +2231,16 @@ function synthesizeDeepgramWsOnce({
                     const blob = chunks.length > 0 ? new Blob(chunks, { type: 'audio/mpeg' }) : null;
                     finish({ ok: Boolean(blob), status: 200, value: blob, retryable: false });
                 } else if (msg?.type === 'Error' || msg?.err_code) {
-                    const errText = String(msg?.err_msg || msg?.err_code || msg?.message || '').toLowerCase();
-                    const nonRetryable = errText.includes('401') || errText.includes('403') || errText.includes('404')
-                        || errText.includes('auth') || errText.includes('quota') || errText.includes('credit');
-                    finish({ ok: false, status: 0, value: null, retryable: !nonRetryable && !signal?.aborted });
+                    const errText = [msg?.err_code, msg?.err_msg, msg?.description, msg?.message]
+                        .filter(Boolean).map(String).join(' ');
+                    // The HTTP status in the error text; an error naming the key or credit without one is
+                    // the socket's form of a 401. classifyFailure decides the rest.
+                    const statusMatch = errText.match(/\b([45]\d\d)\b/);
+                    const status = statusMatch
+                        ? Number(statusMatch[1])
+                        : (/auth|quota|credit/i.test(errText) ? 401 : null);
+                    const { retryable } = classifyFailure(status, errText);
+                    finish({ ok: false, status: status || 0, value: null, retryable: retryable && !signal?.aborted });
                 }
                 return;
             }
@@ -2677,6 +2680,15 @@ export class PersonalTranslatorSession {
         return wasRunning;
     }
 
+    // A failure every later segment would hit too (the OpenAI account can't use the translation model):
+    // report it through onError, the path the pages already use for fatal errors, and stop the session,
+    // so no further request is sent.
+    _stopForFatal(message) {
+        if (!this._running) return;
+        this._onError?.(message);
+        this.stop().catch(() => {});
+    }
+
     _startWatchdog() {
         this._stopWatchdog();
         this._watchdogTimer = setInterval(() => {
@@ -2839,8 +2851,8 @@ export class PersonalTranslatorSession {
             onWarning: (msg) => {
                 if (this._running) this._onWarning?.(msg);
             },
+            onFatal: ({ message }) => this._stopForFatal(message),
             fetchImpl: this._fetchImpl,
-            nowFn: clock,
             usage: this._usage,
         });
 
@@ -2990,8 +3002,11 @@ export class PersonalTranslatorSession {
                     endsSentence: partEndsSentence,
                     elevenlabsModel: this._elevenlabsModel,
                     openaiTtsModel: activeOpenAiModel,
-                    onFallbackModel: () => {
+                    onFallbackModel: (fallback, primary) => {
+                        if (this._openaiTtsFallback) return;
                         this._openaiTtsFallback = true;
+                        // Once per session, as a warning: the voice goes on with the fallback model.
+                        if (this._running) this._onWarning?.(voiceModelFallbackMessage(primary, fallback));
                     },
                     signal: itemController.signal,
                     timeoutMs: this._ttsDeadlineMs,

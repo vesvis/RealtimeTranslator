@@ -1,6 +1,6 @@
 """One translation's time limit (review round 7, T4), in Python and JS alike (no network or API keys).
 
-- server.translate_text: TRANSLATION_TIMEOUT_S (7 s) bounds the whole translation, the SDK's retry
+- server.translate_text: TRANSLATION_TIMEOUT_S (7 s) bounds the whole translation, its one retry
   included. A hang returns None (a transient failure) at the limit after one request; a fast connection
   error is still retried within it. Runs the real OpenAI SDK (Session.get_openai_client) on an httpx
   MockTransport.
@@ -100,7 +100,7 @@ class TranslateTextTimeLimitTest(BoundedAsyncTestCase):
             result = await server.translate_text("Merhaba.", self.session)
         elapsed = time.monotonic() - started
         self.assertIsNone(result, "a timeout is a transient failure")
-        self.assertLess(elapsed, 0.6, "the SDK's retry must not double the wait")
+        self.assertLess(elapsed, 0.6, "the retry must not double the wait")
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(self.session.translation_context, [])
 
@@ -147,7 +147,7 @@ async function run(fetchImpl, timeoutMs) {
     let attempts = 0;
     const started = Date.now();
     const result = await translateSegment({
-        text: 'Merhaba.', apiKey: 'sk-test-not-a-key', model: 'gpt-test', fallbackModel: 'gpt-test',
+        text: 'Merhaba.', apiKey: 'sk-test-not-a-key', model: 'gpt-test',
         timeoutMs, onWarning: (m) => warnings.push(m),
         fetchImpl: (url, init) => { attempts += 1; return fetchImpl(attempts, init); },
     });

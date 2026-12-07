@@ -156,10 +156,9 @@ class PromptCacheKeyTest(unittest.TestCase):
 class ChatCompleteUsageAndCacheKeyTest(BoundedAsyncTestCase):
     def setUp(self) -> None:
         pin_provider_settings(self)
-        for name in ("_model_quirks", "_rejected_models"):
-            patcher = mock.patch.object(providers, name, {})
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(providers, "_model_quirks", {})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.stdout = io.StringIO()
         redirect = contextlib.redirect_stdout(self.stdout)
         redirect.__enter__()
@@ -221,8 +220,8 @@ class ChatCompleteUsageAndCacheKeyTest(BoundedAsyncTestCase):
         self.assertEqual(retry["extra_body"]["reasoning_effort"], "none")
         self.assertEqual(retry["extra_body"]["max_completion_tokens"], 500)
         self.assertEqual(retry["temperature"], 0.3)
-        self.assertFalse(providers._is_rejected(client, PRIMARY))
         self.assertEqual(totals.requests, 1, "only the answered request is counted")
+        self.assertEqual(totals.models, {PRIMARY: 1})
 
         # Remembered: the next request goes without the key straight away.
         await providers.chat_complete(client, MESSAGES)
@@ -256,10 +255,9 @@ class TranslateTextUsageTest(BoundedAsyncTestCase):
 
     async def asyncSetUp(self) -> None:
         pin_server_settings(self, server)
-        for name in ("_model_quirks", "_rejected_models"):
-            patcher = mock.patch.object(providers, name, {})
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(providers, "_model_quirks", {})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.session = server.Session(id="246810")
         self.session.config = {"source_lang_name": "Turkish", "target_lang_name": "English",
                                "user_context": "Topic: Risale-i Nur lectures."}
@@ -288,7 +286,8 @@ class TranslateTextUsageTest(BoundedAsyncTestCase):
             await server._cleanup_expired_sessions()
         lines = [r.getMessage() for r in logs.records if USAGE_LINE in r.getMessage()]
         self.assertEqual(lines, ["Translation usage for room 246810: requests=3 prompt=5685 cached=5376 "
-                                 "cache_hit=95% cache_write=309 completion=120 reasoning=0"])
+                                 "cache_hit=95% cache_write=309 completion=120 reasoning=0 "
+                                 f"translation_models={PRIMARY}(3) voice_models=none"])
         for secret_or_text in ("Merhaba", "Risale", self.client.api_key, "rt-"):
             self.assertNotIn(secret_or_text, lines[0])
 
@@ -327,7 +326,8 @@ class TakeoverUsageLogTest(takeover.HostTakeoverTestBase):
         self.assertEqual(during_host_cleanup, [])
         lines = [r.getMessage() for r in logs.records if USAGE_LINE in r.getMessage()]
         self.assertEqual(lines, [f"Translation usage for room {takeover.ROOM}: requests=2 prompt=3795 cached=1792 "
-                                 "cache_hit=47% cache_write=0 completion=78 reasoning=0"])
+                                 "cache_hit=47% cache_write=0 completion=78 reasoning=0 "
+                                 "translation_models=none voice_models=none"])
 
 
 # ---------------------------------------------------------------------------------------------

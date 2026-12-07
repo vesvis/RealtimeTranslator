@@ -45,16 +45,17 @@ from openai import AsyncOpenAI
 # provider_key_env_vars).
 load_dotenv(override=True)
 
-# Provider tiers (TRANSLATOR_TIER=premium|budget) - must be imported after load_dotenv()
-import providers
-
 # ============== Logging ==============
+# Before importing providers, so its import-time warnings (realtime_translator.providers) get this format.
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("realtime_translator")
+
+# Provider tiers (TRANSLATOR_TIER=premium|budget) - must be imported after load_dotenv()
+import providers
 LOG_TRANSCRIPTS = os.getenv("LOG_TRANSCRIPTS", "false").strip().lower() in ("1", "true", "yes", "on")
 
 
@@ -103,7 +104,7 @@ MAX_SPEAKERS = 10
 MAX_SESSION_NAME_CHARS = 80
 SESSION_QUEUE_MAXSIZE = 20
 TTS_ITEM_DEADLINE_S = 10.0
-# Wall-clock limit for one translation, the SDK's retry and a model fallback included (translate_text);
+# Wall-clock limit for one translation, its one retry included (translate_text, providers._chat_once);
 # past it the chunk is a transient failure. The longest of 157 real calls took 2.9 s; a hang must not hold
 # the room longer. Voice requests set their own limit (generate_openai_audio).
 TRANSLATION_TIMEOUT_S = 7.0
@@ -913,15 +914,25 @@ LISTENER_FAULT_MESSAGES = {
     "translation": "Translation temporarily unavailable",
     "voice": "Voice unavailable — captions continue",
 }
+# Host warning for one chunk whose translation failed for a reason that may pass (network, timeout, rate
+# limit, a 400): the lane goes on (the chunk may be carried into the next one). personal-engine.js has the same.
+TRANSIENT_TRANSLATION_WARNING = "A segment could not be translated; translation continues with the next one."
 
 
 def _host_fault_message(stage: str, failure: providers.ProviderFailure) -> str:
     who = failure.provider
+    # The model we asked for (our own setting), named so the host knows what the account is missing
+    model = f"the {'translation' if stage == 'translation' else 'voice'} model" + (f" {failure.model}" if failure.model else "")
     if stage == "translation":
         if failure.kind == "quota":
             return (
                 f"Translation has stopped: the {who} account has run out of credit. Add credit in your "
                 f"{who} billing settings; translation resumes on its own once it works again."
+            )
+        if failure.kind == "model":
+            return (
+                f"Translation has stopped: this {who} account can't use {model}. Use an {who} API key "
+                "from an account that has access to it, then start the broadcast again."
             )
         return (
             f"Translation has stopped: {who} did not accept the API key. "
@@ -929,7 +940,15 @@ def _host_fault_message(stage: str, failure: providers.ProviderFailure) -> str:
         )
     if failure.kind == "quota":
         return f"Voice has stopped: the {who} account has run out of credit. Listeners still get captions."
+    if failure.kind == "model":
+        return f"Voice has stopped: this {who} account can't use {model}. Listeners still get captions."
     return f"Voice has stopped: {who} did not accept the API key. Listeners still get captions; check the key in Settings."
+
+
+def voice_model_fallback_message(primary: str, fallback: str) -> str:
+    """Host warning (once per room) when the OpenAI voice runs on its fallback model; personal-engine.js
+    shows the same text."""
+    return f"This OpenAI account can't use the voice model {primary}; the voice continues with {fallback}."
 
 
 def _service_status(stage: str, message: Optional[str]) -> dict:
@@ -1163,7 +1182,8 @@ class TranslationProcessor:
         if stage in self._faults:
             return
         self._faults[stage] = _host_fault_message(stage, failure)
-        logger.warning("Session %s: %s stopped (%s %s failure)", self.session.id, stage, failure.provider, failure.kind)
+        logger.warning("Session %s: %s stopped (%s %s failure%s)", self.session.id, stage, failure.provider,
+                       failure.kind, f", model {failure.model}" if failure.kind == "model" and failure.model else "")
         await self._send_host(_service_status(stage, self._faults[stage]))
         await broadcast_to_listeners(self.session, _service_status(stage, LISTENER_FAULT_MESSAGES[stage]))
 
@@ -1248,7 +1268,7 @@ class TranslationProcessor:
             return
         if translation is None:
             self._keep_carry(task)
-            await self._notify_warning("Translation failed for a segment. Please check your OpenAI key or connection.")
+            await self._notify_warning(TRANSIENT_TRANSLATION_WARNING)
             return
         await self._report_recovered("translation")
         if not translation:
@@ -1431,9 +1451,13 @@ class Session:
     translation_context: list = field(default_factory=list)
     context_buffer_size: int = 6
     rate_controller: ClosedLoopRateController = field(default_factory=ClosedLoopRateController)
+    # The OpenAI voice runs on its fallback model (set, logged and told to the host once; see
+    # generate_openai_audio)
     openai_tts_fallback: bool = False
     # Translation token totals for the room, logged once when it ends (see log_session_usage)
     token_usage: providers.TokenUsage = field(default_factory=providers.TokenUsage, repr=False)
+    # Voice clips made per model, for the same log line
+    voice_models: Dict[str, int] = field(default_factory=dict, repr=False)
     usage_logged: bool = field(default=False, repr=False)
 
     # Ownership, reservation lifecycle & concurrency
@@ -1465,9 +1489,11 @@ class Session:
         if self.openai_client is not None and self._openai_client_key == key:
             return self.openai_client
         # Key changed or not initialized yet; create a pooled client with explicit timeout (a translation's;
-        # translate_text also limits its total time, and voice requests set their own with with_options)
+        # translate_text also limits its total time, and voice requests set their own with with_options).
+        # No SDK retry: it would repeat a request that failed for good (e.g. 429 insufficient_quota);
+        # providers._chat_once and the voice loop retry only what providers.classify_failure allows.
         old_client = self.openai_client
-        self.openai_client = AsyncOpenAI(api_key=key, timeout=TRANSLATION_TIMEOUT_S, max_retries=1)
+        self.openai_client = AsyncOpenAI(api_key=key, timeout=TRANSLATION_TIMEOUT_S, max_retries=0)
         self._openai_client_key = key
         if old_client is not None:
             try:
@@ -2331,15 +2357,17 @@ async def translate_text(
     `ends_sentence` is the buffer's verdict for this batch and `continues` the translation lane's
     (None: judged from the text and the history; see batch_flags).
     Returns "" when the answer has nothing to say (no text, or only punctuation or a lone filler, as for a
-    batch of fillers), and None on a transient failure: an error, or no answer within
-    TRANSLATION_TIMEOUT_S (retry included). Raises
-    providers.ProviderFailure when retrying can't help (key rejected, or the account is out of credit).
+    batch of fillers), and None on a transient failure: an error (a 400 included), or no answer within
+    TRANSLATION_TIMEOUT_S (retry included). Raises providers.ProviderFailure when retrying can't help: the
+    key was refused, the account is out of credit, or it can't use the translation model (no other
+    model is tried; the host is told which model).
     """
     client = session.get_openai_client()
     if client is None:
         logger.warning("Translation skipped (%s): missing OpenAI key", session.id)
         return None
 
+    model = session.config.get("translation_model") or providers.TRANSLATION_MODEL
     try:
         source_lang = session.config.get("source_lang_name", "English")
         target_lang = session.config.get("target_lang_name", "Turkish")
@@ -2362,7 +2390,7 @@ async def translate_text(
                 ],
                 temperature=0.2,
                 max_tokens=500,
-                model=session.config.get("translation_model") or providers.TRANSLATION_MODEL,
+                model=model,
                 usage=session.token_usage,
             ),
             timeout=TRANSLATION_TIMEOUT_S,
@@ -2381,9 +2409,9 @@ async def translate_text(
     except Exception as e:
         status = getattr(e, "status_code", None)
         logger.warning("Translation error (%s): %s (HTTP %s)", session.id, type(e).__name__, status)
-        kind = providers.classify_exception(e)
+        kind = providers.classify_exception(e).kind
         if kind:
-            raise providers.ProviderFailure("OpenAI", kind) from None
+            raise providers.ProviderFailure("OpenAI", kind, model=model) from None
         return None
 
 
@@ -2416,7 +2444,9 @@ async def generate_openai_audio(
     session: Optional[Session] = None,
     ends_sentence: bool = True,
 ) -> Optional[bytes]:
-    """Generate speech using OpenAI TTS (gpt-4o-mini-tts with interpreter instructions, sticky fallback to tts-1)."""
+    """Generate speech using OpenAI TTS: gpt-4o-mini-tts with interpreter instructions, or tts-1 once the
+    account turned the first down (a "model" failure). The switch is sticky for the room (and for the key,
+    for an hour), logged with the room and both models, and told to the host once (_note_voice_fallback)."""
     clean_text = _clean_plain_tts_text(text)
     if not clean_text:
         return None
@@ -2431,8 +2461,8 @@ async def generate_openai_audio(
         (session is not None and session.openai_tts_fallback)
         or _rejected_openai_tts_models.get(rej_key, 0.0) > now
     )
-    # Use a voice-only copy with SDK retries disabled so speech uses only our transient retry loop
-    # while leaving Session.get_openai_client() at max_retries=1 for translation.
+    # A voice-only copy with its own timeout; no SDK retry (the client has none, see get_openai_client):
+    # speech uses only the retry loop below.
     tts_client = (
         client.with_options(max_retries=0, timeout=TTS_ITEM_DEADLINE_S)
         if hasattr(client, "with_options") and callable(client.with_options)
@@ -2459,43 +2489,64 @@ async def generate_openai_audio(
         for attempt in range(len(providers._TTS_RETRY_BACKOFFS) + 1):
             try:
                 response = await tts_client.audio.speech.create(**kwargs)
+                _count_voice_model(session, model_name)
                 return response.content
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                if attempt < len(providers._TTS_RETRY_BACKOFFS) and providers.is_retryable_tts_exception(e):
+                if attempt < len(providers._TTS_RETRY_BACKOFFS) and providers.classify_exception(e).retryable:
                     await asyncio.sleep(providers._TTS_RETRY_BACKOFFS[attempt])
                     continue
                 raise
         raise RuntimeError("OpenAI TTS retries exhausted")
 
+    model = primary
     try:
         if skip_primary:
-            if session is not None:
-                session.openai_tts_fallback = True
+            model = fallback
+            await _note_voice_fallback(session, primary, fallback)
             return await _call_with_retry(fallback)
         try:
             return await _call_with_retry(primary)
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            status = getattr(e, "status_code", None)
-            if primary != fallback and status in (403, 404):
-                logger.info("OpenAI TTS model '%s' rejected (HTTP %s); falling back to '%s'", primary, status, fallback)
+            if primary != fallback and providers.classify_exception(e).kind == "model":
                 _rejected_openai_tts_models[rej_key] = now + 3600.0
-                if session is not None:
-                    session.openai_tts_fallback = True
+                model = fallback
+                await _note_voice_fallback(session, primary, fallback)
                 return await _call_with_retry(fallback)
             raise
     except asyncio.CancelledError:
         raise
     except Exception as e:
         status = getattr(e, "status_code", None)
-        logger.warning("OpenAI TTS error: %s (HTTP %s)", type(e).__name__, status)
-        kind = providers.classify_exception(e)
+        logger.warning("OpenAI TTS error (%s, %s): %s (HTTP %s)",
+                       session.id if session is not None else "no room", model, type(e).__name__, status)
+        kind = providers.classify_exception(e).kind
         if kind:
-            raise providers.ProviderFailure("OpenAI", kind) from None
+            raise providers.ProviderFailure("OpenAI", kind, model=model) from None
         return None
+
+
+def _count_voice_model(session: Optional[Session], model: str) -> None:
+    """Count one voice clip made with `model`, for the room's usage line (log_session_usage)."""
+    if session is not None and model:
+        session.voice_models[model] = session.voice_models.get(model, 0) + 1
+
+
+async def _note_voice_fallback(session: Optional[Session], primary: str, fallback: str) -> None:
+    """The OpenAI voice runs on `fallback` because the account can't use `primary`: log it with the room
+    and both models, and warn the host once per room (a toast; the voice keeps working)."""
+    if session is None:
+        logger.warning("The OpenAI account can't use voice model '%s'; using '%s'", primary, fallback)
+        return
+    if session.openai_tts_fallback:
+        return
+    session.openai_tts_fallback = True
+    logger.warning("Room %s: the OpenAI account can't use voice model '%s'; the voice uses '%s' from now on",
+                   session.id, primary, fallback)
+    await session.processor._notify_warning(voice_model_fallback_message(primary, fallback))
 
 
 async def generate_deepgram_audio(text: str, voice_id: str, api_key: str) -> Optional[bytes]:
@@ -2515,16 +2566,16 @@ async def generate_deepgram_audio(text: str, voice_id: str, api_key: str) -> Opt
             )
             if r.status_code == 200:
                 return r.content
-            if attempt < len(providers._TTS_RETRY_BACKOFFS) and providers.is_retryable_tts_status(r.status_code, r.text):
+            if attempt < len(providers._TTS_RETRY_BACKOFFS) and providers.classify_failure(r.status_code, r.text).retryable:
                 await asyncio.sleep(providers._TTS_RETRY_BACKOFFS[attempt])
                 continue
             logger.warning("Deepgram TTS error (%s): HTTP %s", voice_id, r.status_code)
-            providers.raise_if_fatal("Deepgram", r.status_code, r.text)
+            providers.raise_if_fatal("Deepgram", r.status_code, r.text, model=voice_id)
             return None
         except (asyncio.CancelledError, providers.ProviderFailure):
             raise
         except Exception as e:
-            if attempt < len(providers._TTS_RETRY_BACKOFFS) and providers.is_retryable_tts_exception(e):
+            if attempt < len(providers._TTS_RETRY_BACKOFFS) and providers.classify_exception(e).retryable:
                 await asyncio.sleep(providers._TTS_RETRY_BACKOFFS[attempt])
                 continue
             logger.warning("Deepgram TTS error: %s", type(e).__name__)
@@ -2543,7 +2594,7 @@ async def generate_speech(
     """Generate speech using the configured service with closed-loop adaptive pacing.
 
     Returns None on a transient failure; raises providers.ProviderFailure when the voice provider
-    rejected the key or the account is out of credit.
+    rejected the key, the account is out of credit or it can't use the voice model.
     """
     service = session.config.get("tts_service", providers.TTS_PROVIDER)
     target_lang = session.config.get("target_lang", "en")
@@ -2566,24 +2617,31 @@ async def generate_speech(
                 logger.warning("TTS error (elevenlabs): missing ElevenLabs API key for session %s", session.id)
                 return None
             formatted_text = format_text_for_tts(text)
-            return await providers.elevenlabs_tts(
+            audio = await providers.elevenlabs_tts(
                 el_key,
                 voice_id,
                 formatted_text,
                 speed=adaptive_speed,
                 language_code=target_lang,
                 previous_text=previous_text,
+                room=session.id,
             )
+            if audio:
+                _count_voice_model(session, providers.ELEVENLABS_MODEL)
+            return audio
 
         if service == "inworld":
             iw_key = providers.session_key(session.api_keys, "inworld")
             if not iw_key:
                 logger.warning("TTS error (inworld): missing Inworld API key for session %s", session.id)
                 return None
-            return await providers.inworld_tts(
+            audio = await providers.inworld_tts(
                 iw_key, voice_id, text, language=target_lang,
-                speaking_rate=adaptive_speed,
+                speaking_rate=adaptive_speed, room=session.id,
             )
+            if audio:
+                _count_voice_model(session, providers.INWORLD_MODEL)
+            return audio
 
         if service == "openai":
             oai_client = session.get_openai_client()
@@ -2611,6 +2669,8 @@ async def generate_speech(
                     )
             if dg_failure is not None:
                 raise dg_failure
+            if audio:
+                _count_voice_model(session, voice_id)  # a Deepgram Aura voice id is its model id
             return audio
 
         logger.warning("Unknown TTS service: %s", service)
@@ -2771,8 +2831,13 @@ async def notify_host_status(session: Session) -> None:
         pass
 
 
+def _model_counts(counts: Dict[str, int]) -> str:
+    return ",".join(f"{model}({n})" for model, n in counts.items()) or "none"
+
+
 def log_session_usage(session: Session) -> None:
-    """Log the room's translation token totals (counts only) once, when the room ends.
+    """Log the room's translation token totals (counts only) once, when the room ends, with the models
+    actually used: answered translations and voice clips per model (e.g. tts-1 after a voice fallback).
 
     Called where a room is discarded and at shutdown, never from a host connection's cleanup: a room
     outlives reconnects and takeovers, so its totals are logged once whichever connection ended last.
@@ -2780,8 +2845,10 @@ def log_session_usage(session: Session) -> None:
     if session.usage_logged:
         return
     session.usage_logged = True
-    if session.token_usage.requests:
-        logger.info("Translation usage for room %s: %s", session.id, session.token_usage.summary())
+    usage = session.token_usage
+    if usage.requests:
+        logger.info("Translation usage for room %s: %s translation_models=%s voice_models=%s", session.id,
+                    usage.summary(), _model_counts(usage.models), _model_counts(session.voice_models))
 
 
 async def discard_session_if_idle(session: Optional[Session], *, force: bool = False) -> bool:
@@ -3052,6 +3119,26 @@ def make_stt_error_sender(websocket: WebSocket) -> Callable[[str], Coroutine[Any
     return _send
 
 
+class _DeepgramFinishNoise(logging.Filter):
+    """Drops the one false ERROR the Deepgram SDK (3.x) logs at every normal end of a stream: finish()
+    cancels its own listening task, then reports the resulting CancelledError as "tasks cancelled error".
+    Every other SDK record (connection closed with an error code, send failures, ...) passes."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not (record.levelno == logging.ERROR and str(record.msg).startswith("tasks cancelled error"))
+
+
+_DEEPGRAM_FINISH_NOISE = _DeepgramFinishNoise()
+
+
+def _quiet_deepgram_finish_noise(connection: Any) -> None:
+    # The SDK gives each client a logger of its own (not reachable through logging.getLogger), with its
+    # own stderr handler, so the filter goes on that logger: it stops the record before both outputs.
+    sdk_logger = getattr(connection, "_logger", None)
+    if isinstance(sdk_logger, logging.Logger):
+        sdk_logger.addFilter(_DEEPGRAM_FINISH_NOISE)
+
+
 def make_stt(
     user_keys: dict,
     source_lang_code: str,
@@ -3062,11 +3149,13 @@ def make_stt(
     stt_keywords: Optional[List[str]] = None,
     stt_context_text: str = "",
     stt_topic: str = "",
+    room: str = "",
 ):
     """Create the configured STT streaming connection (Soniox or Deepgram) with the session's own key.
 
     Raises ValueError without that key (check_api_keys refuses such a host first). DeepgramClient("")
     would read DEEPGRAM_API_KEY from the environment, so it is never built without one.
+    `room` only labels log lines.
     """
     stt_key = providers.session_key(user_keys, providers.STT_PROVIDER)
     if not stt_key:
@@ -3081,13 +3170,16 @@ def make_stt(
             stt_keywords=stt_keywords,
             stt_context_text=stt_context_text,
             stt_topic=stt_topic,
+            room=room,
         )
     dg_config = DeepgramClientOptions(
         api_key=stt_key,
         options={"termination_exception_connect": True},
     )
     dg_client = DeepgramClient(stt_key, dg_config)
-    return dg_client.listen.asyncwebsocket.v("1")
+    connection = dg_client.listen.asyncwebsocket.v("1")
+    _quiet_deepgram_finish_noise(connection)
+    return connection
 
 
 def stt_options(dg_lang_code: str, *, diarize: bool, interim: bool) -> LiveOptions:
@@ -3987,6 +4079,7 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 stt_keywords=stt_keywords,
                 stt_context_text=user_context,
                 stt_topic=profile_name,
+                room=session_id,
             )
             stt_connection.on(LiveTranscriptionEvents.Transcript, on_transcript)
             stt_connection.on(LiveTranscriptionEvents.Error, on_stt_error)

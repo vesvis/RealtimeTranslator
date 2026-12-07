@@ -193,7 +193,6 @@ class StrictByokTestBase(BoundedAsyncTestCase):
             mock.patch.object(providers, "SonioxConnection", self.fake_soniox),
             mock.patch.object(providers, "get_http_client", lambda: self.http),
             mock.patch.object(providers, "_TTS_RETRY_BACKOFFS", (0.0, 0.0)),
-            mock.patch.object(providers, "_rejected_models", {}),
             mock.patch.multiple(
                 server,
                 HOST_LOGIN_REQUIRED=False,

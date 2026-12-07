@@ -1,8 +1,9 @@
 """Failure reporting and lost-text recovery in host mode (no network, no API keys).
 
-- providers.classify_failure / classify_exception: 401, 403, 402 and 429 with insufficient_quota,
-  credit_balance_exhausted or quota text are fatal; timeouts, network errors, 5xx and plain 429
-  rate limits are transient. The provider TTS helpers raise ProviderFailure only for fatal ones.
+- providers.classify_exception reads the status and body of SDK and HTTP errors (the status/body
+  cases are in failure_cases.json, run by test_failure_cases.py): quota, a refused key and a 403/404
+  naming the model are fatal; timeouts, network errors, 5xx, plain 429 rate limits and other 400s
+  are transient. translate_text and the provider TTS helpers raise ProviderFailure only for fatal ones.
 - A fatal translation or voice failure sends the host one sticky service_status and listeners one
   notice, however many segments fail; the stage working again clears both. Voice failures still
   deliver captions, and transient failures still send the host a warning.
@@ -56,6 +57,10 @@ QUOTA_429 = json.dumps({"error": {
 CREDIT_429 = json.dumps({"error": {"type": "credit_balance_exhausted", "message": f"Credit balance is too low. {LEAK}"}})
 ELEVENLABS_QUOTA_401 = json.dumps({"detail": {"status": "quota_exceeded", "message": "This request exceeds your quota."}})
 AUTH_401 = json.dumps({"error": {"message": f"Incorrect API key provided: {LEAK}.", "code": "invalid_api_key"}})
+MODEL_404 = json.dumps({"error": {"message": "The model `gpt-test` does not exist or you do not have access to it.",
+                                  "type": "invalid_request_error", "code": "model_not_found"}})
+MODEL_403 = json.dumps({"error": {"message": "Project `proj_test` does not have access to model `gpt-test`",
+                                  "type": "invalid_request_error", "code": "model_not_found"}})
 RATE_429 = json.dumps({"error": {
     "message": "Rate limit reached for gpt-4o-mini on requests per min (RPM): Limit 500. Please try again in "
                "120ms. Visit https://platform.openai.com/account/billing to add a payment method.",
@@ -137,52 +142,39 @@ class ScriptedVoice:
 
 
 class ClassificationTest(unittest.TestCase):
-    def test_fatal_failures(self) -> None:
-        cases = [
-            (401, AUTH_401, "auth"),
-            (401, "", "auth"),
-            (403, '{"error": {"message": "Project does not have access"}}', "auth"),
-            (429, QUOTA_429, "quota"),
-            (429, CREDIT_429, "quota"),
-            (429, "You have run out of credits", "quota"),
-            (401, ELEVENLABS_QUOTA_401, "quota"),
-            (402, "", "quota"),
-        ]
-        for status, body, expected in cases:
-            with self.subTest(status=status, body=body[:40]):
-                self.assertEqual(providers.classify_failure(status, body), expected)
-
-    def test_transient_failures(self) -> None:
-        for status, body in [(429, RATE_429), (429, ""), (500, ""), (502, "bad gateway"), (503, QUOTA_429),
-                             (504, ""), (400, "context too long"), (404, "model not found"), (None, AUTH_401)]:
-            with self.subTest(status=status, body=body[:40]):
-                self.assertIsNone(providers.classify_failure(status, body))
+    """The status/body cases are in tests/failure_cases.json (test_failure_cases.py runs them in Python
+    and JS); these check what classify_exception reads from exceptions."""
 
     def test_exceptions(self) -> None:
-        self.assertEqual(providers.classify_exception(FakeAPIError(429, QUOTA_429)), "quota")
-        self.assertEqual(providers.classify_exception(FakeAPIError(401, AUTH_401)), "auth")
-        self.assertIsNone(providers.classify_exception(FakeAPIError(503, "")))
-        self.assertIsNone(providers.classify_exception(FakeAPIError(429, RATE_429)))
-        # Real SDK exception classes expose status_code and response.text the same way.
-        self.assertEqual(providers.classify_exception(_sdk_error(openai.RateLimitError, 429, QUOTA_429)), "quota")
-        self.assertEqual(providers.classify_exception(_sdk_error(openai.AuthenticationError, 401, AUTH_401)), "auth")
-        self.assertEqual(providers.classify_exception(_sdk_error(openai.PermissionDeniedError, 403, "{}")), "auth")
-        self.assertIsNone(providers.classify_exception(_sdk_error(openai.RateLimitError, 429, RATE_429)))
-        self.assertIsNone(providers.classify_exception(_sdk_error(openai.InternalServerError, 500, "{}")))
+        cases = [
+            (FakeAPIError(429, QUOTA_429), ("quota", False)),
+            (FakeAPIError(401, AUTH_401), ("auth", False)),
+            (FakeAPIError(404, MODEL_404), ("model", False)),
+            (FakeAPIError(503, ""), (None, True)),
+            (FakeAPIError(429, RATE_429), (None, True)),
+            # Real SDK exception classes expose status_code and response.text the same way.
+            (_sdk_error(openai.RateLimitError, 429, QUOTA_429), ("quota", False)),
+            (_sdk_error(openai.RateLimitError, 429, CREDIT_429), ("quota", False)),
+            (_sdk_error(openai.AuthenticationError, 401, AUTH_401), ("auth", False)),
+            (_sdk_error(openai.PermissionDeniedError, 403, "{}"), ("auth", False)),
+            (_sdk_error(openai.PermissionDeniedError, 403, MODEL_403), ("model", False)),
+            (_sdk_error(openai.NotFoundError, 404, MODEL_404), ("model", False)),
+            (_sdk_error(openai.BadRequestError, 400, "{}"), (None, False)),
+            (_sdk_error(openai.RateLimitError, 429, RATE_429), (None, True)),
+            (_sdk_error(openai.InternalServerError, 500, "{}"), (None, True)),
+        ]
+        for exc, expected in cases:
+            with self.subTest(exc=f"{type(exc).__name__} {exc.status_code}"):
+                self.assertEqual(providers.classify_exception(exc), expected)
+
+    def test_exceptions_without_a_status(self) -> None:
         request = httpx.Request("POST", "https://api.openai.invalid/v1/chat/completions")
         for exc in (asyncio.TimeoutError(), TimeoutError(), httpx.ReadTimeout("slow", request=request),
                     httpx.ConnectError("down", request=request), openai.APITimeoutError(request=request),
-                    openai.APIConnectionError(request=request), ValueError("unexpected")):
+                    openai.APIConnectionError(request=request)):
             with self.subTest(exc=type(exc).__name__):
-                self.assertIsNone(providers.classify_exception(exc))
-
-    def test_retry_helper_unchanged(self) -> None:
-        self.assertTrue(providers.is_retryable_tts_exception(FakeAPIError(503, "")))
-        self.assertTrue(providers.is_retryable_tts_exception(FakeAPIError(429, RATE_429)))
-        self.assertFalse(providers.is_retryable_tts_exception(FakeAPIError(429, QUOTA_429)))
-        self.assertFalse(providers.is_retryable_tts_exception(FakeAPIError(401, AUTH_401)))
-        self.assertTrue(providers.is_retryable_tts_exception(httpx.ConnectError("down")))
-        self.assertFalse(providers.is_retryable_tts_exception(ValueError("unexpected")))
+                self.assertEqual(providers.classify_exception(exc), (None, True), "network errors are retried")
+        self.assertEqual(providers.classify_exception(ValueError("unexpected")), (None, False), "a bug is not")
 
     def test_provider_failure_carries_only_labels(self) -> None:
         with self.assertRaises(providers.ProviderFailure) as ctx:
@@ -201,6 +193,11 @@ class ClassificationTest(unittest.TestCase):
                     self.assertIn(provider, msg)
                     self.assertTrue(msg.startswith("Translation" if stage == "translation" else "Voice"))
         self.assertIn("captions", server._host_fault_message("voice", providers.ProviderFailure("Inworld", "quota")))
+        refused = server._host_fault_message("translation", providers.ProviderFailure("OpenAI", "model", model="gpt-x"))
+        self.assertIn("this OpenAI account can't use the translation model gpt-x", refused)
+        voice = server._host_fault_message("voice", providers.ProviderFailure("ElevenLabs", "model", model="eleven_x"))
+        self.assertIn("can't use the voice model eleven_x", voice)
+        self.assertIn("captions", voice)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -245,9 +242,11 @@ class ProviderCallSiteTest(BoundedAsyncTestCase):
 
     async def test_translate_text_raises_only_for_fatal_failures(self) -> None:
         self.session.get_openai_client = lambda: object()
+        self.session.config = {"translation_model": "gpt-test"}
         cases = [(FakeAPIError(429, QUOTA_429), "quota"), (FakeAPIError(401, AUTH_401), "auth"),
+                 (FakeAPIError(404, MODEL_404), "model"), (FakeAPIError(403, MODEL_403), "model"),
                  (FakeAPIError(503, ""), None), (FakeAPIError(429, RATE_429), None),
-                 (asyncio.TimeoutError(), None)]
+                 (FakeAPIError(400, '{"error": {"message": "bad request"}}'), None), (asyncio.TimeoutError(), None)]
         for error, kind in cases:
             with self.subTest(error=repr(error)[:40]):
                 with mock.patch.object(providers, "chat_complete", mock.AsyncMock(side_effect=error)):
@@ -256,7 +255,8 @@ class ProviderCallSiteTest(BoundedAsyncTestCase):
                         continue
                     with self.assertRaises(providers.ProviderFailure) as ctx:
                         await server.translate_text("Merhaba dünya.", self.session)
-                self.assertEqual((ctx.exception.provider, ctx.exception.kind), ("OpenAI", kind))
+                self.assertEqual((ctx.exception.provider, ctx.exception.kind, ctx.exception.model),
+                                 ("OpenAI", kind, "gpt-test"))
                 self.assertIsNone(ctx.exception.__cause__)
                 self.assertTrue(ctx.exception.__suppress_context__, "the raw SDK error must not be chained")
         self.assertEqual(self.session.translation_context, [])
@@ -535,7 +535,7 @@ class CarryTest(PipelineTestBase):
                                                   (merged, [context], False)],
                          "the carried chunk goes in front of the next one, and not also into its context")
         self.assertEqual(len(self.host.messages("warning")), 1, "the host still gets a transient warning")
-        self.assertIn("Translation failed for a segment", self.host.messages("warning")[0]["message"])
+        self.assertEqual(self.host.messages("warning")[0]["message"], server.TRANSIENT_TRANSLATION_WARNING)
         self.assertEqual([m["original"] for m in self.host.messages("translation")], [context, merged])
 
         payload = self.audio_frames()[1]["payload"]

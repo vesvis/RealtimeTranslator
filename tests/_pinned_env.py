@@ -19,7 +19,6 @@ PINNED_PROVIDER_SETTINGS = {
     "TIER": "premium",
     "STT_PROVIDER": _PREMIUM["stt"],
     "TRANSLATION_MODEL": _PREMIUM["translation_model"],
-    "FALLBACK_TRANSLATION_MODEL": "gpt-4o-mini",
     "TTS_PROVIDER": _PREMIUM["tts"],
 }
 
