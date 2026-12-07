@@ -7,8 +7,14 @@
   notice, however many segments fail; the stage working again clears both. Voice failures still
   deliver captions, and transient failures still send the host a warning.
 - A transient translation failure keeps the chunk and puts it in front of the next one: translated
-  once, with the earlier spoken_at, and not also as [PREVIOUS_SOURCE]. A chunk that is too long,
-  too old, from another speaker or failed fatally is dropped (logged without its text).
+  once, with the earlier spoken_at, and not also as [PREVIOUS_SOURCE], also after 2 or 3 failures in
+  a row; continues comes from the chunk before the first failure, and the merged chunk is not fed to
+  the speed controller. A chunk that is too long, too old, from another speaker or failed fatally is
+  dropped (logged without its text), left out of [PREVIOUS_SOURCE], and the next chunk doesn't
+  continue across it.
+- [PREVIOUS_SOURCE] and continues come from what the lane translated: a speaker change, a full queue
+  and a host (re)connect also end the open sentence; an empty model reply (fillers only) is neither a
+  failure nor a translated chunk.
 - Host and listener messages never contain the provider's response text.
 
 Run: python tests/test_failure_reporting.py   (or python -m unittest discover -s tests)
@@ -78,19 +84,26 @@ def _sdk_error(cls: type, status: int, body: str) -> Exception:
 
 class ScriptedTranslation:
     """Replaces server.translate_text. plan: source text -> "ok" (default), "none" (a transient
-    failure, as the real function reports it) or an exception to raise. Records (text, history)."""
+    failure, as the real function reports it), "empty" (the model answered with no text), an
+    asyncio.Event to wait for before answering, or an exception to raise.
+    Records (text, history, continues)."""
 
     def __init__(self) -> None:
         self.plan: Dict[str, Any] = {}
         self.calls: List[tuple] = []
 
     async def __call__(self, text: str, session: Any, history: Optional[list] = None,
-                       ends_sentence: Optional[bool] = None) -> Optional[str]:
-        self.calls.append((text, list(history or [])))
+                       ends_sentence: Optional[bool] = None, continues: Optional[bool] = None) -> Optional[str]:
+        self.calls.append((text, list(history or []), continues))
         await asyncio.sleep(0.005)
         action = self.plan.get(text, "ok")
+        if isinstance(action, asyncio.Event):
+            await action.wait()
+            action = "ok"
         if action == "none":
             return None
+        if action == "empty":
+            return ""
         if isinstance(action, BaseException):
             raise action
         translation = f"EN: {text}"
@@ -338,11 +351,11 @@ class PipelineTestBase(BoundedAsyncTestCase):
         proc.stop()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def enqueue(self, text: str, *, history: Optional[list] = None, speaker_id: int = 0,
+    async def enqueue(self, text: str, *, speaker_id: int = 0, ends_sentence: bool = True,
                       span: float = 2.0, spoken_at: Optional[float] = None, src_start_s: Optional[float] = None,
                       src_end_s: Optional[float] = None, speaker_gap_s: float = 0.0) -> None:
         await self.processor.enqueue(
-            text, speaker_id, history or [], source_span_s=span, ends_sentence=True,
+            text, speaker_id, source_span_s=span, ends_sentence=ends_sentence,
             src_start_s=src_start_s, src_end_s=src_end_s, speaker_gap_s=speaker_gap_s,
             spoken_at=time.monotonic() if spoken_at is None else spoken_at,
         )
@@ -500,47 +513,96 @@ class FaultReportingTest(PipelineTestBase):
 
 
 class CarryTest(PipelineTestBase):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.observed: List[float] = []  # source spans fed to the speed controller
+        self.session.rate_controller.observe = (  # type: ignore[method-assign]
+            lambda source_span_s, actual_tts_dur_s: self.observed.append(source_span_s))
+
     async def test_transient_failure_carries_chunk_into_next_task_once(self) -> None:
         context = "Önceki cümle zaten çevrildi."
         first, second, third = "Bu kısım ilk seferde çevrilemedi.", "Bu kısım hemen geldi.", "Sonraki cümle tek başına."
         self.translation.plan[first] = "none"
         now = time.monotonic()
 
-        await self.enqueue(first, history=[context], span=2.0, spoken_at=now - 10.0,
-                           src_start_s=20.0, src_end_s=22.0, speaker_gap_s=0.7)
-        await self.enqueue(second, history=[context, first], span=1.5, spoken_at=now - 2.0,
-                           src_start_s=22.4, src_end_s=24.0, speaker_gap_s=0.4)
-        await wait_until(lambda: len(self.audio_frames()) == 1, what="the merged frame")
+        await self.enqueue(context, span=3.0)
+        await self.enqueue(first, span=2.0, spoken_at=now - 10.0, src_start_s=20.0, src_end_s=22.0, speaker_gap_s=0.7)
+        await self.enqueue(second, span=1.5, spoken_at=now - 2.0, src_start_s=22.4, src_end_s=24.0, speaker_gap_s=0.4)
+        await wait_until(lambda: len(self.audio_frames()) == 2, what="the context and merged frames")
 
         merged = f"{first} {second}"
-        self.assertEqual(self.translation.calls, [(first, [context]), (merged, [context])],
+        self.assertEqual(self.translation.calls, [(context, [], False), (first, [context], False),
+                                                  (merged, [context], False)],
                          "the carried chunk goes in front of the next one, and not also into its context")
         self.assertEqual(len(self.host.messages("warning")), 1, "the host still gets a transient warning")
         self.assertIn("Translation failed for a segment", self.host.messages("warning")[0]["message"])
-        self.assertEqual([m["original"] for m in self.host.messages("translation")], [merged])
+        self.assertEqual([m["original"] for m in self.host.messages("translation")], [context, merged])
 
-        payload = self.audio_frames()[0]["payload"]
+        payload = self.audio_frames()[1]["payload"]
         self.assertEqual(payload["text"], f"EN: {merged}")
         self.assertEqual(payload["original"], merged)
         self.assertEqual((payload["src_start_s"], payload["src_end_s"], payload["speaker_gap_s"]), (20.0, 24.0, 0.7))
         self.assertGreaterEqual(payload["spoken_age_ms"], 10000, "keeps the earlier chunk's spoken_at")
         self.assertLess(payload["spoken_age_ms"], 13000)
-        self.assertEqual(self.session.translation_context, [(merged, f"EN: {merged}")])
+        self.assertEqual(self.session.translation_context,
+                         [(context, f"EN: {context}"), (merged, f"EN: {merged}")])
+        self.assertEqual(self.observed, [3.0], "the merged chunk is not fed to the speed controller")
 
-        await self.enqueue(third, history=[context, first, second])
-        await wait_until(lambda: len(self.audio_frames()) == 2, what="the third frame")
-        self.assertEqual(self.translation.calls[-1][0], third, "the carried chunk is used once")
+        await self.enqueue(third)
+        await wait_until(lambda: len(self.audio_frames()) == 3, what="the third frame")
+        self.assertEqual(self.translation.calls[-1], (third, [context, merged], False), "the carried chunk is used once")
         self.assertEqual(self.host.messages("service_status"), [])
+        self.assertEqual(self.observed, [3.0, 2.0])
 
-    async def assert_dropped(self, failed: str, follower: str, reason: str, **failed_kwargs: Any) -> None:
-        self.translation.plan[failed] = "none"
+    async def assert_failures_in_a_row(self, failures: int) -> None:
+        # The context leaves the sentence open; then `failures` transient failures in a row, each request
+        # holding all the chunks carried so far, and the chunk after them ends the sentence.
+        context = "Şunu söyleyeyim,"
+        opening = ["dünyada gördüğümüz bu muntazam eserler", "ve bu hikmetli sanatlar", "ve bu güzel nizam"]
+        chunks = opening[:failures] + ["hiç tesadüf eseri olamaz."]
+        requests = [" ".join(chunks[:i + 1]) for i in range(len(chunks))]
+        for text in requests[:-1]:
+            self.translation.plan[text] = "none"
+        now = time.monotonic()
+
+        await self.enqueue(context, ends_sentence=False)
+        for i, text in enumerate(chunks):
+            await self.enqueue(text, ends_sentence=text.endswith("."), spoken_at=now - 10.0 + i)
+        await wait_until(lambda: len(self.audio_frames()) == 2, what="the context and merged frames")
+
+        merged = requests[-1]
+        self.assertEqual(self.translation.calls, [(context, [], False)] + [(r, [context], True) for r in requests],
+                         "the carried chunks are never [PREVIOUS_SOURCE], and continues comes from the context")
+        self.assertEqual(len(self.host.messages("warning")), failures)
+        self.assertEqual([f["payload"]["original"] for f in self.audio_frames()], [context, merged])
+        self.assertGreaterEqual(self.audio_frames()[1]["payload"]["spoken_age_ms"], 10000,
+                                "keeps the first carried chunk's spoken_at")
+        self.assertEqual([src for src, _ in self.session.translation_context], [context, merged])
+        self.assertEqual(len(self.observed), 1, "the merged chunk is not fed to the speed controller")
+
+        await self.enqueue("Sonraki cümle.")
+        await wait_until(lambda: len(self.audio_frames()) == 3, what="the next frame")
+        self.assertEqual(self.translation.calls[-1], ("Sonraki cümle.", [context, merged], False))
+
+    async def test_two_failures_in_a_row(self) -> None:
+        await self.assert_failures_in_a_row(2)
+
+    async def test_three_failures_in_a_row(self) -> None:
+        await self.assert_failures_in_a_row(3)
+
+    async def assert_dropped(self, failed: str, follower: str, reason: str, *, action: Any = "none",
+                             follower_speaker: int = 0, **failed_kwargs: Any) -> None:
+        context = "Bu durum adaletli,"  # translated, and leaves the sentence open
+        self.translation.plan[failed] = action
         with self.assertLogs(server.logger, level="INFO") as logs:
-            await self.enqueue(failed, **failed_kwargs)
+            await self.enqueue(context, ends_sentence=False)
+            await self.enqueue(failed, ends_sentence=False, **failed_kwargs)
             await self.settle()
             await self.after_failure()
-            await self.enqueue(follower, history=[failed])
-            await wait_until(lambda: len(self.audio_frames()) == 1, what="the follower's frame")
-        self.assertEqual(self.translation.calls[-1], (follower, [failed]), "the follower is translated alone")
+            await self.enqueue(follower, speaker_id=follower_speaker)
+            await wait_until(lambda: len(self.audio_frames()) == 2, what="the follower's frame")
+        self.assertEqual(self.translation.calls[-1], (follower, [context], False),
+                         "the follower is translated alone, without the dropped chunk, and doesn't continue across it")
         drops = [line for line in logs.output if "dropped an untranslated chunk" in line]
         self.assertEqual(len(drops), 1, logs.output)
         self.assertIn(reason, drops[0])
@@ -550,11 +612,11 @@ class CarryTest(PipelineTestBase):
         pass
 
     async def test_chunk_with_too_many_words_is_dropped(self) -> None:
-        long_chunk = " ".join(["kelime"] * 41) + "."
-        await self.assert_dropped(long_chunk, "Kısa takip cümlesi.", "too long to carry")
+        long_chunk = " ".join(["kelime"] * 41)
+        await self.assert_dropped(long_chunk, "münasip düşmüyor.", "too long to carry")
 
     async def test_chunk_with_too_much_speech_is_dropped(self) -> None:
-        await self.assert_dropped("Yavaş söylenmiş kısa bir cümle.", "Kısa takip cümlesi.", "too long to carry",
+        await self.assert_dropped("yavaş söylenmiş kısa bir parça", "münasip düşmüyor.", "too long to carry",
                                   span=server.CARRY_MAX_SPEECH_S + 1.0)
 
     async def test_chunk_is_dropped_when_the_next_one_comes_too_late(self) -> None:
@@ -566,21 +628,72 @@ class CarryTest(PipelineTestBase):
             await asyncio.sleep(0.15)
 
         self.after_failure = wait_past_limit  # type: ignore[method-assign]
-        await self.assert_dropped("Bu kısım bekledi.", "Çok sonra gelen cümle.", "came too late")
+        await self.assert_dropped("bu kısım bekledi", "münasip düşmüyor.", "came too late")
 
     async def test_chunk_is_not_carried_to_another_speaker(self) -> None:
-        self.translation.plan["Birinci konuşmacı."] = "none"
-        await self.enqueue("Birinci konuşmacı.", speaker_id=0)
-        await self.enqueue("İkinci konuşmacı konuşuyor.", speaker_id=1, history=["Birinci konuşmacı."])
-        await wait_until(lambda: len(self.audio_frames()) == 1, what="the second speaker's frame")
-        self.assertEqual(self.translation.calls[-1][0], "İkinci konuşmacı konuşuyor.")
+        await self.assert_dropped("birinci konuşmacının devamı", "İkinci konuşmacı konuşuyor.",
+                                  "the next chunk is another speaker", follower_speaker=1)
 
     async def test_fatal_failure_is_not_carried(self) -> None:
-        self.translation.plan["Kredi bitti."] = providers.ProviderFailure("OpenAI", "quota")
-        await self.enqueue("Kredi bitti.")
-        await self.enqueue("Sonraki cümle.", history=["Kredi bitti."])
-        await wait_until(lambda: len(self.audio_frames()) == 1, what="the next frame")
-        self.assertEqual(self.translation.calls[-1], ("Sonraki cümle.", ["Kredi bitti."]))
+        await self.assert_dropped("kredi bitti", "münasip düşmüyor.", "translation stopped",
+                                  action=providers.ProviderFailure("OpenAI", "quota"))
+
+
+class ContinuityTest(PipelineTestBase):
+    """[PREVIOUS_SOURCE] and continues come from the chunks the lane translated."""
+
+    def sent(self) -> List[tuple]:
+        return [(text, continues) for text, _history, continues in self.translation.calls]
+
+    async def test_empty_reply_is_not_a_failure_or_a_translated_chunk(self) -> None:
+        before, fillers, after = "Bu durum adaletli,", "Eee, şey, yani…", "münasip düşmüyor."
+        self.translation.plan[fillers] = "empty"
+        await self.enqueue(before, ends_sentence=False)
+        await self.enqueue(fillers, ends_sentence=False)
+        await self.enqueue(after)
+        await wait_until(lambda: len(self.audio_frames()) == 2, what="two frames")
+        await self.settle()
+
+        self.assertEqual(self.translation.calls, [(before, [], False), (fillers, [before], True),
+                                                  (after, [before], True)],
+                         "the fillers are neither context nor an end to the open sentence")
+        self.assertEqual(self.host.messages("warning"), [], "an empty answer is not a failure")
+        self.assertIsNone(self.processor._carry, "nor carried")
+        self.assertEqual([m["original"] for m in self.host.messages("translation")], [before, after])
+        self.assertEqual([f["payload"]["original"] for f in self.audio_frames()], [before, after])
+        self.assertEqual(self.host.messages("service_status") + self.listener.messages("service_status"), [])
+
+    async def test_speaker_change_ends_the_open_sentence(self) -> None:
+        steps = [("Bu meseleyi böylece bitirdik ve şimdi asıl önemli olan", 0, False),
+                 ("Hocam bir sorum var,", 1, False), ("sorabilir miyim?", 1, True), ("Buyurun.", 0, True)]
+        for text, speaker, ends in steps:
+            await self.enqueue(text, speaker_id=speaker, ends_sentence=ends)
+        await self.settle()
+        self.assertEqual(self.sent(), [(steps[0][0], False), (steps[1][0], False), (steps[2][0], True),
+                                       (steps[3][0], False)])
+
+    async def test_full_queue_drop_ends_the_open_sentence(self) -> None:
+        gate = asyncio.Event()
+        first = "Bu durum adaletli,"
+        self.translation.plan[first] = gate
+        await self.enqueue(first, ends_sentence=False)
+        await wait_until(lambda: len(self.translation.calls) == 1, what="the first request")
+        queued = [f"parça {i}," for i in range(server.SESSION_QUEUE_MAXSIZE + 1)]
+        with self.assertLogs(server.logger, level="WARNING"):
+            for text in queued:  # the last one makes the full queue drop queued[0]
+                await self.enqueue(text, ends_sentence=False)
+        gate.set()
+        await self.settle()
+        self.assertEqual([text for text, _ in self.sent()], [first] + queued[1:])
+        self.assertEqual(self.sent()[1:3], [(queued[1], False), (queued[2], True)])
+
+    async def test_host_reconnect_starts_a_new_context(self) -> None:
+        await self.enqueue("Bu durum adaletli,", ends_sentence=False)
+        await self.settle()
+        self.processor.reset_faults()  # what a host (re)connect does
+        await self.enqueue("münasip düşmüyor.")
+        await self.settle()
+        self.assertEqual(self.translation.calls[-1], ("münasip düşmüyor.", [], False))
 
 
 if __name__ == "__main__":

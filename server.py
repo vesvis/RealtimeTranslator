@@ -103,7 +103,10 @@ MAX_SPEAKERS = 10
 MAX_SESSION_NAME_CHARS = 80
 SESSION_QUEUE_MAXSIZE = 20
 TTS_ITEM_DEADLINE_S = 10.0
-TRANSLATION_TIMEOUT_S = 12.0
+# Wall-clock limit for one translation, the SDK's retry and a model fallback included (translate_text);
+# past it the chunk is a transient failure. The longest of 157 real calls took 2.9 s; a hang must not hold
+# the room longer. Voice requests set their own limit (generate_openai_audio).
+TRANSLATION_TIMEOUT_S = 7.0
 # A chunk whose translation failed for a transient reason is put in front of the next chunk when it
 # is short (speech and words) and the next chunk starts soon after the failure; otherwise it is dropped.
 CARRY_MAX_WORDS = 40
@@ -706,6 +709,7 @@ def build_system_prompt(source_lang: str, target_lang: str, user_instructions: s
         f"**OUTPUT FORMAT (REQUIRED FOR LIVE VOICE SYNTHESIS):**\n"
         f"- Output ONLY the translation of [TARGET_BATCH] in {target_lang} as clean, natural spoken prose (no markdown, bullets, notes, or '||' markers).\n"
         f"- Write smooth, well-connected sentences with natural punctuation (commas and periods; an unfinished=yes batch ends with a comma) suitable for fluid live speech synthesis.\n"
+        f"- If [TARGET_BATCH] holds only fillers or false starts, output nothing (an empty reply).\n"
     )
 
 
@@ -736,13 +740,14 @@ class ProcessingTask:
     text: str
     session_id: str
     speaker_id: int
-    history: list = field(default_factory=list)
     source_span_s: float = 4.0
     ends_sentence: bool = True
     src_start_s: Optional[float] = None
     src_end_s: Optional[float] = None
     speaker_gap_s: float = 0.0
     spoken_at: Optional[float] = None
+    # Holds a carried chunk in front of its own text (see TranslationProcessor._take_carry)
+    merged: bool = False
 
 
 _MP3_BITRATES_V1_L3 = (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
@@ -959,6 +964,14 @@ class TranslationProcessor:
         # The last chunk whose translation failed for a transient reason (see _take_carry).
         self._carry: Optional[ProcessingTask] = None
         self._carry_failed_at = 0.0
+        # What this lane translated since the host connected, for the next request: the source texts
+        # ([PREVIOUS_SOURCE], newest last) and the speaker whose sentence the last one left open
+        # (continues=yes for that speaker's next chunk; None after a finished sentence or a drop).
+        # Chunks never translated (carried, dropped, fillers, empty replies) are in neither.
+        self._sources: List[str] = []
+        self._open_speaker: Optional[int] = None
+        # The full queue dropped a chunk that was due after the one being translated (see enqueue)
+        self._queue_dropped = False
 
     def start(self) -> None:
         if not self.is_running:
@@ -984,7 +997,6 @@ class TranslationProcessor:
         self,
         text: str,
         speaker_id: int = 0,
-        history: Optional[list] = None,
         source_span_s: float = 4.0,
         ends_sentence: bool = True,
         src_start_s: Optional[float] = None,
@@ -998,7 +1010,6 @@ class TranslationProcessor:
             text=text,
             session_id=self.session.id,
             speaker_id=speaker_id,
-            history=history or [],
             source_span_s=source_span_s,
             ends_sentence=ends_sentence,
             src_start_s=src_start_s,
@@ -1010,6 +1021,7 @@ class TranslationProcessor:
             try:
                 self.queue.get_nowait()
                 self.queue.task_done()
+                self._queue_dropped = True
                 logger.warning("Session %s queue full; dropped oldest segment", self.session.id)
             except asyncio.QueueEmpty:
                 pass
@@ -1128,9 +1140,12 @@ class TranslationProcessor:
 
     def reset_faults(self) -> None:
         """Forget failure state when a host (re)connects, which may bring new keys. A stage that is
-        still down is reported again on its next failure."""
+        still down is reported again on its next failure. The new connection's speech starts its own
+        [PREVIOUS_SOURCE] and never continues an earlier sentence."""
         self._faults.clear()
         self._carry = None
+        self._sources = []
+        self._open_speaker = None
 
     def fault_notices(self) -> List[dict]:
         """Listener notices for the stages that are down now, for a listener joining mid-outage."""
@@ -1160,6 +1175,8 @@ class TranslationProcessor:
         await broadcast_to_listeners(self.session, _service_status(stage, None))
 
     def _drop_untranslated(self, task: ProcessingTask, reason: str) -> None:
+        # Nobody heard this chunk, so the next one can't continue a sentence across it.
+        self._open_speaker = None
         logger.info(
             "Session %s: dropped an untranslated chunk (%d words, %.1f s): %s",
             self.session.id, _effective_word_units(task.text), task.source_span_s, reason,
@@ -1174,7 +1191,10 @@ class TranslationProcessor:
         self._carry_failed_at = time.monotonic()
 
     def _take_carry(self, task: ProcessingTask) -> ProcessingTask:
-        """Put the recently failed chunk in front of this one, keeping its earlier spoken_at."""
+        """Put the recently failed chunk in front of this one, keeping its earlier spoken_at. After
+        several failures in a row the carry already holds all of them, in order. None of it was
+        translated, so none of it is in [PREVIOUS_SOURCE]: it is translated once, in [TARGET_BATCH], and
+        continues still comes from the chunk before the first failure."""
         carry, self._carry = self._carry, None
         if carry is None:
             return task
@@ -1184,31 +1204,26 @@ class TranslationProcessor:
         if carry.speaker_id != task.speaker_id:
             self._drop_untranslated(carry, "the next chunk is another speaker")
             return task
-        # The buffer already lists the failed chunk as this task's newest [PREVIOUS_SOURCE] entry, and
-        # rule 2 forbids re-translating that. Take it out so it is translated once, in [TARGET_BATCH].
-        history = list(task.history)
-        for i in range(len(history) - 1, -1, -1):
-            if history[i] == carry.text:
-                del history[i]
-                break
         return replace(
             task,
             text=f"{carry.text} {task.text}".strip(),
-            history=history,
             source_span_s=carry.source_span_s + task.source_span_s,
             src_start_s=carry.src_start_s if carry.src_start_s is not None else task.src_start_s,
             speaker_gap_s=carry.speaker_gap_s,
             spoken_at=carry.spoken_at if carry.spoken_at is not None else task.spoken_at,
+            merged=True,
         )
 
     async def _process_task(self, task: ProcessingTask) -> None:
         session = self.session
         if not session:
             return
+        if self._queue_dropped:  # a chunk between the last one and this one was never translated
+            self._queue_dropped = False
+            self._open_speaker = None
         task = self._take_carry(task)
         text = task.text
         speaker_id = task.speaker_id
-        history = task.history
 
         if not has_minimum_content(text):
             return
@@ -1221,17 +1236,28 @@ class TranslationProcessor:
         prev_translation = session.translation_context[-1][1] if session.translation_context else None
 
         try:
-            # After _take_carry: a merged task's text, history (carried chunk removed) and ends_sentence
-            translation = await translate_text(text, session, history=history, ends_sentence=task.ends_sentence)
+            # After _take_carry: a merged task's text and ends_sentence. The context is what this lane
+            # translated; continues only if that left this speaker's sentence open (see _sources).
+            translation = await translate_text(
+                text, session, history=list(self._sources), ends_sentence=task.ends_sentence,
+                continues=self._open_speaker == speaker_id,
+            )
         except providers.ProviderFailure as failure:
             self._drop_untranslated(task, "translation stopped")
             await self._report_fault("translation", failure)
             return
-        if not translation:
+        if translation is None:
             self._keep_carry(task)
             await self._notify_warning("Translation failed for a segment. Please check your OpenAI key or connection.")
             return
         await self._report_recovered("translation")
+        if not translation:
+            # The answer had nothing to say (a batch of fillers only, see translate_text). Not a failure,
+            # and not a translated chunk: like a lone filler, it leaves the continuity as it was.
+            logger.info("Session %s: nothing to translate in a %d-word chunk", session.id, _effective_word_units(text))
+            return
+        self._sources = (self._sources + [text])[-6:]  # the buffer's history kept 6; the payload uses 5
+        self._open_speaker = None if task.ends_sentence else speaker_id
 
         if LOG_TRANSCRIPTS:
             logger.info("[%s/%s] TGT: %s", session.id, speaker_name, translation)
@@ -1291,13 +1317,13 @@ class TranslationProcessor:
                     text=task.text if is_first else "",
                     session_id=task.session_id,
                     speaker_id=task.speaker_id,
-                    history=task.history if is_first else [],
                     source_span_s=max(0.5, task.source_span_s * share),
                     ends_sentence=sub_ends,
                     src_start_s=sub_start,
                     src_end_s=sub_end,
                     speaker_gap_s=task.speaker_gap_s if is_first else 0.0,
                     spoken_at=sub_spoken_at,
+                    merged=task.merged,
                 )
                 sub_tts = asyncio.create_task(
                     generate_speech(
@@ -1359,8 +1385,10 @@ class TranslationProcessor:
                 await self._notify_warning("Voice synthesis unavailable for a segment; captions were still delivered.")
         else:
             await self._report_recovered("voice")
-            dur_s = _estimate_mp3_duration_s(audio_data)
-            session.rate_controller.observe(task.source_span_s, dur_s)
+            # Not a merged (carried) chunk: its span is two chunks' speech, which observe() clamps at
+            # 14 s while the voice covers all of it, so it would read as a slow voice and speed it up.
+            if not task.merged:
+                session.rate_controller.observe(task.source_span_s, _estimate_mp3_duration_s(audio_data))
 
         await broadcast_audio_to_listeners(
             session,
@@ -1436,7 +1464,8 @@ class Session:
             return None  # never AsyncOpenAI(api_key=None): the SDK would read OPENAI_API_KEY
         if self.openai_client is not None and self._openai_client_key == key:
             return self.openai_client
-        # Key changed or not initialized yet; create a pooled client with explicit timeout
+        # Key changed or not initialized yet; create a pooled client with explicit timeout (a translation's;
+        # translate_text also limits its total time, and voice requests set their own with with_options)
         old_client = self.openai_client
         self.openai_client = AsyncOpenAI(api_key=key, timeout=TRANSLATION_TIMEOUT_S, max_retries=1)
         self._openai_client_key = key
@@ -2238,16 +2267,23 @@ class TranslationBuffer:
 # ============== Translation & TTS Pipeline ==============
 
 
-def batch_flags(current: str, history: Optional[list], ends_sentence: Optional[bool] = None) -> Tuple[bool, bool]:
-    """(continues, unfinished) for a [TARGET_BATCH]. continues: the newest [PREVIOUS_SOURCE] item stopped
-    mid-sentence, so this batch picks that sentence up. unfinished: this batch stops mid-sentence; the
-    buffer's `ends_sentence` decides when given, else the same sentence-end check on `current`."""
-    last = str(history[-1]).strip() if history else ""
-    continues = bool(last) and not _ENDS_SENTENCE_RE.search(last)
+def batch_flags(
+    current: str,
+    history: Optional[list],
+    ends_sentence: Optional[bool] = None,
+    continues: Optional[bool] = None,
+) -> Tuple[bool, bool]:
+    """(continues, unfinished) for a [TARGET_BATCH]. continues: this batch picks up a sentence the previous
+    batch left open; the translation lane's `continues` decides when given (see TranslationProcessor
+    _sources), else the sentence-end check on the newest [PREVIOUS_SOURCE] item. unfinished: this batch
+    stops mid-sentence; the buffer's `ends_sentence` decides when given, else the same check on `current`."""
+    if continues is None:
+        last = str(history[-1]).strip() if history else ""
+        continues = bool(last) and not _ENDS_SENTENCE_RE.search(last)
     if ends_sentence is None:
         text = (current or "").strip()
         ends_sentence = bool(_ENDS_SENTENCE_RE.search(text)) if text else True
-    return continues, not ends_sentence
+    return bool(continues), not ends_sentence
 
 
 def construct_payload(
@@ -2288,12 +2324,16 @@ async def translate_text(
     session: Session,
     history: Optional[list] = None,
     ends_sentence: Optional[bool] = None,
+    continues: Optional[bool] = None,
 ) -> Optional[str]:
     """Translate text using OpenAI with source+target continuity prompting.
 
-    `ends_sentence` is the buffer's verdict for this batch (None: judged from the text).
-    Returns None on a transient failure. Raises providers.ProviderFailure when retrying can't help
-    (key rejected, or the account is out of credit).
+    `ends_sentence` is the buffer's verdict for this batch and `continues` the translation lane's
+    (None: judged from the text and the history; see batch_flags).
+    Returns "" when the answer has nothing to say (no text, or only punctuation or a lone filler, as for a
+    batch of fillers), and None on a transient failure: an error, or no answer within
+    TRANSLATION_TIMEOUT_S (retry included). Raises
+    providers.ProviderFailure when retrying can't help (key rejected, or the account is out of credit).
     """
     client = session.get_openai_client()
     if client is None:
@@ -2307,26 +2347,29 @@ async def translate_text(
 
         system_prompt = build_system_prompt(source_lang, target_lang, user_instructions)
         target_history = [tgt for _, tgt in session.translation_context[-4:] if tgt]
-        continues, unfinished = batch_flags(text, history, ends_sentence)
+        continues, unfinished = batch_flags(text, history, ends_sentence, continues)
         user_content = construct_payload(
             history=history or [], current=text, target_history=target_history,
             continues=continues, unfinished=unfinished,
         )
 
-        translation = await providers.chat_complete(
-            client,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content},
-            ],
-            temperature=0.2,
-            max_tokens=500,
-            model=session.config.get("translation_model") or providers.TRANSLATION_MODEL,
-            usage=session.token_usage,
+        translation = await asyncio.wait_for(
+            providers.chat_complete(
+                client,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content},
+                ],
+                temperature=0.2,
+                max_tokens=500,
+                model=session.config.get("translation_model") or providers.TRANSLATION_MODEL,
+                usage=session.token_usage,
+            ),
+            timeout=TRANSLATION_TIMEOUT_S,
         )
 
-        if not translation:
-            return None
+        if not has_minimum_content(translation):
+            return ""  # no text, or only punctuation or a lone filler (the model may answer ","): nothing to say
 
         session.translation_context.append((text, translation))
         if len(session.translation_context) > session.context_buffer_size:
@@ -3831,7 +3874,6 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 await session.processor.enqueue(
                     flushed.content,
                     flushed.speaker_id,
-                    flushed.history,
                     source_span_s=flushed.source_span_s,
                     ends_sentence=flushed.ends_sentence,
                     src_start_s=flushed.src_start_s,
@@ -4082,7 +4124,6 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 await session.processor.enqueue(
                     trailing.content,
                     trailing.speaker_id,
-                    trailing.history,
                     source_span_s=trailing.source_span_s,
                     ends_sentence=trailing.ends_sentence,
                     src_start_s=trailing.src_start_s,

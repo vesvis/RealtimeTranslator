@@ -73,7 +73,9 @@ export const OPENAI_TTS_INSTRUCTIONS =
     'Pauses: Smooth connected phrasing with brief, natural breaths at punctuation.';
 export const DEFAULT_TRANSLATION_MODEL = 'gpt-4o-mini';
 export const TTS_ITEM_DEADLINE_MS = 10000;
-export const TRANSLATION_TIMEOUT_MS = 12000;
+// Wall-clock limit for one translation, its retry and a model fallback included (translateSegment; same as
+// server.py TRANSLATION_TIMEOUT_S): past it the segment counts as failed, so a hang can't hold the lane.
+export const TRANSLATION_TIMEOUT_MS = 7000;
 
 export const DEFAULT_STYLE_INSTRUCTIONS = `- Preserve the speaker's meaning, tone, and intent accurately.
 - Favor natural, idiomatic phrasing in the target language over stiff word-for-word translation.
@@ -107,7 +109,8 @@ export function buildSystemPrompt(sourceLangName, targetLangName, userInstructio
         `${styleSection}\n\n` +
         `**OUTPUT FORMAT (REQUIRED FOR LIVE VOICE SYNTHESIS):**\n` +
         `- Output ONLY the translation of [TARGET_BATCH] in ${targetLangName} as clean, natural spoken prose (no markdown, bullets, notes, or '||' markers).\n` +
-        `- Write smooth, well-connected sentences with natural punctuation (commas and periods; an unfinished=yes batch ends with a comma) suitable for fluid live speech synthesis.\n`
+        `- Write smooth, well-connected sentences with natural punctuation (commas and periods; an unfinished=yes batch ends with a comma) suitable for fluid live speech synthesis.\n` +
+        `- If [TARGET_BATCH] holds only fillers or false starts, output nothing (an empty reply).\n`
     );
 }
 
@@ -1482,19 +1485,24 @@ export class DeepgramLiveSTT {
 
 // ============== Direct OpenAI Translation ==============
 
-// { continues, unfinished } for a [TARGET_BATCH] (same as server.py batch_flags). continues: the newest
-// [PREVIOUS_SOURCE] item stopped mid-sentence, so this batch picks that sentence up. unfinished: this
-// batch stops mid-sentence; the buffer's endsSentence decides when given, else the same check on `current`.
-export function batchFlags(current = '', history = [], endsSentence = null) {
-    const list = Array.isArray(history) ? history : [];
-    const last = list.length > 0 ? String(list[list.length - 1] ?? '').trim() : '';
-    const continues = last !== '' && !ENDS_SENTENCE_RE.test(last);
+// { continues, unfinished } for a [TARGET_BATCH] (same as server.py batch_flags). continues: this batch
+// picks up a sentence the previous batch left open; the session's `continues` decides when given (see
+// PersonalTranslatorSession _sourceHistory), else the sentence-end check on the newest [PREVIOUS_SOURCE]
+// item. unfinished: this batch stops mid-sentence; the buffer's endsSentence decides when given, else the
+// same check on `current`.
+export function batchFlags(current = '', history = [], endsSentence = null, continues = null) {
+    let cont = continues;
+    if (typeof cont !== 'boolean') {
+        const list = Array.isArray(history) ? history : [];
+        const last = list.length > 0 ? String(list[list.length - 1] ?? '').trim() : '';
+        cont = last !== '' && !ENDS_SENTENCE_RE.test(last);
+    }
     let ends = endsSentence;
     if (typeof ends !== 'boolean') {
         const text = String(current ?? '').trim();
         ends = text ? ENDS_SENTENCE_RE.test(text) : true;
     }
-    return { continues, unfinished: !ends };
+    return { continues: cont, unfinished: !ends };
 }
 
 // The [TARGET_BATCH] tag carries the batchFlags() result (see rule 5 of buildSystemPrompt).
@@ -1789,10 +1797,14 @@ async function chatOnce({
     throw lastError;
 }
 
+// The translation of `text`, '' when the answer has nothing to say (no text, or only punctuation or a lone
+// filler, as for a batch of fillers), or null when it failed: an error, or no answer within timeoutMs (the
+// retry and a model fallback included).
 export async function translateSegment({
     text,
     history = [],
     endsSentence = null,
+    continues = null,
     targetHistory = [],
     sourceLangName = 'Turkish',
     targetLangName = 'English',
@@ -1829,7 +1841,7 @@ export async function translateSegment({
     const systemPrompt = buildSystemPrompt(sourceLangName, targetLangName, safeContext);
     const current = String(text).trim();
     const userContent = constructPayload(
-        history, current, targetHistory, batchFlags(current, history, endsSentence),
+        history, current, targetHistory, batchFlags(current, history, endsSentence, continues),
     );
     const messages = [
         { role: 'system', content: systemPrompt },
@@ -1840,6 +1852,8 @@ export async function translateSegment({
     const fallback = (fallbackModel || DEFAULT_TRANSLATION_MODEL).trim();
     const keyHash = await hashKey(key);
     const rejectKey = `${primaryModel}:${keyHash}`;
+    // One deadline for every attempt below (each attempt also has its own timeoutMs).
+    const budget = createCombinedSignal(signal, timeoutMs);
 
     const run = (chosenModel) => chatOnce({
         apiKey: key,
@@ -1848,7 +1862,7 @@ export async function translateSegment({
         temperature,
         maxTokens,
         timeoutMs,
-        signal,
+        signal: budget.signal,
         fetchImpl,
         usage,
     });
@@ -1872,7 +1886,9 @@ export async function translateSegment({
                 }
             }
         }
-        return translated || null;
+        if (typeof translated !== 'string') return null;
+        // No text, or only punctuation or a lone filler (the model may answer ','): nothing to say.
+        return hasMinimumContent(translated) ? translated : '';
     } catch (err) {
         if (signal?.aborted) {
             return null;
@@ -1886,6 +1902,8 @@ export async function translateSegment({
             onWarning?.('Translation failed for a segment. Please check your OpenAI key or connection.');
         }
         return null;
+    } finally {
+        budget.cleanup();
     }
 }
 
@@ -2497,6 +2515,15 @@ export class PersonalTranslatorSession {
         });
         this._rateController = new ClosedLoopRateController();
         this._targetHistory = [];
+        // What this session translated since start(), for the next request (same as server.py
+        // TranslationProcessor _sources/_open_speaker): the source texts ([PREVIOUS_SOURCE], newest last)
+        // and the speaker whose sentence the last one left open (continues=yes for that speaker's next
+        // segment; null after a finished sentence or a lost segment). Segments never translated (failed,
+        // dropped, fillers, empty replies) are in neither.
+        this._sourceHistory = [];
+        this._openSpeaker = null;
+        // The full queue dropped a segment that was due after the one being translated (see _enqueue)
+        this._queueDropped = false;
         // Translation token totals since start(), logged once by stop()
         this._usage = new TokenUsage();
 
@@ -2532,6 +2559,9 @@ export class PersonalTranslatorSession {
         this._deliveryQueue = [];
         this._activeDeliveryEntry = null;
         this._targetHistory = [];
+        this._sourceHistory = [];
+        this._openSpeaker = null;
+        this._queueDropped = false;
         this._usage = new TokenUsage();
         this._rateController = new ClosedLoopRateController();
         this._openaiTtsFallback = false;
@@ -2714,7 +2744,7 @@ export class PersonalTranslatorSession {
         }
     }
 
-    _enqueue(itemOrText, speakerId = 0, history = [], sourceSpanSec = 4.0, endsSentence = true) {
+    _enqueue(itemOrText, speakerId = 0, sourceSpanSec = 4.0, endsSentence = true) {
         if (!this._running) return;
         let item;
         if (itemOrText && typeof itemOrText === 'object') {
@@ -2722,7 +2752,6 @@ export class PersonalTranslatorSession {
             item = {
                 text: itemOrText.content ?? itemOrText.text ?? '',
                 speakerId: itemOrText.speakerId ?? 0,
-                history: itemOrText.history ?? [],
                 sourceSpanSec: span,
                 speechDurSec: itemOrText.speechDurSec ?? span,
                 srcStartSec: itemOrText.srcStartSec ?? null,
@@ -2735,7 +2764,6 @@ export class PersonalTranslatorSession {
             item = {
                 text: itemOrText,
                 speakerId,
-                history,
                 sourceSpanSec,
                 speechDurSec: sourceSpanSec,
                 srcStartSec: null,
@@ -2748,6 +2776,7 @@ export class PersonalTranslatorSession {
         if (!item.text) return;
         if (this._queue.length >= this._maxQueueSize) {
             this._queue.shift();
+            this._queueDropped = true;
         }
         this._queue.push(item);
         if (!this._processing) {
@@ -2769,7 +2798,7 @@ export class PersonalTranslatorSession {
 
     async _translateAndDispatchTts({
         text,
-        history,
+        speakerId,
         sourceSpanSec,
         speechDurSec,
         srcStartSec,
@@ -2780,6 +2809,10 @@ export class PersonalTranslatorSession {
     }) {
         const signal = this._abortController?.signal || null;
         if (!this._running || signal?.aborted) return;
+        if (this._queueDropped) { // a segment between the last one and this one was never translated
+            this._queueDropped = false;
+            this._openSpeaker = null;
+        }
         if (!hasMinimumContent(text)) return;
 
         const clock = this._nowFn || nowMs;
@@ -2788,10 +2821,13 @@ export class PersonalTranslatorSession {
             ? this._targetHistory[this._targetHistory.length - 1]
             : '';
 
+        // The context is what this session translated; continues only if that left this speaker's
+        // sentence open (see _sourceHistory).
         const translation = await translateSegment({
             text,
-            history,
+            history: [...this._sourceHistory],
             endsSentence,
+            continues: this._openSpeaker === speakerId,
             targetHistory: this._targetHistory.slice(-4),
             sourceLangName: this._sourceLangName,
             targetLangName: this._targetLangName,
@@ -2809,8 +2845,21 @@ export class PersonalTranslatorSession {
         });
 
         const translateMs = Math.max(0, Math.round(clock() - tStart));
-        if (!this._running || signal?.aborted || !translation) return;
+        if (!this._running || signal?.aborted) return;
+        if (translation === null) {
+            // Failed (translateSegment warned): Personal mode doesn't retry a segment, so it is lost.
+            this._openSpeaker = null;
+            return;
+        }
+        // The answer had nothing to say (fillers only, see translateSegment). Not a failure, and not a
+        // translated segment: like a lone filler, it leaves the continuity as it was.
+        if (!translation) return;
 
+        this._sourceHistory.push(text);
+        if (this._sourceHistory.length > 6) {
+            this._sourceHistory.shift();
+        }
+        this._openSpeaker = endsSentence ? null : speakerId;
         this._targetHistory.push(translation);
         if (this._targetHistory.length > 6) {
             this._targetHistory.shift();

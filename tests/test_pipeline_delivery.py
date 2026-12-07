@@ -36,7 +36,7 @@ class FakeTranslation:
         self.calls: List[str] = []
 
     async def __call__(self, text: str, session: Any, history: Optional[list] = None,
-                       ends_sentence: Optional[bool] = None) -> Optional[str]:
+                       ends_sentence: Optional[bool] = None, continues: Optional[bool] = None) -> Optional[str]:
         self.calls.append(text)
         await asyncio.sleep(0.005)
         translation = f"EN: {text}"
@@ -102,7 +102,7 @@ class PipelineDeliveryTest(BoundedAsyncTestCase):
         started = time.monotonic()
         for i, src in enumerate(sources):
             await self.processor.enqueue(
-                src, 0, [], source_span_s=2.0, ends_sentence=True,
+                src, 0, source_span_s=2.0, ends_sentence=True,
                 src_start_s=2.0 * i, src_end_s=2.0 * i + 2.0, spoken_at=time.monotonic(),
             )
         return started
