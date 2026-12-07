@@ -342,6 +342,44 @@ const scenarios = {
         t.same(again.sockets.length, 2, 'no attempt after 4004');
         t.check(again.errorText().includes('Room code expired'), 'the room message is shown');
     },
+
+    // Review round 7 L4: the banners are display:none until shown, so their text also goes to
+    // always-rendered live regions (host.html): the reconnect notice politely, a stopped service and
+    // errors assertively, each cleared when its banner hides (so the next message is read again).
+    async screen_reader_announcements(t) {
+        const page = await t.load(pagePath);
+        const sr = () => ({
+            reconnect: page.el('srReconnect').textContent,
+            service: page.el('srService').textContent,
+            error: page.el('srError').textContent,
+        });
+        const s1 = await page.goLive();
+        t.same(sr(), { reconnect: '', service: '', error: '' }, 'on air: nothing to announce');
+
+        s1.serverMessage({ type: 'service_status', stage: 'translation', ok: false, message: MODEL_FAULT });
+        await flush();
+        t.same(sr().service, MODEL_FAULT, 'a stopped service is announced');
+        s1.serverMessage({ type: 'service_status', stage: 'translation', ok: true });
+        await flush();
+        t.same(sr().service, '', 'cleared when the service works again');
+
+        s1.serverClose(1006);
+        await flush();
+        t.check(page.reconnectBannerShown(), 'the reconnect banner is shown');
+        t.same(sr().reconnect, page.el('reconnectText').textContent, 'the reconnect notice is announced');
+        await page.clock.advance(1000);
+        await page.accept();
+        t.check(!page.reconnectBannerShown(), 'the reconnect banner is gone');
+        t.same(sr().reconnect, '', 'cleared when the banner hides');
+
+        page.socket.serverClose(4010); // taken over in another tab: final, with an error
+        await flush();
+        t.check(page.errorShown(), 'the error banner is shown');
+        t.same(sr(), { reconnect: '', service: '', error: page.errorText() }, 'the error is announced');
+        await page.startClick(); // Start again hides the error
+        t.check(!page.errorShown(), 'the error banner is gone');
+        t.same(sr().error, '', 'cleared when the banner hides');
+    },
 };
 
 runScenario(scenarios, scenarioName);

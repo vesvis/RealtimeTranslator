@@ -514,8 +514,8 @@
 
         <main class="app-main">
             <div class="host-shell-body">
-                <!-- Error / Disconnect Banner -->
-                <div id="errorBanner" class="banner banner-error" role="alert">
+                <!-- Error / Disconnect Banner (screen readers hear the banners through the sr* regions below) -->
+                <div id="errorBanner" class="banner banner-error">
                     <span id="errorText"></span>
                     <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                         <button type="button" id="reconnectBtn" class="btn btn-primary btn-sm hidden">Reconnect</button>
@@ -525,12 +525,12 @@
                 </div>
 
                 <!-- Shown while the page reconnects by itself after a drop; the mic stays open -->
-                <div id="reconnectBanner" class="banner banner-warning" role="status" aria-live="polite">
+                <div id="reconnectBanner" class="banner banner-warning">
                     <span id="reconnectText">Reconnecting — listeners can't hear you.</span>
                 </div>
 
                 <!-- Translation / voice stopped (no credit, key rejected): stays until the server reports it works again -->
-                <div id="serviceBanner" class="banner banner-warning" role="alert">
+                <div id="serviceBanner" class="banner banner-warning">
                     <span id="serviceText"></span>
                     <a href="/settings" class="btn btn-secondary btn-sm">Settings</a>
                 </div>
@@ -762,6 +762,13 @@
         </div>
     </div>
 
+    <!-- Screen-reader announcements: the banners above are display:none until shown, and a live
+         region inside them often isn't announced. These stay rendered (visually hidden) and get the
+         banners' text from host-page.js: polite for the reconnect notice, assertive for errors. -->
+    <div id="srReconnect" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="srService" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
+    <div id="srError" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
+
     <script src="/static/js/audio-utils.js"></script>
     <script src="/static/js/qr-lite.js"></script>
     <script>
@@ -772,9 +779,11 @@
                     document.body.classList.remove('auth-checking');
                     const textEl = document.getElementById('errorText');
                     const bannerEl = document.getElementById('errorBanner');
+                    const srEl = document.getElementById('srError');
                     if (textEl && bannerEl) {
                         textEl.textContent = 'Sign-in service could not load. Check your internet connection or try Personal mode.';
                         bannerEl.classList.add('show');
+                        if (srEl) srEl.textContent = textEl.textContent;
                     }
                 }
             }, 3500);

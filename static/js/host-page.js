@@ -24,6 +24,9 @@ const el = {
     reconnectText: document.getElementById('reconnectText'),
     serviceBanner: document.getElementById('serviceBanner'),
     serviceText: document.getElementById('serviceText'),
+    srReconnect: document.getElementById('srReconnect'),
+    srService: document.getElementById('srService'),
+    srError: document.getElementById('srError'),
     toast: document.getElementById('toast'),
     contextBadge: document.getElementById('contextBadge'),
     statusIndicator: document.getElementById('statusIndicator'),
@@ -199,16 +202,26 @@ function showToast(msg, ms = TOAST_MS) {
     }, ms);
 }
 
+// Screen readers: the banners are display:none until shown, and a live region that appears together
+// with its text often isn't announced. So each banner's text also goes to an always-rendered,
+// visually hidden live region in host.html (srReconnect polite; srService and srError assertive),
+// cleared when the banner hides so the next message is read again.
+function announce(region, text) {
+    if (region && region.textContent !== text) region.textContent = text;
+}
+
 function showError(msg, { showReconnect = false, showKeyLinks = false } = {}) {
     el.errorText.textContent = msg;
     el.reconnectBtn.classList.toggle('hidden', !showReconnect);
     el.errorSetupLink.classList.toggle('hidden', !showKeyLinks);
     el.errorSettingsLink.classList.toggle('hidden', !showKeyLinks);
     el.errorBanner.classList.add('show');
+    announce(el.srError, msg);
 }
 
 function hideError() {
     el.errorBanner.classList.remove('show');
+    announce(el.srError, '');
 }
 
 // A server warning (a failing segment, a voice fallback): one toast per distinct message per 30 s,
@@ -236,8 +249,10 @@ function handleServiceStatus(data) {
 }
 
 function renderServiceAlerts() {
-    el.serviceText.textContent = [...serviceAlerts.values()].join(' ');
+    const text = [...serviceAlerts.values()].join(' ');
+    el.serviceText.textContent = text;
     el.serviceBanner.classList.toggle('show', serviceAlerts.size > 0);
+    announce(el.srService, text);
 }
 
 function formatElapsed(ms) {
@@ -1193,6 +1208,7 @@ function beginReconnect(reason, { keepSocket = false } = {}) {
     broadcastState = 'reconnecting';
     el.reconnectText.textContent = `Reconnecting — listeners can't hear you.${reconnectReason ? ` ${reconnectReason}` : ''}`;
     el.reconnectBanner.classList.add('show');
+    announce(el.srReconnect, el.reconnectText.textContent);
     updateBroadcastUI();
 
     clearTimeout(reconnectTimer);
@@ -1286,6 +1302,7 @@ function onHostReady(socket) {
     reconnectStartedAt = 0;
     reconnectReason = '';
     el.reconnectBanner.classList.remove('show');
+    announce(el.srReconnect, '');
 
     if (resumed) {
         serviceAlerts.clear(); // the server forgot them on connect and re-reports a stage still down
@@ -1346,6 +1363,7 @@ function stopBroadcast({ silent = false } = {}) {
     reconnectStartedAt = 0;
     reconnectReason = '';
     el.reconnectBanner.classList.remove('show');
+    announce(el.srReconnect, '');
     isMicMuted = false;
     // The live text left in the draft will never be translated on this page: no "Translating..." row stays.
     if (draftEntryEl) draftEntryEl.remove();

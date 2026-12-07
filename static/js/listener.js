@@ -30,9 +30,10 @@
     let autoScroll = true;
 
     let reconnectTimeout = null;
+    // The server accepts every socket before it refuses one (it closes right after), so an open
+    // socket proves nothing: both backoffs start over only on session_info, once a join succeeded.
     let reconnectAttempt = 0;
-    // Close code 4029 (room full or a per-IP limit on shared Wi-Fi) is retried on its own, slower
-    // schedule. The server accepts before closing, so this resets only once a join succeeds.
+    // Close code 4029 (room full or a per-IP limit on shared Wi-Fi) is retried on its own, slower schedule.
     const BUSY_RETRY_DELAYS_MS = [15000, 30000, 60000];
     let busyRetryAttempt = 0;
     let heartbeatInterval = null;
@@ -44,10 +45,15 @@
     const WATCHDOG_TICK_MS = 5000;
     let watchdogInterval = null;
     let lastMessageAt = 0;
-    // Closes that end the visit: 4000 (invalid code) and 4004 (room not found). They stop playback
-    // and release the wake lock; every other close is retried and keeps both.
-    const TERMINAL_CLOSE_CODES = new Set([4000, 4004]);
+    // Closes that end the visit: 4000 (invalid code), 4004 (room not found) and 4403 (the server
+    // refused this page's origin). They stop playback and release the wake lock; every other close
+    // is retried and keeps both.
+    const TERMINAL_CLOSE_CODES = new Set([4000, 4004, 4403]);
     let wakeLockSentinel = null;
+    let wakeLockPending = false;
+    // False once the visit has ended: the listener left, or a terminal close. Nothing reopens the
+    // socket by itself then (no backoff timer, `online` or `visibilitychange`); only the user can,
+    // with Retry, another code or a reload.
     let shouldReconnect = true;
     // Stages the server reports as stopped ('translation' | 'voice' -> text). Cleared on every
     // (re)connect and room status message; the server resends any still down right after both.
@@ -149,6 +155,9 @@
         el.errorText = document.getElementById('errorText');
         el.retryBtn = document.getElementById('retryBtn');
         el.changeCodeBtn = document.getElementById('changeCodeBtn');
+        el.srNotice = document.getElementById('srNotice');
+        el.srInfo = document.getElementById('srInfo');
+        el.srError = document.getElementById('srError');
         el.audio = document.getElementById('audioPlayer');
 
         player = new window.AudioUtils.AdaptiveAudioPlayer({
@@ -218,12 +227,11 @@
                 ? window.AudioUtils.sanitizeSessionCode(el.joinCodeInput.value)
                 : el.joinCodeInput.value.replace(/\D/g, '').slice(0, 6);
             if (!/^\d{6}$/.test(code)) {
-                el.joinError.textContent = 'Enter the 6-digit room code shared by your speaker (e.g. 482 917).';
-                el.joinError.classList.add('show');
+                showJoinError('Enter the 6-digit room code shared by your speaker (e.g. 482 917).');
                 el.joinCodeInput.focus();
                 return;
             }
-            el.joinError.classList.remove('show');
+            showJoinError('');
             window.location.href = `/listen/${encodeURIComponent(code)}`;
         });
 
@@ -331,8 +339,13 @@
             }
         });
 
+        // The event says nothing about the socket, which often survives a short outage: an open
+        // one keeps its status (if it dies, its close or the watchdog shows it). Without one, the
+        // page shows it is offline until `online` reconnects (which sets the status again).
         window.addEventListener('offline', () => {
-            setStatus('offline', 'Offline — waiting for network');
+            if (sessionCode && shouldReconnect && !isConnected) {
+                setStatus('offline', 'Offline — waiting for network');
+            }
         });
 
         document.addEventListener('visibilitychange', () => {
@@ -392,13 +405,15 @@
         el.sessionPanel.classList.add('hidden');
         el.listenerDock.classList.add('hidden');
         el.joinPanel.classList.remove('hidden');
-        if (initialError) {
-            el.joinError.textContent = initialError;
-            el.joinError.classList.add('show');
-        } else {
-            el.joinError.classList.remove('show');
-        }
+        hideBanners(); // the session's banners are out of sight now: their announcements go too
+        showJoinError(initialError || '');
         el.joinCodeInput.focus();
+    }
+
+    function showJoinError(msg) {
+        if (msg) el.joinError.textContent = msg;
+        el.joinError.classList.toggle('show', Boolean(msg));
+        announce(el.srError, msg);
     }
 
     function startSessionView(code) {
@@ -434,26 +449,45 @@
 
     function setStatus(kind, text) {
         el.status.className = `status-pill ${kind}`;
-        el.statusText.textContent = text;
+        // The pill is a live region and every clip sets "Live" again: only a change is written,
+        // so a screen reader doesn't hear "Live" once per sentence.
+        if (el.statusText.textContent !== text) el.statusText.textContent = text;
+    }
+
+    // Screen readers: the banners are display:none until shown, and a live region that appears
+    // together with its text often isn't announced. So each banner's text also goes to an
+    // always-rendered, visually hidden live region in listener.html (srNotice and srInfo polite,
+    // srError assertive), cleared when the banner hides so the next message is read again.
+    function announce(region, text) {
+        if (region && region.textContent !== text) region.textContent = text;
     }
 
     function hideBanners() {
         el.infoMessage.classList.remove('show');
         el.errorMessage.classList.remove('show');
+        announce(el.srInfo, '');
+        announce(el.srError, '');
     }
 
     function showInfo(msg) {
         el.errorMessage.classList.remove('show');
+        announce(el.srError, '');
         el.infoMessage.textContent = msg;
         el.infoMessage.classList.add('show');
+        announce(el.srInfo, msg);
     }
 
     function showError(msg) {
         el.infoMessage.classList.remove('show');
+        announce(el.srInfo, '');
         el.errorText.textContent = msg;
         el.errorMessage.classList.add('show');
+        announce(el.srError, msg);
     }
 
+    // The server's fixed texts (server.py LISTENER_FAULT_MESSAGES). Translation stops for reasons
+    // only the host can fix (no credit, a key or a model the account can't use); the host gets the
+    // details, listeners a neutral notice. The defaults here are for a message without text.
     function handleServiceStatus(data) {
         if (data.stage !== 'translation' && data.stage !== 'voice') return;
         if (data.ok) {
@@ -461,7 +495,7 @@
         } else {
             serviceNotices.set(data.stage, data.message || (data.stage === 'voice'
                 ? 'Voice unavailable — captions continue'
-                : 'Translation temporarily unavailable'));
+                : 'Translation has stopped — the speaker has been told'));
         }
         renderServiceNotices();
     }
@@ -472,8 +506,10 @@
     }
 
     function renderServiceNotices() {
-        el.serviceNotice.textContent = [...serviceNotices.values()].join(' · ');
+        const text = [...serviceNotices.values()].join(' · ');
+        el.serviceNotice.textContent = text;
         el.serviceNotice.classList.toggle('show', serviceNotices.size > 0);
+        announce(el.srNotice, text);
     }
 
     function disconnectWebSocket() {
@@ -513,7 +549,6 @@
             if (ws !== websocket) return;
             lastMessageAt = Date.now();
             isConnected = true;
-            reconnectAttempt = 0;
             hideBanners();
             clearServiceNotices();
             setStatus('connecting', 'Connected — waiting for speaker');
@@ -554,6 +589,8 @@
             if (data.type === 'ping' || data.type === 'pong') return;
 
             if (data.type === 'session_info' && data.session) {
+                // The server accepted this listener: the backoffs start over.
+                reconnectAttempt = 0;
                 busyRetryAttempt = 0;
                 updateSessionInfo(data.session);
             } else if (data.type === 'audio' || data.type === 'audio_meta') {
@@ -588,7 +625,8 @@
         // A final close (or leaving) stops playback and releases the wake lock. A close that is
         // retried keeps both: audio already received plays out on its timeline, with its captions,
         // while the page reconnects.
-        if (!shouldReconnect || TERMINAL_CLOSE_CODES.has(code)) {
+        const terminal = TERMINAL_CLOSE_CODES.has(code);
+        if (!shouldReconnect || terminal) {
             releaseWakeLock();
             stopCurrentPlayback();
             updateQueueBadge();
@@ -596,15 +634,18 @@
 
         if (!shouldReconnect) return;
 
-        if (code === 4000) {
-            setStatus('offline', 'Invalid code');
-            showError('This room link is not valid. Enter the 6-digit code shared by your speaker.');
-            return;
-        }
-
-        if (code === 4004) {
-            setStatus('offline', 'Room not found');
-            showError(`No active session found for code ${formatCode(sessionCode)}. Check the 6-digit code or ask the speaker for a new one.`);
+        if (terminal) {
+            shouldReconnect = false; // only the user reopens it now (Retry, another code, a reload)
+            if (code === 4000) {
+                setStatus('offline', 'Invalid code');
+                showError('This room link is not valid. Enter the 6-digit code shared by your speaker.');
+            } else if (code === 4004) {
+                setStatus('offline', 'Room not found');
+                showError(`No active session found for code ${formatCode(sessionCode)}. Check the 6-digit code or ask the speaker for a new one.`);
+            } else {
+                setStatus('offline', 'Connection refused');
+                showError('The server does not accept connections from this page\'s address. Open the listener link or QR code your speaker shared.');
+            }
             return;
         }
 
@@ -617,11 +658,12 @@
             return;
         }
 
-        setStatus('offline', 'Disconnected');
         if (!navigator.onLine) {
+            setStatus('offline', 'Offline — waiting for network');
             showError('You appear to be offline. Waiting for your network connection.');
             return;
         }
+        setStatus('offline', 'Disconnected');
         const delay = Math.min(15000, 2000 * Math.pow(2, Math.min(reconnectAttempt, 3)));
         reconnectAttempt++;
         showInfo(`Connection dropped. Reconnecting in ${Math.round(delay / 1000)}s...`);
@@ -861,12 +903,27 @@
         return entry;
     }
 
+    // Asked for at each open. The server accepts a socket before it refuses one (4004, 4000, 4403),
+    // so the visit may have ended while the request was pending: the lock is then let go at once.
+    // A retried close keeps it, like the buffered audio.
     async function requestWakeLock() {
-        if (!('wakeLock' in navigator) || wakeLockSentinel) return;
+        if (!('wakeLock' in navigator) || wakeLockSentinel || wakeLockPending) return;
+        wakeLockPending = true;
         try {
-            wakeLockSentinel = await navigator.wakeLock.request('screen');
-            wakeLockSentinel.addEventListener('release', () => { wakeLockSentinel = null; });
-        } catch {}
+            const sentinel = await navigator.wakeLock.request('screen');
+            if (!shouldReconnect) {
+                sentinel.release().catch(() => {});
+                return;
+            }
+            wakeLockSentinel = sentinel;
+            sentinel.addEventListener('release', () => {
+                if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
+            });
+        } catch {
+            // Unsupported, denied (e.g. Low Power Mode) or the page is hidden: fail quietly.
+        } finally {
+            wakeLockPending = false;
+        }
     }
 
     function releaseWakeLock() {

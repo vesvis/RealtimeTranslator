@@ -67,7 +67,7 @@ RATE_429 = json.dumps({"error": {
     "type": "requests", "code": "rate_limit_exceeded"}})
 
 LISTENER_TRANSLATION_DOWN = {"type": "service_status", "stage": "translation", "ok": False,
-                             "message": "Translation temporarily unavailable"}
+                             "message": "Translation has stopped — the speaker has been told"}
 LISTENER_VOICE_DOWN = {"type": "service_status", "stage": "voice", "ok": False,
                        "message": "Voice unavailable — captions continue"}
 

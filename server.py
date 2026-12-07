@@ -1081,8 +1081,10 @@ def _split_tts_sentences(translation: str, min_words: int = 7) -> List[str]:
 
 # Fixed texts for a stage ("translation" or "voice") that stopped for a reason retrying won't fix.
 # Built only from our own labels (see providers.ProviderFailure), never from a provider's response.
+# One neutral text for every kind (quota, auth, model): only the host can fix it, and the host gets
+# the details (_host_fault_message).
 LISTENER_FAULT_MESSAGES = {
-    "translation": "Translation temporarily unavailable",
+    "translation": "Translation has stopped — the speaker has been told",
     "voice": "Voice unavailable — captions continue",
 }
 # Host warning for one chunk whose translation failed for a reason that may pass (network, timeout, rate

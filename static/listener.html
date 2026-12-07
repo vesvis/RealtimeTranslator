@@ -341,7 +341,7 @@
                             inputmode="numeric" autocomplete="one-time-code" spellcheck="false" maxlength="9">
                         <button type="submit" class="btn btn-primary">Join session</button>
                     </form>
-                    <div id="joinError" class="banner banner-error" role="alert"></div>
+                    <div id="joinError" class="banner banner-error"></div>
                 </section>
 
                 <!-- Active Listener Session -->
@@ -373,11 +373,11 @@
                         </div>
                     </section>
 
-                    <!-- Info / Error Banners -->
+                    <!-- Info / Error Banners (screen readers hear them through the sr* regions below) -->
                     <!-- Translation or voice stopped on the server while the room stays live -->
-                    <div id="serviceNotice" class="banner banner-warning" role="status" aria-live="polite"></div>
-                    <div id="infoMessage" class="banner banner-warning" role="status" aria-live="polite"></div>
-                    <div id="errorMessage" class="banner banner-error" role="alert">
+                    <div id="serviceNotice" class="banner banner-warning"></div>
+                    <div id="infoMessage" class="banner banner-warning"></div>
+                    <div id="errorMessage" class="banner banner-error">
                         <span id="errorText"></span>
                         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                             <button type="button" id="retryBtn" class="btn btn-secondary btn-sm">Retry</button>
@@ -443,6 +443,13 @@
 
         <audio id="audioPlayer" playsinline preload="auto"></audio>
     </div>
+
+    <!-- Screen-reader announcements: the banners above are display:none until shown, and a live
+         region inside them often isn't announced. These stay rendered (visually hidden) and get the
+         banners' text from listener.js: polite for notices, assertive only for errors. -->
+    <div id="srNotice" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="srInfo" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="srError" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
 
     <script src="/static/js/audio-utils.js"></script>
     <script src="/static/js/listener.js"></script>

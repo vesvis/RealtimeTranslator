@@ -1,16 +1,21 @@
 'use strict';
 // Drives static/js/listener.js in a Node vm with a fake DOM, WebSocket, audio player, wake lock
 // and clock (no network, no audio). Run by tests/test_listener_reconnect.py.
+// The fake server can accept a socket and close it at once (as server.py refuses a listener), the
+// wake lock can answer late, and the page gets visibility and online/offline events. Console
+// errors and warnings from the page, and unhandled rejections, are failures.
 //
-// Usage: node listener_reconnect_harness.js <path to listener.js> <scenario>
+// Usage: node listener_reconnect_harness.js <path to listener.js> <scenario> [JSON of server.py's
+// LISTENER_FAULT_MESSAGES, for the service_status scenario]
 // Prints {"failures": [...]} as JSON; an empty list means the scenario passed.
 
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const [listenerPath, scenarioName] = process.argv.slice(2);
+const [listenerPath, scenarioName, serverTextsJson] = process.argv.slice(2);
 const ROOM = '123456';
 const START_MS = 1700000000000;
+const pages = []; // every page a scenario made, checked for console problems at the end
 
 async function flush() {
     for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
@@ -74,7 +79,8 @@ class FakeElement {
         this.listeners = {};
         this.children = [];
         this.parentNode = null;
-        this.textContent = '';
+        this._text = '';
+        this.textWrites = 0; // a live region may announce each write, so scenarios count them
         this.innerHTML = '';
         this.value = '';
         this.disabled = false;
@@ -85,6 +91,8 @@ class FakeElement {
     }
     get className() { return [...this.classList.set].join(' '); }
     set className(value) { this.classList.set = new Set(String(value).split(/\s+/).filter(Boolean)); }
+    get textContent() { return this._text; }
+    set textContent(value) { this._text = String(value); this.textWrites += 1; }
     get firstElementChild() { return this.children[0] || null; }
     setAttribute(name, value) { this.attributes[name] = String(value); }
     getAttribute(name) { return name in this.attributes ? this.attributes[name] : null; }
@@ -105,7 +113,9 @@ class FakeElement {
     querySelectorAll() { return []; }
 }
 
-function createPage() {
+// options: path (the page's URL path; default the room's listener link).
+function createPage(options = {}) {
+    const { path = `/listen/${ROOM}` } = options;
     const clock = createClock();
     const sockets = [];
     const players = [];
@@ -182,27 +192,43 @@ function createPage() {
         }
     }
 
+    // With `defer` set, a request is answered only when the scenario calls answerPending(): a
+    // phone's wake lock can take longer than the server's accept-then-close.
     const wakeLock = {
         sentinels: [],
-        async request() {
-            const sentinel = {
-                released: false,
-                listeners: [],
-                addEventListener(type, fn) { if (type === 'release') this.listeners.push(fn); },
-                release() {
-                    this.released = true;
-                    this.listeners.forEach((fn) => fn());
-                    return Promise.resolve();
-                },
+        requests: 0,
+        defer: false,
+        pending: [],
+        request() {
+            wakeLock.requests += 1;
+            const grant = () => {
+                const sentinel = {
+                    released: false,
+                    listeners: [],
+                    addEventListener(type, fn) { if (type === 'release') this.listeners.push(fn); },
+                    release() {
+                        if (!this.released) {
+                            this.released = true;
+                            this.listeners.forEach((fn) => fn());
+                        }
+                        return Promise.resolve();
+                    },
+                };
+                wakeLock.sentinels.push(sentinel);
+                return sentinel;
             };
-            this.sentinels.push(sentinel);
-            return sentinel;
+            if (!wakeLock.defer) return Promise.resolve(grant());
+            return new Promise((resolve) => wakeLock.pending.push(() => resolve(grant())));
         },
+        answerPending() { wakeLock.pending.splice(0).forEach((answer) => answer()); },
+        held() { return wakeLock.sentinels.filter((s) => !s.released).length; },
     };
+    const problems = []; // console errors/warnings from the page
+    const record = (level) => (...args) => problems.push(`console.${level}: ${args.map(String).join(' ')}`);
 
     const storage = new Map();
     const sandbox = {
-        console,
+        console: { log() {}, info() {}, debug() {}, warn: record('warn'), error: record('error') },
         URLSearchParams,
         TextDecoder,
         Blob,
@@ -213,7 +239,7 @@ function createPage() {
         clearInterval: clock.clear,
         WebSocket: FakeWebSocket,
         MediaMetadata: class { constructor(meta) { Object.assign(this, meta); } },
-        location: { pathname: `/listen/${ROOM}`, search: '', protocol: 'http:', host: '127.0.0.1:9' },
+        location: { pathname: path, search: '', protocol: 'http:', host: '127.0.0.1:9', href: '' },
         matchMedia: () => ({ matches: false }),
         addEventListener(type, fn) { (windowListeners[type] ||= []).push(fn); },
         localStorage: {
@@ -250,17 +276,36 @@ function createPage() {
     (documentListeners.DOMContentLoaded || []).forEach((fn) => fn({}));
 
     const el = (id) => sandbox.document.getElementById(id);
-    return {
+    const page = {
         clock,
         sockets,
         wakeLock,
+        problems,
         navigator: sandbox.navigator,
+        location: sandbox.location,
         el,
         get player() { return players[0]; },
+        get socket() { return sockets[sockets.length - 1] || null; },
         status: () => el('statusText').textContent,
         queueTexts: () => players[0].queue.map((item) => item.text),
         fireWindow: (type) => (windowListeners[type] || []).forEach((fn) => fn({})),
+        // Like a browser, a hidden page loses its wake lock.
+        async setVisibility(state) {
+            sandbox.document.visibilityState = state;
+            if (state === 'hidden') wakeLock.sentinels.forEach((s) => s.release());
+            (documentListeners.visibilitychange || []).forEach((fn) => fn({}));
+            await flush();
+        },
+        // What a sighted user sees in the banners, and what a screen reader is told (the
+        // always-rendered live regions of listener.html).
+        info: () => (el('infoMessage').classList.contains('show') ? el('infoMessage').textContent : ''),
+        error: () => (el('errorMessage').classList.contains('show') ? el('errorText').textContent : ''),
+        notice: () => (el('serviceNotice').classList.contains('show') ? el('serviceNotice').textContent : ''),
+        joinError: () => (el('joinError').classList.contains('show') ? el('joinError').textContent : ''),
+        sr: () => ({ notice: el('srNotice').textContent, info: el('srInfo').textContent, error: el('srError').textContent }),
     };
+    pages.push(page);
+    return page;
 }
 
 const failures = [];
@@ -282,6 +327,10 @@ function sessionInfo() {
         },
     };
 }
+
+const PAUSED = 'The speaker has paused or ended the session.';
+const RETRY_2S = 'Connection dropped. Reconnecting in 2s...';
+const OFFLINE = 'Offline — waiting for network';
 
 function audio(text) {
     return {
@@ -356,15 +405,16 @@ const scenarios = {
 
     async terminal_4004() { await terminalClose(4004, 'Room not found'); },
     async terminal_4000() { await terminalClose(4000, 'Invalid code'); },
+    async terminal_4403() { await terminalClose(4403, 'Connection refused'); },
 
     async paused_keeps_buffered_audio() {
         const page = createPage();
         const ws = await joinAndBuffer(page);
-        ws.serverMessage({ type: 'status', is_live: false, message: 'The speaker has paused or ended the session.' });
+        ws.serverMessage({ type: 'status', is_live: false, message: PAUSED });
         await flush();
         same(page.player.stopCalls, 0, 'paused: player.stop() calls');
         same(page.queueTexts(), ['Two.', 'Three.'], 'paused: queued sentences');
-        same(page.status(), 'The speaker has paused or ended the session.', 'paused: status');
+        same(page.status(), PAUSED, 'paused: status');
     },
 
     async leave_stops_everything() {
@@ -450,7 +500,335 @@ const scenarios = {
         await page.clock.advance(2000);
         same(page.sockets.length, 2, 'hung connect: sockets after the reconnect delay');
     },
-};
+    // Review round 7 L1 and L3: the server accepts the socket, then refuses the listener at once
+    // (4004 room not found, 4000 invalid code, 4403 origin refused), here before the wake lock has
+    // answered. The lock is let go as soon as it arrives. The close is final: no retry, and neither
+    // the network coming back nor the page becoming visible opens a socket; only Retry does.
+    async refused_4004_late_wake_lock() {
+        await acceptThenRefuse(4004, 'Room not found', 'No active session found for code 123 456');
+    },
+    async refused_4000_late_wake_lock() {
+        await acceptThenRefuse(4000, 'Invalid code', 'This room link is not valid');
+    },
+    async refused_4403_late_wake_lock() {
+        await acceptThenRefuse(4403, 'Connection refused', 'does not accept connections from this page\'s address');
+    },
+
+    // Review round 7 L3: the server accepts every socket before refusing one, so only session_info
+    // starts the backoff over. Accept-then-close used to be retried every 2 s forever.
+    async accept_then_close_backs_off() {
+        const page = createPage();
+        const delays = [];
+        for (let i = 0; i < 6; i++) {
+            const ws = page.socket;
+            ws.serverOpen();
+            ws.serverClose(1011);
+            await flush();
+            const closedAt = page.clock.now();
+            while (page.socket === ws && page.clock.now() - closedAt < 60000) await page.clock.advance(100);
+            delays.push(page.clock.now() - closedAt);
+        }
+        same(delays, [2000, 4000, 8000, 15000, 15000, 15000], 'accept-then-close: wait before each retry');
+        same(page.status(), 'Reconnecting (6)...', 'accept-then-close: status');
+        // A join that succeeds starts the backoff over.
+        const ws = page.socket;
+        ws.serverOpen();
+        ws.serverMessage(sessionInfo());
+        await flush();
+        same(page.status(), 'Live', 'joined: status');
+        ws.serverClose(1006);
+        await flush();
+        same(page.info(), RETRY_2S, 'joined: the next drop is retried after 2 s');
+        await page.clock.advance(2000);
+        same(page.sockets.length, 8, 'joined: sockets after the 2 s retry');
+    },
+
+    // Review round 7 L1: one wake lock request at a time. An answer that comes late is kept while the
+    // listener is still in the room (across a retried close, like the buffered audio), not after leaving.
+    async late_wake_lock() {
+        const page = createPage();
+        page.wakeLock.defer = true;
+        const ws = page.sockets[0];
+        ws.serverOpen();
+        ws.serverMessage(sessionInfo());
+        await page.setVisibility('visible'); // back on the page while the request is pending
+        same(page.wakeLock.requests, 1, 'one request while one is pending');
+        ws.serverClose(1006); // a retried close before the answer
+        await flush();
+        page.wakeLock.answerPending();
+        await flush();
+        same(page.wakeLock.held(), 1, 'a late lock is kept across a retried close');
+        await page.clock.advance(2000);
+        page.socket.serverOpen();
+        page.socket.serverMessage(sessionInfo());
+        await flush();
+        same(page.wakeLock.requests, 1, 'the held lock is not requested again on the reconnect');
+        same(page.wakeLock.held(), 1, 'one lock held after the reconnect');
+
+        await page.setVisibility('hidden'); // the browser drops it
+        await page.setVisibility('visible'); // asked for again, still pending when the listener leaves
+        same(page.wakeLock.requests, 2, 'asked for again when the page is visible');
+        page.el('changeCodeBtn').dispatch('click');
+        await flush();
+        page.wakeLock.answerPending();
+        await flush();
+        same(page.wakeLock.held(), 0, 'a lock that arrives after leaving is let go');
+        same(page.clock.pending(), 0, 'left: timers left running');
+    },
+
+    // Review round 7 L3: an offline event while the socket was still open put "Offline" on the pill,
+    // and `online` never took it back. The socket often survives a short outage: nothing changes.
+    async offline_event_with_a_healthy_socket() {
+        const page = createPage();
+        const ws = await joinAndBuffer(page);
+        page.navigator.onLine = false;
+        page.fireWindow('offline');
+        await flush();
+        same(page.status(), 'Live', 'offline event: status while the socket is open');
+        page.navigator.onLine = true;
+        page.fireWindow('online');
+        await page.clock.advance(120000);
+        same(page.status(), 'Live', 'online event: status');
+        same(page.sockets.length, 1, 'online event: no new socket while one is open');
+        same(ws.closeCalls.length, 0, 'online event: the open socket is kept');
+        expectPlaybackKept(page, 'offline and online events');
+
+        ws.serverMessage({ type: 'status', is_live: false, message: PAUSED });
+        page.navigator.onLine = false;
+        page.fireWindow('offline');
+        page.navigator.onLine = true;
+        page.fireWindow('online');
+        await flush();
+        same(page.status(), PAUSED, 'paused room: status after offline and online events');
+        same(page.sockets.length, 1, 'paused room: sockets');
+    },
+
+    // The socket really closes while offline: the pill says so, nothing is retried until the network
+    // is back, then `online` reconnects and the real status returns. Buffered audio stays.
+    async offline_close_waits_for_online() {
+        const page = createPage();
+        const ws = await joinAndBuffer(page);
+        page.navigator.onLine = false;
+        page.fireWindow('offline');
+        ws.serverClose(1006);
+        await flush();
+        same(page.status(), OFFLINE, 'offline close: status');
+        check(page.error().includes('offline'), `offline close: error banner: ${page.error()}`);
+        expectPlaybackKept(page, 'offline close');
+        await page.clock.advance(120000);
+        same(page.sockets.length, 1, 'offline close: no retry while offline');
+        page.navigator.onLine = true;
+        page.fireWindow('online');
+        same(page.sockets.length, 2, 'online: reconnects at once');
+        await expectCleanReconnect(page, page.sockets[1], 'online');
+        same(page.error(), '', 'online: the offline error is gone');
+    },
+
+    // `offline` while a retry is waiting (the socket closed while the network still looked up): the
+    // pill says so; the retry that then fails waits for `online`.
+    async offline_event_while_reconnecting() {
+        const page = createPage();
+        const ws = await joinAndBuffer(page);
+        ws.serverClose(1006);
+        await flush();
+        same(page.status(), 'Disconnected', 'closed: status');
+        page.navigator.onLine = false;
+        page.fireWindow('offline');
+        same(page.status(), OFFLINE, 'offline event without a socket: status');
+        await page.clock.advance(2000);
+        same(page.sockets.length, 2, 'the waiting retry still runs');
+        page.sockets[1].serverClose(1006); // no network
+        await page.clock.advance(120000);
+        same(page.sockets.length, 2, 'no more retries while offline');
+        same(page.status(), OFFLINE, 'the failed retry: status');
+        page.navigator.onLine = true;
+        page.fireWindow('online');
+        same(page.sockets.length, 3, 'online: reconnects at once');
+        await expectCleanReconnect(page, page.sockets[2], 'online after a failed retry');
+    },
+
+    // visibilitychange: back on the page with an open socket, the wake lock the browser dropped is
+    // taken again and no socket is opened; back while a retry waits, it reconnects at once.
+    async visibility_change() {
+        const page = createPage();
+        const ws = await joinAndBuffer(page);
+        await page.setVisibility('hidden');
+        same(page.wakeLock.held(), 0, 'hidden: the browser dropped the wake lock');
+        await page.setVisibility('visible');
+        same(page.wakeLock.held(), 1, 'visible: the wake lock is taken again');
+        same(page.sockets.length, 1, 'visible with an open socket: no new socket');
+        same(ws.closeCalls.length, 0, 'visible with an open socket: it is kept');
+
+        await page.setVisibility('hidden');
+        ws.serverClose(1006);
+        await flush();
+        same(page.sockets.length, 1, 'closed while hidden: the retry waits');
+        await page.setVisibility('visible');
+        same(page.sockets.length, 2, 'visible again: reconnects at once');
+        page.socket.serverOpen();
+        page.socket.serverMessage(sessionInfo());
+        await flush();
+        same(page.status(), 'Live', 'visible again: status');
+        same(page.queueTexts(), ['Two.', 'Three.'], 'visible again: buffered audio kept');
+        same(page.wakeLock.held(), 1, 'visible again: wake lock held');
+        await page.clock.advance(180000);
+        same(page.sockets.length, 2, 'the earlier retry opened no second socket');
+    },
+
+    // Fix 16 drops a listener whose oldest frame waited too long, with 1013. As fix 7 intended, it
+    // rejoins after 2 s with its buffered audio, captions and wake lock; and since the server
+    // accepted it, a second drop is retried after 2 s again, not 4.
+    async stale_listener_dropped_with_1013_twice() {
+        const page = createPage();
+        const ws = await joinAndBuffer(page);
+        ws.serverClose(1013);
+        await flush();
+        expectPlaybackKept(page, 'first 1013 drop');
+        same(page.info(), RETRY_2S, 'first 1013 drop: message');
+        await page.clock.advance(2000);
+        same(page.sockets.length, 2, 'first 1013 drop: rejoined after 2 s');
+        await expectCleanReconnect(page, page.sockets[1], 'first 1013 drop');
+        page.sockets[1].serverClose(1013);
+        await flush();
+        same(page.info(), RETRY_2S, 'second 1013 drop: message');
+        await page.clock.advance(1999);
+        same(page.sockets.length, 2, 'second 1013 drop: sockets before 2 s');
+        await page.clock.advance(1);
+        same(page.sockets.length, 3, 'second 1013 drop: rejoined after 2 s');
+        page.sockets[2].serverOpen();
+        page.sockets[2].serverMessage(sessionInfo());
+        await flush();
+        same(page.queueTexts(), ['Two.', 'Three.', 'Four.'], 'buffered audio kept across both drops');
+        same(page.player.stopCalls, 0, 'player.stop() calls');
+        same(page.wakeLock.held(), 1, 'wake lock held');
+        same(page.status(), 'Live', 'status');
+    },
+
+    // Fix 14's "model" fault, like every other reason translation stops, reaches listeners as
+    // server.py's one neutral notice: shown, told to screen readers politely, playback untouched.
+    // It goes when the server reports translation works again, or with the room's next status.
+    async translation_stopped_notice() {
+        const texts = JSON.parse(serverTextsJson || '{}');
+        check(texts.translation && texts.voice, 'the test passes server.py\'s LISTENER_FAULT_MESSAGES');
+        const page = createPage();
+        const ws = await joinAndBuffer(page);
+        ws.serverMessage({ type: 'service_status', stage: 'translation', ok: false, message: texts.translation });
+        await flush();
+        same(page.notice(), texts.translation, 'translation stopped: notice');
+        same(page.sr().notice, texts.translation, 'translation stopped: screen reader (polite region)');
+        same(page.sr().error, '', 'translation stopped: not announced as an error');
+        same(page.status(), 'Live', 'translation stopped: the room stays live');
+        expectPlaybackKept(page, 'translation stopped');
+        ws.serverMessage({ type: 'service_status', stage: 'voice', ok: false, message: texts.voice });
+        same(page.notice(), `${texts.translation} · ${texts.voice}`, 'both stopped: notice');
+        same(page.sr().notice, `${texts.translation} · ${texts.voice}`, 'both stopped: screen reader');
+        ws.serverMessage({ type: 'service_status', stage: 'translation', ok: true });
+        same(page.notice(), texts.voice, 'translation works again: notice');
+        ws.serverMessage({ type: 'status', is_live: true });
+        same(page.notice(), '', 'room status: notice cleared');
+        same(page.sr().notice, '', 'room status: screen reader region cleared');
+        // A notice without text gets the server's words.
+        ws.serverMessage({ type: 'service_status', stage: 'translation', ok: false });
+        same(page.notice(), texts.translation, 'listener.js default for translation matches server.py');
+        ws.serverMessage({ type: 'service_status', stage: 'voice', ok: false });
+        same(page.notice(), `${texts.translation} · ${texts.voice}`, 'listener.js default for voice matches server.py');
+    },
+
+    // Review round 7 L4: the banners are display:none until shown, so their text also goes to
+    // always-rendered live regions: connection notices politely, errors assertively, each cleared
+    // when its banner hides (so the next message is read again). The pill's "Live" is written once,
+    // not again for every clip.
+    async screen_reader_announcements() {
+        const page = createPage();
+        const ws = await joinAndBuffer(page);
+        const writes = page.el('statusText').textWrites;
+        ['Four.', 'Five.', 'Six.'].forEach((text) => ws.serverMessage(audio(text)));
+        same(page.el('statusText').textWrites, writes, 'the pill is not written again for each clip');
+        same(page.sr(), { notice: '', info: '', error: '' }, 'live: nothing to announce');
+        ws.serverClose(1006);
+        await flush();
+        same(page.info(), RETRY_2S, 'drop: banner');
+        same(page.sr(), { notice: '', info: RETRY_2S, error: '' }, 'drop: announced politely');
+        await page.clock.advance(2000);
+        page.socket.serverOpen();
+        await flush();
+        same(page.sr(), { notice: '', info: '', error: '' }, 'reconnected: cleared with the banner');
+        page.socket.serverClose(4004);
+        await flush();
+        check(page.error() !== '', 'room gone: error banner shown');
+        same(page.sr(), { notice: '', info: '', error: page.error() }, 'room gone: announced assertively');
+        page.el('retryBtn').dispatch('click');
+        await flush();
+        same(page.sr(), { notice: '', info: '', error: '' }, 'Retry: cleared with the banner');
+        page.socket.serverOpen();
+        page.socket.serverClose(4004);
+        await flush();
+        same(page.sr().error, page.error(), 'refused again: announced again');
+        page.el('changeCodeBtn').dispatch('click');
+        await flush();
+        same(page.sr(), { notice: '', info: '', error: '' }, 'left the room: cleared');
+    },
+
+    // The join form's errors reach screen readers too (it was a role="alert" hidden with display:none).
+    async join_error_is_announced() {
+        const page = createPage({ path: '/listen/12ab' });
+        same(page.sockets.length, 0, 'an invalid code opens no socket');
+        check(page.joinError().includes('6 digits'), `initial join error: ${page.joinError()}`);
+        same(page.sr().error, page.joinError(), 'the initial join error is announced');
+        page.el('joinCodeInput').value = '12';
+        page.el('joinForm').dispatch('submit');
+        check(page.joinError().startsWith('Enter the 6-digit room code'), `wrong code: ${page.joinError()}`);
+        same(page.sr().error, page.joinError(), 'a wrong code is announced');
+        page.el('joinCodeInput').value = '482 917';
+        page.el('joinForm').dispatch('submit');
+        same(page.joinError(), '', 'a valid code: no error');
+        same(page.sr().error, '', 'a valid code: nothing announced');
+        same(page.location.href, '/listen/482917', 'a valid code: joins the room');
+    },};
+
+async function acceptThenRefuse(code, statusText, errorPart) {
+    const label = `refused ${code}`;
+    const page = createPage();
+    page.wakeLock.defer = true;
+    const ws = page.sockets[0];
+    ws.serverOpen(); // accepted...
+    same(page.wakeLock.requests, 1, `${label}: wake lock asked for at open`);
+    ws.serverClose(code); // ...and refused at once
+    await flush();
+    page.wakeLock.answerPending(); // the lock arrives after the close
+    await flush();
+    same(page.wakeLock.sentinels.length, 1, `${label}: wake locks granted`);
+    same(page.wakeLock.held(), 0, `${label}: wake locks held`);
+    same(page.status(), statusText, `${label}: status`);
+    check(page.error().includes(errorPart), `${label}: error banner: ${page.error()}`);
+    same(page.sr(), { notice: '', info: '', error: page.error() }, `${label}: screen reader`);
+    same(page.clock.pending(), 0, `${label}: timers left running`);
+
+    // Nothing reopens it by itself: time, the network going and coming back, the page hidden and shown.
+    await page.clock.advance(180000);
+    page.navigator.onLine = false;
+    page.fireWindow('offline');
+    page.navigator.onLine = true;
+    page.fireWindow('online');
+    await page.setVisibility('hidden');
+    await page.setVisibility('visible');
+    await page.clock.advance(180000);
+    same(page.sockets.length, 1, `${label}: sockets after waiting and the events`);
+    same(page.status(), statusText, `${label}: status after the events`);
+    same(page.wakeLock.requests, 1, `${label}: wake lock requests after the events`);
+
+    // The user can: Retry opens one socket, and a join that succeeds holds the lock again.
+    page.el('retryBtn').dispatch('click');
+    await flush();
+    same(page.sockets.length, 2, `${label}: sockets after Retry`);
+    same(page.error(), '', `${label}: error banner after Retry`);
+    page.socket.serverOpen();
+    page.socket.serverMessage(sessionInfo());
+    page.wakeLock.answerPending();
+    await flush();
+    same(page.status(), 'Live', `${label}: status after Retry`);
+    same(page.wakeLock.held(), 1, `${label}: wake lock held in the room`);
+}
 
 async function transientClose(code, delayMs) {
     const page = createPage();
@@ -478,11 +856,15 @@ async function terminalClose(code, statusText) {
     check(page.wakeLock.sentinels[0].released, `close ${code}: wake lock not released`);
     check(page.el('audioPlayingChip').classList.contains('hidden'), `close ${code}: playing chip still shown`);
     same(page.status(), statusText, `close ${code}: status`);
+    same(page.sr().error, page.error(), `close ${code}: error told to screen readers`);
     same(page.clock.pending(), 0, `close ${code}: timers left running (heartbeat/watchdog/reconnect)`);
     await page.clock.advance(180000);
-    same(page.sockets.length, 1, `close ${code}: sockets after waiting`);
+    page.fireWindow('online');
+    await page.setVisibility('visible');
+    same(page.sockets.length, 1, `close ${code}: sockets after waiting, online and visibilitychange`);
 }
 
+process.on('unhandledRejection', (err) => failures.push(`unhandled rejection: ${err && err.stack ? err.stack : err}`));
 (async () => {
     const scenario = scenarios[scenarioName];
     if (!scenario) {
@@ -494,5 +876,6 @@ async function terminalClose(code, statusText) {
             failures.push(`threw: ${err && err.stack ? err.stack : err}`);
         }
     }
+    pages.forEach((page) => page.problems.forEach((p) => failures.push(`page ${p}`)));
     process.stdout.write(JSON.stringify({ failures }));
 })();

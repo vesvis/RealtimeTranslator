@@ -1,5 +1,5 @@
 """
-The host page's broadcast lifecycle in static/js/host-page.js (review round 7: H1, H2, H3, H4, Q1).
+The host page's broadcast lifecycle in static/js/host-page.js (review round 7: H1, H2, H3, H4, Q1, L4).
 
 Each test runs one scenario of tests/host_lifecycle_harness.js in Node: the page's module runs unchanged in
 a fake browser (tests/host_page_env.js) with a fake clock, fake sockets the test answers as the server
@@ -61,6 +61,10 @@ class HostLifecycleTest(unittest.TestCase):
 
     def test_accept_then_close_backs_off_then_gives_up(self) -> None:
         self.run_scenario("accept_then_close_backs_off_then_gives_up")
+
+    def test_banners_are_told_to_screen_readers(self) -> None:
+        # Review round 7 L4; host.html's markup is checked in test_listener_reconnect.LiveRegionMarkupTest.
+        self.run_scenario("screen_reader_announcements")
 
 
 if __name__ == "__main__":
