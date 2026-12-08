@@ -920,6 +920,9 @@ class ProcessingTask:
     merged: bool = False
     # The host connection whose speech this is (Session.host_conn_id; 0 if none)
     host_conn_id: int = 0
+    # Its number in the room's listener stream, given when it is queued for delivery
+    # (TranslationProcessor._next_item_seq)
+    seq: Optional[int] = None
 
 
 _MP3_BITRATES_V1_L3 = (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
@@ -1165,6 +1168,10 @@ class TranslationProcessor:
         self._open_speaker: Optional[int] = None
         # The full queue dropped a chunk that was due after the one being translated (see enqueue)
         self._queue_dropped = False
+        # The room's listener stream numbers (see _next_item_seq): the last number used, and the host
+        # connection of the last item.
+        self._item_seq = 0
+        self._item_seq_conn: Optional[int] = None
 
     def start(self) -> None:
         if not self.is_running:
@@ -1237,6 +1244,7 @@ class TranslationProcessor:
                     raise
                 except Exception as e:
                     logger.error("Worker error (%s): %s", self.session.id, type(e).__name__)
+                    self._skip_item_seq()
                 finally:
                     self.queue.task_done()
         except asyncio.CancelledError:
@@ -1375,9 +1383,33 @@ class TranslationProcessor:
         await self._send_host(_service_status(stage, None))
         await broadcast_to_listeners(self.session, _service_status(stage, None))
 
+    def _next_item_seq(self, task: ProcessingTask) -> int:
+        """The number of the next item sent to listeners (audio or captions-only): per room, increasing,
+        kept across host reconnects and takeovers (this processor lives as long as the room). Items get
+        them in delivery order. The listener's player plays an item right after the one before it,
+        without waiting for its slot, only when that one left its sentence open and this item's number
+        is the next one (audio-utils.js); so a number is skipped wherever listeners miss speech: a chunk
+        sent to nobody (_skip_item_seq), an item dropped from the delivery queue (its number is never
+        sent), and the first item of another host connection (speech is lost while the host reconnects,
+        and it never continues the old connection's sentence)."""
+        if self._item_seq_conn is not None and task.host_conn_id != self._item_seq_conn:
+            self._item_seq += 1
+        self._item_seq_conn = task.host_conn_id
+        self._item_seq += 1
+        return self._item_seq
+
+    def _skip_item_seq(self) -> None:
+        """A chunk listeners will never get: dropped untranslated, a lone filler, an answer with nothing to
+        say, or no listener connected. It may have ended the sentence the last item left open, so the
+        next item's number skips one: the player then waits for that item's slot instead of playing it
+        as the continuation (a new sentence would start early; a real continuation pauses where the
+        speaker hesitated)."""
+        self._item_seq += 1
+
     def _drop_untranslated(self, task: ProcessingTask, reason: str) -> None:
         # Nobody heard this chunk, so the next one can't continue a sentence across it.
         self._open_speaker = None
+        self._skip_item_seq()
         logger.info(
             "Session %s: dropped an untranslated chunk (%d words, %.1f s): %s",
             self.session.id, _effective_word_units(task.text), task.source_span_s, reason,
@@ -1422,11 +1454,13 @@ class TranslationProcessor:
         if self._queue_dropped:  # a chunk between the last one and this one was never translated
             self._queue_dropped = False
             self._open_speaker = None
+            self._skip_item_seq()
         task = self._take_carry(task)
         text = task.text
         speaker_id = task.speaker_id
 
         if not has_minimum_content(text):
+            self._skip_item_seq()
             return
 
         speaker_name = get_speaker_name(speaker_id, session=session)
@@ -1456,6 +1490,7 @@ class TranslationProcessor:
             # The answer had nothing to say (a batch of fillers only, see translate_text). Not a failure,
             # and not a translated chunk: like a lone filler, it leaves the continuity as it was.
             logger.info("Session %s: nothing to translate in a %d-word chunk", session.id, _effective_word_units(text))
+            self._skip_item_seq()
             return
         self._sources = (self._sources + [text])[-6:]  # the buffer's history kept 6; the payload uses 5
         # A replaced connection's last chunk, translated after the new one connected (reset_faults),
@@ -1482,6 +1517,7 @@ class TranslationProcessor:
 
         # Skip TTS when no listeners are connected
         if not session.listener_ws_set:
+            self._skip_item_seq()
             return
 
         # Launch concurrent per-sentence TTS when chunk contains >= 2 substantial sentences
@@ -1528,6 +1564,7 @@ class TranslationProcessor:
                     speaker_gap_s=task.speaker_gap_s if is_first else 0.0,
                     spoken_at=sub_spoken_at,
                     merged=task.merged,
+                    seq=self._next_item_seq(task),
                 )
                 sub_tts = asyncio.create_task(
                     generate_speech(
@@ -1544,6 +1581,7 @@ class TranslationProcessor:
                 sub_tts.add_done_callback(self._in_flight_tts.discard)
                 pending_items.append((sub_task, sub_text, speaker_name, sub_tts, sub_deadline))
         else:
+            task = replace(task, seq=self._next_item_seq(task))
             tts_task = asyncio.create_task(
                 generate_speech(
                     translation,
@@ -1605,6 +1643,7 @@ class TranslationProcessor:
                 "src_start_s": task.src_start_s,
                 "src_end_s": task.src_end_s,
                 "speaker_gap_s": task.speaker_gap_s,
+                "seq": task.seq,
             },
             audio_data,
             spoken_at=task.spoken_at,

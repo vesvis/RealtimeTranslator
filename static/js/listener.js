@@ -179,7 +179,8 @@
                     updateTeleprompter(item.text, item.original, item.speaker);
                     activeTranscriptEntry = appendTranscriptEntry(item.text, item.original, item.speaker, true);
                 }
-                el.audioPlayingChip.classList.remove('hidden');
+                // A captions-only item (its voice failed) holds its slot in silence: no "Speaking" chip.
+                el.audioPlayingChip.classList.toggle('hidden', Boolean(item.silent));
             },
             onItemEnd: (item, { dropped }) => {
                 if (dropped) {
@@ -270,9 +271,10 @@
             savePrefs();
             applyCaptionsOnlyUI();
             if (captionsOnly) {
+                // The queued captions first (stopping the player empties its queue), then the stop.
+                flushQueueAsCaptions();
                 stopCurrentPlayback();
                 el.audioUnlockBanner.classList.add('hidden');
-                flushQueueAsCaptions();
             } else if (!audioUnlocked) {
                 unlockAudio();
             }
@@ -542,6 +544,10 @@
         ws.binaryType = 'arraybuffer';
         websocket = ws;
         startHeartbeat(ws);
+        // The player is kept across a reconnect (its audio plays on), but what this socket brings never
+        // continues what the old one did: frames sent in between are lost, so no item skips its slot as
+        // the continuation of one from before (a stale seq).
+        if (player) player.breakContinuity();
 
         // Every handler ignores a socket that has since been replaced, so a late event from an old
         // socket can't stop playback or schedule a second reconnect.
@@ -770,7 +776,9 @@
     function handleIncomingAudio(audioPayload, text, original, speakerName, endsSentence, timingMeta = null, receiveTimeMs = null) {
         if (isSessionLive) setStatus('live', 'Live');
 
-        if (captionsOnly || !audioPayload || !player) {
+        // Captions only (the listener's choice) and before audio is unlocked, every caption shows as it
+        // arrives, in arrival order (the server's order), ahead of any audio.
+        if (captionsOnly || !player || (!audioPayload && !audioUnlocked)) {
             updateTeleprompter(text, original, speakerName);
             if (text) appendTranscriptEntry(text, original, speakerName, false);
             return;
@@ -780,6 +788,7 @@
         const srcStartSec = timingMeta ? timingMeta.src_start_s : undefined;
         const srcEndSec = timingMeta ? timingMeta.src_end_s : undefined;
         const speakerGapSec = timingMeta ? timingMeta.speaker_gap_s : undefined;
+        const seq = timingMeta && Number.isInteger(timingMeta.seq) ? timingMeta.seq : undefined;
         const rxMs = typeof receiveTimeMs === 'number' && Number.isFinite(receiveTimeMs)
             ? receiveTimeMs
             : window.AudioUtils.nowMs();
@@ -789,27 +798,58 @@
             && Number.isFinite(timingMeta.spoken_age_ms)
         ) ? (rxMs - timingMeta.spoken_age_ms) : null;
 
+        if (!audioPayload) {
+            // A captions-only item (its voice failed or timed out) takes its place in the player's
+            // queue as a silent item: its caption shows at its slot, after the audio queued before
+            // it, and the timeline continues after it.
+            if (!text) return;
+            player.enqueue(null, {
+                text,
+                original,
+                speaker: speakerName,
+                endsSentence: isSentenceEnd,
+                seq,
+                srcStartSec,
+                srcEndSec,
+                speakerGapSec,
+                localSpokenAtMs,
+                silent: true,
+            });
+            return;
+        }
+
         if (!audioUnlocked) {
-            updateTeleprompter(text, original, speakerName);
-            if (text) appendTranscriptEntry(text, original, speakerName, false);
-            // Keep up to 3 most recent segments ready so unlocking plays right away without duplicating captions
+            // Keep up to 3 most recent segments ready so unlocking plays right away without duplicating
+            // captions. A captions-only item still queued (from before audio was blocked) shows its
+            // caption now, ahead of this one's.
             if (player.getQueueCount() >= 3) {
-                player.drainQueue().slice(-2).forEach((it) => player.enqueue(it.audioPayload, {
+                const drained = player.drainQueue();
+                drained.forEach((it) => {
+                    if (it.silent && it.text) {
+                        updateTeleprompter(it.text, it.original, it.speaker);
+                        appendTranscriptEntry(it.text, it.original, it.speaker, false);
+                    }
+                });
+                drained.filter((it) => !it.silent).slice(-2).forEach((it) => player.enqueue(it.audioPayload, {
                     text: '',
                     original: '',
                     speaker: it.speaker,
                     endsSentence: it.endsSentence,
+                    seq: it.seq,
                     srcStartSec: it.srcStartSec,
                     srcEndSec: it.srcEndSec,
                     speakerGapSec: it.speakerGapSec,
                     localSpokenAtMs: it.localSpokenAtMs,
                 }));
             }
+            updateTeleprompter(text, original, speakerName);
+            if (text) appendTranscriptEntry(text, original, speakerName, false);
             player.enqueue(audioPayload, {
                 text: '',
                 original: '',
                 speaker: speakerName,
                 endsSentence: isSentenceEnd,
+                seq,
                 srcStartSec,
                 srcEndSec,
                 speakerGapSec,
@@ -824,6 +864,7 @@
             original,
             speaker: speakerName,
             endsSentence: isSentenceEnd,
+            seq,
             srcStartSec,
             srcEndSec,
             speakerGapSec,

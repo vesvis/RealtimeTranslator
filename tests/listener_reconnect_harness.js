@@ -5,17 +5,26 @@
 // wake lock can answer late, and the page gets visibility and online/offline events. Console
 // errors and warnings from the page, and unhandled rejections, are failures.
 //
+// With createPage({ realPlayer: true }) the page gets the real player (audio-utils.js next to
+// listener.js) on the fake clock, with fake audio from tests/player_env.js: the player timeline
+// scenarios (review round 7 T1-T3) and the `replay` mode of tests/timeline_benchmark.py use it.
+//
 // Usage: node listener_reconnect_harness.js <path to listener.js> <scenario> [JSON of server.py's
 // LISTENER_FAULT_MESSAGES, for the service_status scenario]
-// Prints {"failures": [...]} as JSON; an empty list means the scenario passed.
+//        node listener_reconnect_harness.js <path to listener.js> replay <runs.json>
+// Prints {"failures": [...]} as JSON (plus "result" for replay); an empty list means the scenario passed.
 
 const fs = require('node:fs');
+const nodePath = require('node:path');
 const vm = require('node:vm');
+const { installAudio } = require('./player_env.js');
 
-const [listenerPath, scenarioName, serverTextsJson] = process.argv.slice(2);
+const [listenerPath, scenarioName, scenarioArg] = process.argv.slice(2);
+const serverTextsJson = scenarioArg;
 const ROOM = '123456';
 const START_MS = 1700000000000;
 const pages = []; // every page a scenario made, checked for console problems at the end
+let result = null; // what the replay mode prints
 
 async function flush() {
     for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
@@ -113,9 +122,10 @@ class FakeElement {
     querySelectorAll() { return []; }
 }
 
-// options: path (the page's URL path; default the room's listener link).
+// options: path (the page's URL path; default the room's listener link); realPlayer (the real
+// AdaptiveAudioPlayer instead of FakePlayer); prefs (the listener's saved preferences).
 function createPage(options = {}) {
-    const { path = `/listen/${ROOM}` } = options;
+    const { path = `/listen/${ROOM}`, realPlayer = false, prefs = null } = options;
     const clock = createClock();
     const sockets = [];
     const players = [];
@@ -171,9 +181,11 @@ function createPage(options = {}) {
             this.queue = [];
             this.playing = null;
             this.stopCalls = 0;
+            this.breakCalls = 0;
             this.targetDelays = [];
             players.push(this);
         }
+        breakContinuity() { this.breakCalls++; }
         enqueue(audioPayload, meta) {
             this.queue.push({ audioPayload, ...meta });
             if (this.opts.onQueueChange) this.opts.onQueueChange(this.queue.length);
@@ -227,6 +239,7 @@ function createPage(options = {}) {
     const record = (level) => (...args) => problems.push(`console.${level}: ${args.map(String).join(' ')}`);
 
     const storage = new Map();
+    if (prefs) storage.set('rt_listener_prefs', JSON.stringify(prefs));
     const sandbox = {
         console: { log() {}, info() {}, debug() {}, warn: record('warn'), error: record('error') },
         URLSearchParams,
@@ -269,9 +282,38 @@ function createPage(options = {}) {
             formatSessionCode: (code) => `${String(code).slice(0, 3)} ${String(code).slice(3)}`,
         },
     };
+    // The real player: its item starts and ends are logged by the item's `original` (the scenarios'
+    // and the replay's item id).
+    let audio = null;
+    const itemLog = [];
+    if (realPlayer) {
+        audio = installAudio(sandbox, { now: clock.now, setTimeout: clock.setTimeout, clear: clock.clear });
+        delete sandbox.AudioUtils;
+        elements.set('audioPlayer', audio.createAudioElement());
+        sandbox.document.createElement = (tag) => (tag === 'audio' ? audio.createAudioElement() : new FakeElement(tag));
+    }
     sandbox.window = sandbox;
     vm.createContext(sandbox);
     vm.runInContext('Date.now = () => __now();', sandbox);
+    if (realPlayer) {
+        const audioUtilsPath = nodePath.join(nodePath.dirname(listenerPath), 'audio-utils.js');
+        vm.runInContext(fs.readFileSync(audioUtilsPath, 'utf8'), sandbox, { filename: audioUtilsPath });
+        const RealPlayer = sandbox.AudioUtils.AdaptiveAudioPlayer;
+        const log = (event, item, extra) => itemLog.push({
+            event, id: item ? item.original : null, at: clock.now(), silent: Boolean(item && item.silent),
+            dropped: Boolean(extra && extra.dropped),
+        });
+        sandbox.AudioUtils.AdaptiveAudioPlayer = class extends RealPlayer {
+            constructor(opts) {
+                super({
+                    ...opts,
+                    onItemStart: (item) => { log('start', item); if (opts.onItemStart) opts.onItemStart(item); },
+                    onItemEnd: (item, extra) => { log('end', item, extra); if (opts.onItemEnd) opts.onItemEnd(item, extra); },
+                });
+                players.push(this);
+            }
+        };
+    }
     vm.runInContext(fs.readFileSync(listenerPath, 'utf8'), sandbox, { filename: listenerPath });
     (documentListeners.DOMContentLoaded || []).forEach((fn) => fn({}));
 
@@ -281,6 +323,12 @@ function createPage(options = {}) {
         sockets,
         wakeLock,
         problems,
+        audio,
+        itemLog,
+        // When each item started (ms on the page clock), by id
+        startOf: (id) => { const e = itemLog.find((x) => x.event === 'start' && x.id === id); return e ? e.at : null; },
+        endOf: (id) => { const e = itemLog.find((x) => x.event === 'end' && x.id === id && !x.dropped); return e ? e.at : null; },
+        get sandbox() { return sandbox; },
         navigator: sandbox.navigator,
         location: sandbox.location,
         el,
@@ -784,7 +832,298 @@ const scenarios = {
         same(page.joinError(), '', 'a valid code: no error');
         same(page.sr().error, '', 'a valid code: nothing announced');
         same(page.location.href, '/listen/482917', 'a valid code: joins the room');
-    },};
+    },
+
+    // Each new socket tells the (kept) player that what it brings continues nothing from before.
+    async new_socket_breaks_continuity() {
+        const page = createPage();
+        await joinAndBuffer(page);
+        same(page.player.breakCalls, 1, 'first socket');
+        page.sockets[0].serverClose(1006);
+        await page.clock.advance(2000);
+        same(page.player.breakCalls, 2, 'the reconnect\'s socket');
+        same(page.player.stopCalls, 0, 'the player is kept');
+    },
+
+    // ---- The player timeline, with the real player (review round 7 T1-T3, round 5 #5) ----
+    // Times are seconds after joining; D = 18 s, so an item spoken at s plays at s + 18 (its slot).
+
+    // T1: a piece that ends mid-sentence, on time, with its continuation not here yet, starts late by
+    // the part of its source span its audio doesn't fill (6 s of speech, 4 s of audio: 2 s), so it
+    // ends where its continuation is due and that one follows without a mid-sentence pause.
+    async end_align_mid_sentence_piece() {
+        const page = createPage({ realPlayer: true });
+        const ws = await joinLive(page);
+        ws.serverMessage(clipFrame(page, { id: 'A', dur: 4, spokenAt: 0, ends: false, seq: 1, src: [0, 6] }));
+        await at(page, 23);
+        // The continuation arrives after A would have ended at its slot (18 + 4 = 22 s).
+        ws.serverMessage(clipFrame(page, { id: 'B', dur: 3, spokenAt: 6, ends: true, seq: 2, src: [6, 9] }));
+        await at(page, 40);
+        near(startAt(page, 'A'), 20, 'A starts at its slot + the 2 s its audio is short');
+        near(startAt(page, 'B'), 24, 'B starts as A ends (on its own slot): no mid-sentence pause');
+        near(startAt(page, 'B'), endAt(page, 'A'), 'no gap between A and B');
+    },
+
+    // T1: no end-align when the continuation is already queued (the two play back to back anyway).
+    async end_align_skipped_when_the_continuation_is_queued() {
+        const page = createPage({ realPlayer: true });
+        const ws = await joinLive(page);
+        ws.serverMessage(clipFrame(page, { id: 'P', dur: 2, spokenAt: 0, ends: true, seq: 1 }));
+        await at(page, 3);
+        ws.serverMessage(clipFrame(page, { id: 'A', dur: 4, spokenAt: 3, ends: false, seq: 2, src: [3, 9] }));
+        await at(page, 10);
+        ws.serverMessage(clipFrame(page, { id: 'B', dur: 3, spokenAt: 9, ends: true, seq: 3, src: [9, 12] }));
+        await at(page, 40);
+        near(startAt(page, 'A'), 21, 'A (continuation queued when P ended) starts at its slot');
+        near(startAt(page, 'B'), endAt(page, 'A'), 'B follows A');
+    },
+
+    // T1 must never delay a piece that is late: at or past its slot it plays at once. A clip whose
+    // length couldn't be measured (decoding failed) is never end-aligned either.
+    async end_align_never_delays_a_late_piece() {
+        const page = createPage({ realPlayer: true });
+        const ws = await joinLive(page);
+        await at(page, 19);
+        ws.serverMessage(clipFrame(page, { id: 'A', dur: 4, spokenAt: 0, ends: false, seq: 1, src: [0, 6] }));
+        await at(page, 48.5); // A2's slot is 48 s: it arrives 0.5 s late, inside its 2 s shortfall
+        ws.serverMessage(clipFrame(page, { id: 'A2', dur: 4, spokenAt: 30, ends: false, seq: 3, src: [30, 36] }));
+        await at(page, 52);
+        ws.serverMessage(clipFrame(page, { id: 'C', dur: 3, spokenAt: 50, ends: false, seq: 5, src: [50, 58], undecodable: true }));
+        await at(page, 90);
+        near(startAt(page, 'A'), 19, 'A, 1 s late, plays at once');
+        near(startAt(page, 'A2'), 48.5, 'A2, 0.5 s late, plays at once');
+        near(startAt(page, 'C'), 68, 'C (length unknown) plays at its slot');
+    },
+
+    // T2: a piece left its sentence open and its continuation never came (seq 2 is missing, e.g. a
+    // dropped chunk): the next sentence waits for its slot. An older server (no seq) keeps the old
+    // rule, and the real continuation (seq 2) still follows at once.
+    async seq_missing_continuation_waits_for_its_slot() {
+        const run = async (cSeq, withSeq) => {
+            const page = createPage({ realPlayer: true });
+            const ws = await joinLive(page);
+            ws.serverMessage(clipFrame(page, { id: 'A', dur: 4, spokenAt: 0, ends: false, seq: withSeq ? 1 : undefined }));
+            await at(page, 25); // A played 18-22 s
+            ws.serverMessage(clipFrame(page, { id: 'C', dur: 3, spokenAt: 14, ends: true, seq: withSeq ? cSeq : undefined }));
+            await at(page, 60);
+            return startAt(page, 'C');
+        };
+        near(await run(3, true), 32, 'seq 3 after seq 1: C waits for its slot (14 + 18 s)');
+        near(await run(2, true), 25, 'seq 2 after seq 1: the continuation plays at once');
+        near(await run(null, false), 25, 'no seq (an older server): played at once, as before');
+    },
+
+    // T2: a reconnect (fix 7 keeps the player) clears the no-wait state: an item that comes on the
+    // new socket waits for its slot even with the next seq. Without the reconnect it follows at once.
+    async reconnect_clears_the_no_wait_state() {
+        const run = async (reconnect) => {
+            const page = createPage({ realPlayer: true });
+            const ws = await joinLive(page);
+            ws.serverMessage(clipFrame(page, { id: 'A', dur: 4, spokenAt: 0, ends: false, seq: 1 }));
+            await at(page, 20); // A is playing (18-22 s)
+            let socket = ws;
+            if (reconnect) {
+                ws.serverClose(1006);
+                await at(page, 22.5); // retried after 2 s
+                socket = page.socket;
+                check(socket !== ws, 'reconnect: a new socket');
+                socket.serverOpen();
+                socket.serverMessage(sessionInfo());
+                await flush();
+            }
+            await at(page, 23);
+            socket.serverMessage(clipFrame(page, { id: 'B', dur: 3, spokenAt: 8, ends: true, seq: 2 }));
+            await at(page, 60);
+            near(endAt(page, 'A'), 22, `${reconnect ? 'reconnect' : 'same socket'}: A played to its end`);
+            return startAt(page, 'B');
+        };
+        near(await run(false), 23, 'same socket: the continuation follows at once');
+        near(await run(true), 26, 'after a reconnect: it waits for its slot (8 + 18 s)');
+    },
+
+    // T3: a captions-only item (voice failed: data null) takes its place in the queue as a silent
+    // item: its caption shows at its slot, after the audio queued before it, never over a caption
+    // still playing; it lasts about 2.5 words a second and the timeline continues after it.
+    async captions_only_item_shows_at_its_slot() {
+        const page = createPage({ realPlayer: true });
+        const ws = await joinLive(page);
+        ws.serverMessage(clipFrame(page, { id: 'A', dur: 4, spokenAt: 0, ends: true, seq: 1 }));
+        ws.serverMessage(clipFrame(page, { id: 'B', dur: 4, spokenAt: 5, ends: true, seq: 2 }));
+        await at(page, 12);
+        ws.serverMessage(captionsOnlyFrame({ id: 'C', text: 'one two three four five six seven eight nine ten', spokenAt: 10, ends: true, seq: 3 }, page));
+        ws.serverMessage(clipFrame(page, { id: 'D', dur: 2, spokenAt: 16, ends: true, seq: 4 }));
+        await flush();
+        same(captionTexts(page), [], 'nothing shown before A\'s slot (C used to show at once)');
+        await at(page, 24);
+        same(page.el('teleprompterText').textContent, 'B.', 'B on stage while it plays');
+        await at(page, 27.9);
+        same(page.el('teleprompterText').textContent, 'B.', 'still B just before C\'s slot');
+        await at(page, 28);
+        same(page.el('teleprompterText').textContent, 'one two three four five six seven eight nine ten', 'C at its slot');
+        check(page.el('audioPlayingChip').classList.contains('hidden'), 'no "Speaking" chip during a captions-only item');
+        await at(page, 40);
+        near(startAt(page, 'C'), 28, 'C starts at its slot (10 + 18 s)');
+        near(endAt(page, 'C'), 32, 'C lasts 10 words / 2.5 words a second');
+        near(startAt(page, 'D'), 34, 'D at its own slot after C');
+        same(captionTexts(page), ['A.', 'B.', 'one two three four five six seven eight nine ten', 'D.'], 'transcript order');
+    },
+
+    // T3: a captions-only continuation follows the open sentence like a clip would; the next sentence
+    // then waits for its slot.
+    async captions_only_continuation_follows_its_sentence() {
+        const page = createPage({ realPlayer: true });
+        const ws = await joinLive(page);
+        ws.serverMessage(clipFrame(page, { id: 'A', dur: 4, spokenAt: 0, ends: false, seq: 1 }));
+        ws.serverMessage(captionsOnlyFrame({ id: 'S', text: 'and then it ended', spokenAt: 5, ends: true, seq: 2 }, page));
+        ws.serverMessage(clipFrame(page, { id: 'N', dur: 2, spokenAt: 9, ends: true, seq: 3 }));
+        await at(page, 40);
+        near(startAt(page, 'S'), endAt(page, 'A'), 'S follows A at once');
+        near(endAt(page, 'S'), 22 + 1.6, 'S lasts 4 words / 2.5 a second');
+        near(startAt(page, 'N'), 27, 'N waits for its slot');
+    },
+
+    // Captions only by choice: every caption shows as it arrives (unchanged), and turning it on shows
+    // what was still queued, captions-only items included, before the player stops.
+    async captions_only_mode_shows_captions_at_once() {
+        const page = createPage({ realPlayer: true, prefs: { captionsOnly: true } });
+        page.t0 = page.clock.now();
+        const ws = page.sockets[0];
+        ws.serverOpen();
+        ws.serverMessage(sessionInfo());
+        ws.serverMessage(clipFrame(page, { id: 'A', dur: 4, spokenAt: 0, ends: true, seq: 1 }));
+        ws.serverMessage(captionsOnlyFrame({ id: 'B', text: 'bee', spokenAt: 1, ends: true, seq: 2 }, page));
+        await flush();
+        same(captionTexts(page), ['A.', 'bee'], 'captions only: shown at once, in order');
+
+        const page2 = createPage({ realPlayer: true });
+        const ws2 = await joinLive(page2);
+        ws2.serverMessage(clipFrame(page2, { id: 'A', dur: 4, spokenAt: 0, ends: true, seq: 1 }));
+        ws2.serverMessage(captionsOnlyFrame({ id: 'B', text: 'bee', spokenAt: 1, ends: true, seq: 2 }, page2));
+        await at(page2, 19); // A playing, B queued
+        page2.el('captionsOnlyBtn').dispatch('click');
+        await flush();
+        same(captionTexts(page2), ['A.', 'bee'], 'turned on: the queued captions-only item is shown');
+        same(page2.player.getQueueCount(), 0, 'turned on: the player is stopped');
+    },
+
+    // A breath (250 ms) before a new sentence when running behind; none inside a sentence, and none
+    // added when the next sentence's slot is later anyway.
+    async breath_at_sentence_ends_only() {
+        const page = createPage({ realPlayer: true });
+        const ws = await joinLive(page);
+        ws.serverMessage(clipFrame(page, { id: 'P1', dur: 6, spokenAt: 0, ends: true, seq: 1 }));
+        ws.serverMessage(clipFrame(page, { id: 'P2', dur: 2, spokenAt: 1, ends: true, seq: 2 }));
+        ws.serverMessage(clipFrame(page, { id: 'P3', dur: 2, spokenAt: 2, ends: false, seq: 3 }));
+        ws.serverMessage(clipFrame(page, { id: 'P4', dur: 2, spokenAt: 3, ends: true, seq: 4 }));
+        await at(page, 4);
+        ws.serverMessage(clipFrame(page, { id: 'Q', dur: 2, spokenAt: 4, ends: true, seq: 5 }));
+        await at(page, 60);
+        ws.serverMessage(clipFrame(page, { id: 'R1', dur: 2, spokenAt: 42, ends: true, seq: 6 }));
+        ws.serverMessage(clipFrame(page, { id: 'R2', dur: 2, spokenAt: 44.5, ends: true, seq: 7 }));
+        ws.serverMessage(clipFrame(page, { id: 'R3', dur: 2, spokenAt: 46.6, ends: true, seq: 8 }));
+        await at(page, 90);
+        near(startAt(page, 'P2') - endAt(page, 'P1'), 0.25, 'behind: 250 ms between sentences');
+        near(startAt(page, 'P3') - endAt(page, 'P2'), 0.25, 'behind: 250 ms before a sentence that continues in P4');
+        near(startAt(page, 'P4') - endAt(page, 'P3'), 0, 'mid-sentence: no breath');
+        near(startAt(page, 'Q') - endAt(page, 'P4'), 0.25, 'behind: 250 ms again after P4\'s sentence end');
+        near(startAt(page, 'R1'), 60, 'on time: R1 at its slot');
+        near(startAt(page, 'R2'), 62.5, 'on time: R2 at its slot, 0.5 s after R1 ended (nothing added)');
+        near(startAt(page, 'R3'), 64.75, 'R3\'s slot (64.6 s) is 0.1 s after R2 ended: the breath makes it 0.25 s');
+    },
+
+    // The benchmark (tests/timeline_benchmark.py): plays each run's frames on the real page and
+    // reports when each item started and ended.
+    async replay() {
+        const runs = JSON.parse(fs.readFileSync(scenarioArg, 'utf8'));
+        result = { target_delay_s: null, runs: [] };
+        for (const run of runs) {
+            const page = createPage({ realPlayer: true });
+            const ws = page.sockets[0];
+            ws.serverOpen();
+            ws.serverMessage({ ...sessionInfo(), session: { ...sessionInfo().session, target_delay_s: run.target_delay_s } });
+            await flush();
+            page.el('audioUnlockBtn').dispatch('click');
+            await flush();
+            page.t0 = page.clock.now();
+            result.target_delay_s = page.sandbox.AudioUtils.computeTargetDelaySec();
+            const items = [...run.items].sort((a, b) => a.recv_s - b.recv_s);
+            for (const item of items) {
+                await at(page, item.recv_s);
+                const spec = { id: String(item.id), dur: item.dur_s, spokenAt: item.spoken_s, ends: item.ends, seq: item.seq,
+                               src: item.src ? item.src : undefined, text: item.text };
+                ws.serverMessage(item.captions_only ? captionsOnlyFrame(spec, page) : clipFrame(page, spec));
+            }
+            const lastRecv = items.length ? items[items.length - 1].recv_s : 0;
+            await at(page, lastRecv + 120); // long enough for the queue to play out
+            const rate = new Map(page.audio.plays.map((p) => [String(p.id), p.rate]));
+            result.runs.push(items.map((item) => {
+                const id = String(item.id);
+                return { id: item.id, start_s: startAt(page, id), end_s: endAt(page, id), rate: rate.has(id) ? rate.get(id) : null };
+            }));
+            pages.splice(pages.indexOf(page), 1);
+            page.problems.forEach((p) => failures.push(`page ${p}`));
+        }
+    },
+};
+
+// ---- helpers for the real-player scenarios ----
+
+// Joins a live room and unlocks audio; the page's time 0 (`at`) is now.
+async function joinLive(page) {
+    const ws = page.sockets[0];
+    ws.serverOpen();
+    ws.serverMessage(sessionInfo());
+    await flush();
+    page.el('audioUnlockBtn').dispatch('click');
+    await flush();
+    page.t0 = page.clock.now();
+    return ws;
+}
+
+// Moves the page's clock to `sec` seconds after joining. Frames sent before it are decoded first
+// (a fake decode takes no time on the clock).
+async function at(page, sec) {
+    await flush();
+    const target = page.t0 + Math.round(sec * 1000);
+    if (target > page.clock.now()) await page.clock.advance(target - page.clock.now());
+}
+
+const secondsOf = (page, ms) => (ms === null ? null : (ms - page.t0) / 1000);
+const startAt = (page, id) => secondsOf(page, page.startOf(id));
+const endAt = (page, id) => secondsOf(page, page.endOf(id));
+
+function near(actual, expected, message, tolerance = 0.002) {
+    check(typeof actual === 'number' && Math.abs(actual - expected) <= tolerance, `${message}: expected ${expected}, got ${actual}`);
+}
+
+function captionTexts(page) {
+    return page.el('transcriptFeed').children.map((entry) => {
+        const body = entry.children.find((c) => c.className.includes('transcript-translated-text'));
+        return body ? body.textContent : '';
+    });
+}
+
+// A server audio frame (JSON, base64 audio) for the real player: a clip of `dur` s whose speech began
+// at `spokenAt` s (sent as its age now, like the server's spoken_age_ms), so its slot is spokenAt + 18 s.
+function timing(page, { id, spokenAt, ends, seq, src }) {
+    const frame = {
+        original: id, speaker_name: 'Speaker', ends_sentence: ends,
+        spoken_age_ms: Math.round(page.clock.now() - (page.t0 + spokenAt * 1000)),
+    };
+    if (seq !== undefined && seq !== null) frame.seq = seq;
+    if (src) { frame.src_start_s = src[0]; frame.src_end_s = src[1]; }
+    return frame;
+}
+
+function clipFrame(page, spec) {
+    const clip = { id: spec.id, dur: spec.dur };
+    if (spec.undecodable) clip.undecodable = true;
+    return { type: 'audio', data: page.audio.clipBase64(clip), text: spec.text || `${spec.id}.`, ...timing(page, spec) };
+}
+
+function captionsOnlyFrame(spec, page) {
+    return { type: 'audio', data: null, text: spec.text, ...timing(page, spec) };
+}
 
 async function acceptThenRefuse(code, statusText, errorPart) {
     const label = `refused ${code}`;
@@ -877,5 +1216,5 @@ process.on('unhandledRejection', (err) => failures.push(`unhandled rejection: ${
         }
     }
     pages.forEach((page) => page.problems.forEach((p) => failures.push(`page ${p}`)));
-    process.stdout.write(JSON.stringify({ failures }));
+    process.stdout.write(JSON.stringify(result === null ? { failures } : { failures, result }));
 })();

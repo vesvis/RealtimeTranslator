@@ -538,13 +538,34 @@
         return null;
     }
 
+    // Timeline rules (review round 7 T1-T3; round 5 #5)
+    // A new sentence starts at least this long after the previous one ended, so a player running
+    // behind its slots still breathes between sentences (the trimmed clips keep only ~150 ms).
+    // Never inside a sentence.
+    const SENTENCE_BREATH_MS = 250;
+    // A captions-only item (its voice failed) holds its caption for about as long as its words
+    // would take to say, as a silent item on the timeline.
+    const CAPTION_WORDS_PER_SEC = 2.5;
+    const MIN_CAPTION_SEC = 1.0;
+
+    function _captionDurationSec(text) {
+        const words = String(text || '').trim().split(/\s+/).filter(Boolean).length;
+        return Math.max(MIN_CAPTION_SEC, words / CAPTION_WORDS_PER_SEC);
+    }
+
     /**
      * AdaptiveAudioPlayer:
      * - Decodes & trims dead MP3 leading/trailing padding into crisp natural breaths
      * - Schedules playout against a fixed monotonic spoken-at timeline (localSpokenAtMs + D,
      *   where D = ceiling + processing allowance) whenever spoken timestamps are present,
      *   replacing startup cushion and avoiding origin drift across mutes/reconnects
-     * - Never inserts artificial pauses mid-sentence (skipped wait is absorbed at the next sentence boundary)
+     * - Never inserts artificial pauses mid-sentence (skipped wait is absorbed at the next sentence boundary):
+     *   an item plays right after the one before it when that one left its sentence open and this is its
+     *   continuation (the server's next `seq`, from the same connection; see breakContinuity). A piece
+     *   that ends mid-sentence and whose continuation hasn't arrived starts late by the part of its
+     *   source span its audio doesn't fill, so it ends where its continuation is due (end-align)
+     * - Breathes SENTENCE_BREATH_MS between sentences when running behind
+     * - Plays captions-only items (enqueue with `silent: true`) as silent items on their slots
      * - Falls back to startup playout cushion + elastic inter-sentence breaths when timestamps are absent or D === 0
      * - Preloads the next chunk in a standby HTMLAudioElement for near-0ms gapless transitions
      * - Plays at pure 1.0x when on schedule (zero WSOLA slowdown) and nudges gently up to maxPlaybackRate
@@ -609,6 +630,9 @@
             this._isPlaying = false;
             this._currentItem = null;
             this._lastFinishedItem = null;
+            // Items enqueued in different epochs never continue each other (see breakContinuity)
+            this._continuityEpoch = 0;
+            this._silentTimer = null;   // ends the silent (captions-only) item now "playing"
             this._hasPlayedAny = false;
             this._unlocked = false;
             this._muted = false;
@@ -653,17 +677,28 @@
         }
 
         _bindAudioEvents() {
+            // A silent item uses no element: a late event from the clip before it must not end it.
+            const isCurrent = (idx) => idx === this._activeIdx && this._isPlaying && !this._currentItem?.silent;
             this._els.forEach((audioEl, idx) => {
                 if (!audioEl) return;
                 audioEl.addEventListener('ended', () => {
-                    if (idx !== this._activeIdx || !this._isPlaying) return;
+                    if (!isCurrent(idx)) return;
                     this._handleCurrentEnded();
                 });
                 audioEl.addEventListener('error', () => {
-                    if (idx !== this._activeIdx || !this._isPlaying) return;
+                    if (!isCurrent(idx)) return;
                     this._handleCurrentEnded();
                 });
             });
+        }
+
+        /**
+         * The listener's connection was replaced (a reconnect): items it missed meanwhile are gone, and a
+         * restarted room numbers its items from 1 again. Nothing enqueued from now on plays as the
+         * continuation of an item enqueued before; it waits for its own slot.
+         */
+        breakContinuity() {
+            this._continuityEpoch++;
         }
 
         async unlock() {
@@ -728,9 +763,17 @@
             return total;
         }
 
+        /**
+         * Queue a clip (audioPayload: Blob or base64) or, with meta.silent, a captions-only item (no
+         * audio; it holds meta.text's caption for about as long as the words take to say). meta.seq is
+         * the server's item number: an item continues the one before it only if its seq is the next.
+         */
         enqueue(audioPayload, meta = {}) {
             const enqueueNowMs = this._now();
-            const seq = this._pendingSeq++;
+            const order = this._pendingSeq++;
+            const epoch = this._continuityEpoch;
+            const silent = Boolean(meta.silent);
+            const itemSeq = Number.isInteger(meta.seq) ? meta.seq : null;
             const endsSentence = meta.endsSentence !== undefined ? Boolean(meta.endsSentence) : true;
             const srcStartSec = _toFiniteNumber(meta.srcStartSec);
             const srcEndSec = _toFiniteNumber(meta.srcEndSec);
@@ -740,23 +783,30 @@
             const localSpokenAtMs = explicitLocalSpokenAtMs !== null
                 ? explicitLocalSpokenAtMs
                 : (spokenAgeMs !== null ? enqueueNowMs - spokenAgeMs : null);
-            this._prepareItem(audioPayload, endsSentence).then((prepared) => {
-                if (seq < this._nextInsertSeq) return; // Discarded by stop() while decoding
-                this._staging.set(seq, {
+            const preparing = silent
+                ? Promise.resolve({ blob: null, durationSec: _captionDurationSec(meta.text), durationMeasured: false })
+                : this._prepareItem(audioPayload, endsSentence);
+            preparing.then((prepared) => {
+                if (order < this._nextInsertSeq) return; // Discarded by stop() while decoding
+                this._staging.set(order, {
                     ...meta,
                     endsSentence,
                     srcStartSec,
                     srcEndSec,
                     speakerGapSec,
                     localSpokenAtMs,
+                    seq: itemSeq,
+                    silent,
+                    epoch,
                     audioPayload,
                     blob: prepared.blob,
                     durationSec: prepared.durationSec,
+                    durationMeasured: prepared.durationMeasured,
                 });
                 this._flushStagingInOrder();
             }).catch(() => {
-                if (seq < this._nextInsertSeq) return; // Discarded by stop() while decoding
-                this._staging.set(seq, null);
+                if (order < this._nextInsertSeq) return; // Discarded by stop() while decoding
+                this._staging.set(order, null);
                 this._flushStagingInOrder();
             });
         }
@@ -782,14 +832,15 @@
                     const decoded = await this._decodeCtx.decodeAudioData(arrayBuf.slice(0));
                     const trimmed = _trimSilenceFromAudioBuffer(decoded, endsSentence);
                     if (trimmed.blob) {
-                        return trimmed;
+                        return { ...trimmed, durationMeasured: true };
                     }
-                    return { blob: rawBlob, durationSec: decoded.duration || 4.0 };
+                    return { blob: rawBlob, durationSec: decoded.duration || 4.0, durationMeasured: Boolean(decoded.duration) };
                 } catch {
                     // Fall back cleanly to original MP3 blob if Web Audio decode isn't available
                 }
             }
-            return { blob: rawBlob, durationSec: 4.0 };
+            // A guessed duration: good enough for queue estimates, not for end-align
+            return { blob: rawBlob, durationSec: 4.0, durationMeasured: false };
         }
 
         _flushStagingInOrder() {
@@ -826,17 +877,54 @@
             return this._targetDelaySec > 0 && Number.isFinite(item?.localSpokenAtMs);
         }
 
+        /**
+         * True when `item` is the next piece of the sentence `prev` left open, so it plays right after it
+         * (no wait for its slot). With the server's item numbers that needs the very next seq: a skipped
+         * number means something in between never arrived (a lost chunk, a filler, an empty reply, a
+         * host reconnect), and the item waits for its own slot. Items from different connections never
+         * continue each other (breakContinuity). Without numbers (an older server, Personal, Compare)
+         * any item after an open sentence continues it, as before.
+         */
+        _continues(item, prev) {
+            if (!item || !prev || prev.endsSentence) return false;
+            if (item.epoch !== prev.epoch) return false;
+            const itemHasSeq = Number.isInteger(item.seq);
+            const prevHasSeq = Number.isInteger(prev.seq);
+            if (itemHasSeq && prevHasSeq) return item.seq === prev.seq + 1;
+            return !itemHasSeq && !prevHasSeq;
+        }
+
+        // How much later than its slot a piece that ends mid-sentence starts so that it ends where its
+        // continuation is due: the part of its source span its (measured) audio doesn't fill.
+        _endAlignMs(item) {
+            if (!item.durationMeasured || !Number.isFinite(item.srcStartSec) || !Number.isFinite(item.srcEndSec)) return 0;
+            const shortfallSec = (item.srcEndSec - item.srcStartSec) - item.durationSec;
+            return shortfallSec > 0 ? shortfallSec * 1000 : 0;
+        }
+
         _computeTimelineWaitMs(item, finishedItem = null, nowMs = this._now()) {
             if (!this._isTimelineItem(item)) return null;
             // Mid-sentence guard: zero artificial pause mid-sentence; skipped wait is absorbed
             // automatically at the next sentence boundary via the next item's own slot.
-            if (finishedItem && !finishedItem.endsSentence) {
+            if (this._continues(item, finishedItem)) {
                 return 0;
             }
             const dMs = this._targetDelaySec * 1000;
             const slotMs = item.localSpokenAtMs + dMs;
-            const minBreathMs = 0; // Trimmed WAV already carries ~130ms sentence trail + ~20ms lead
-            const desiredStartMs = Math.max(slotMs, nowMs + minBreathMs);
+            let desiredStartMs = slotMs;
+            // End-align (T1): a piece that ends mid-sentence, on time, whose continuation hasn't arrived.
+            // Its audio is shorter than its source, so at its slot it would end early and the player would
+            // wait mid-sentence for the continuation; the shortfall goes before the piece instead (where a
+            // pause sounds natural). A piece already at or past its slot is never held back.
+            if (!item.endsSentence && nowMs < slotMs) {
+                const idx = this._queue.indexOf(item);
+                const next = idx >= 0 ? this._queue[idx + 1] : undefined;
+                if (!this._continues(next, item)) desiredStartMs = slotMs + this._endAlignMs(item);
+            }
+            // A breath between sentences, also when running behind (only after a sentence end).
+            if (finishedItem && finishedItem.endsSentence && Number.isFinite(this._lastPlayedEndedAt)) {
+                desiredStartMs = Math.max(desiredStartMs, this._lastPlayedEndedAt + SENTENCE_BREATH_MS);
+            }
             const rawWaitMs = Math.max(0, desiredStartMs - nowMs);
             const sanityCapMs = (this._targetDelaySec + 10.0) * 1000;
             return Math.min(rawWaitMs, sanityCapMs);
@@ -1050,6 +1138,11 @@
             this._isPlaying = true;
             this._currentItem = item;
 
+            if (item.silent) {
+                this._playSilent(item);
+                return;
+            }
+
             const standbyIdx = 1 - this._activeIdx;
             let targetIdx = this._activeIdx;
             if (this._preloadedItem === item && this._urls[standbyIdx]) {
@@ -1103,6 +1196,26 @@
                         this._handleCurrentEnded();
                     }
                 });
+            }
+        }
+
+        // A captions-only item: its caption shows (onItemStart) and it "plays" for its estimated duration,
+        // at the same rate a clip would, without touching the audio elements.
+        _playSilent(item) {
+            this._hasPlayedAny = true;
+            const rate = this._computePlaybackRate(item);
+            this._onItemStart?.(item);
+            this._preloadNext();
+            this._silentTimer = setTimeout(() => {
+                this._silentTimer = null;
+                if (this._isPlaying && this._currentItem === item) this._handleCurrentEnded();
+            }, Math.round((item.durationSec * 1000) / (rate || 1)));
+        }
+
+        _clearSilentTimer() {
+            if (this._silentTimer !== null) {
+                clearTimeout(this._silentTimer);
+                this._silentTimer = null;
             }
         }
 
@@ -1175,6 +1288,7 @@
         stop({ resetCushion = true } = {}) {
             this._clearCushionTimer();
             this._clearBreathTimer();
+            this._clearSilentTimer();
             this._onBufferingChange?.(false);
             this._queue = [];
             this._staging.clear();
