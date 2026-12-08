@@ -2,7 +2,8 @@
 // The host page's broadcast lifecycle: static/js/host-page.js runs unchanged in a fake browser
 // (tests/host_page_env.js) with a fake clock, fake sockets the test answers as the server (also
 // accept-then-close), a fake recorder whose first blob carries the WebM header, and visibility
-// changes with background-tab timer throttling. Run by tests/test_host_lifecycle.py.
+// changes with background-tab timer throttling; also the server's auto-pause and broadcast cap
+// (fix 23). Run by tests/test_host_lifecycle.py.
 //
 // Usage: node --experimental-vm-modules host_lifecycle_harness.js <path to host-page.js> <scenario>
 // Prints {"failures": [...]} as JSON; an empty list means the scenario passed.
@@ -22,6 +23,12 @@ const SEGMENT_WARNING = 'A segment could not be translated; translation continue
 const ROOM_CAP = 'You already have 5 rooms in use (a broadcast or listeners in each), the most one account can hold. '
     + 'Keep using one of them, or wait until its listeners leave, then try again.';
 const LOGIN_UNAVAILABLE = 'The sign-in check is unavailable right now. Try again in a moment.';
+// Fix 23: the pause banner, server.py's cap message (broadcast_ended_message) and a Resume refused by the
+// speech-recognition service.
+const PAUSE_TEXT = 'Paused after 15 minutes without speech, to save your speech-recognition minutes. Press Resume to go on.';
+const RESUMED = 'Resumed — listeners can hear you again.';
+const CAP_TEXT = 'The broadcast ended after 6 hours, the longest one broadcast can run. Press Start broadcast to begin a new one.';
+const STT_KEY_ERROR = 'Speech recognition (Deepgram) rejected the API key. Check the key in Settings.';
 
 // The socket's audio starts with one WebM header, from one recorder, and has no other header.
 function headerFirst(t, socket, label) {
@@ -379,6 +386,172 @@ const scenarios = {
         await page.startClick(); // Start again hides the error
         t.check(!page.errorShown(), 'the error banner is gone');
         t.same(sr().error, '', 'cleared when the banner hides');
+    },
+
+    // ---- Auto-pause and the broadcast cap (review fix 23) ----
+
+    // The server pauses the room after 15 minutes without speech: the banner with Resume, no recorder
+    // and no audio (pings still answered: no reconnect); Resume sends `resume`, and "resumed" starts a
+    // new recorder whose first blob is the WebM header the new speech-recognition stream needs.
+    async auto_pause_banner_and_resume_restart_the_recorder_header_first(t) {
+        const page = await t.load(pagePath);
+        const s1 = await page.goLive();
+        await page.clock.advance(1000);
+        headerFirst(t, s1, 'before the pause');
+        t.check(!page.pauseBannerShown(), 'no pause banner while on air');
+        t.same(s1.config().reconnect, false, 'Start sends reconnect: false');
+
+        s1.serverMessage({ type: 'auto_paused', reason: 'no_speech', after_s: 900 });
+        await flush();
+        t.check(page.pauseBannerShown(), 'the pause banner is shown');
+        t.same(page.el('pauseText').textContent, PAUSE_TEXT, 'the pause text');
+        t.same(page.el('srPause').textContent, PAUSE_TEXT, 'told to screen readers (polite)');
+        t.same(page.status(), 'Paused', 'status');
+        t.check(!page.el('resumeBtn').disabled, 'Resume is enabled');
+        t.same(page.recorders.map((r) => r.state), ['inactive'], 'the recorder is stopped');
+        const sentAtPause = s1.audio().length;
+        await page.clock.advance(15 * 60000);
+        t.same(s1.audio().length, sentAtPause, 'no audio while paused (not even the stopped recorder\'s last blob)');
+        t.same(page.sockets.length, 1, 'pings answered: no reconnect while paused');
+        t.check(s1.pings() >= 40, `pings went on (${s1.pings()})`);
+        t.check(!s1.closedByPage(), 'the socket stays open');
+
+        await page.click('resumeBtn');
+        await page.click('resumeBtn'); // a second press while the first is pending sends nothing
+        t.same(s1.messages().filter((m) => m.type === 'resume'), [{ type: 'resume' }], 'one resume sent');
+        t.check(page.el('resumeBtn').disabled, 'Resume is disabled while pending');
+        t.same(page.el('resumeBtn').textContent, 'Resuming...', 'pending label');
+        t.same(page.recorders.length, 1, 'no recorder before the server answers');
+
+        s1.serverMessage({ type: 'resumed' });
+        await flush();
+        t.check(!page.pauseBannerShown(), 'the banner is gone');
+        t.same(page.el('srPause').textContent, '', 'the live region is cleared');
+        t.same(page.status(), 'On air', 'on air again');
+        t.same(page.toast(), RESUMED, 'resumed toast');
+        await page.clock.advance(1000);
+        const afterResume = s1.audio().slice(sentAtPause);
+        t.check(afterResume.length > 0, 'audio flows after Resume');
+        t.check(afterResume.length > 0 && afterResume[0].header && afterResume[0].recorder === 2,
+            'the new stream starts with the new recorder\'s WebM header');
+        t.same(afterResume.filter((b) => b.header).length, 1, 'one header after Resume');
+        t.same(new Set(afterResume.map((b) => b.recorder)).size, 1, 'one recorder after Resume');
+        t.same(page.recorders.length, 2, 'one recorder per speech-recognition stream');
+    },
+
+    // A reconnect while paused stays paused: config says reconnect: true, the server's "ready" says
+    // paused (then auto_paused), no recorder starts. Muted at Resume, the recorder waits for unmute.
+    async reconnect_while_paused_stays_paused(t) {
+        const page = await t.load(pagePath);
+        const s1 = await page.goLive();
+        await page.clock.advance(500);
+        s1.serverMessage({ type: 'auto_paused', reason: 'no_speech', after_s: 900 });
+        await flush();
+        s1.serverClose(1006);
+        await flush();
+        t.same(page.status(), 'Reconnecting...', 'reconnecting');
+        t.check(page.pauseBannerShown(), 'the pause banner stays while reconnecting');
+        t.check(page.el('resumeBtn').disabled, 'Resume waits for the socket');
+        await page.clock.advance(1000);
+        const s2 = page.socket;
+        t.check(s2 !== s1, 'a new socket');
+        s2.serverOpen();
+        t.same(s2.config().reconnect, true, 'an automatic reconnect sends reconnect: true');
+        s2.serverMessage({ type: 'ready', session_id: '123456', listener_count: 3, paused: true });
+        s2.serverMessage({ type: 'auto_paused', reason: 'no_speech', after_s: 900 });
+        await flush();
+        t.same(page.status(), 'Paused', 'still paused after the reconnect');
+        t.check(page.pauseBannerShown(), 'the banner is shown');
+        t.check(!page.el('resumeBtn').disabled, 'Resume is enabled on the new socket');
+        t.same(page.toast(), 'Reconnected. The broadcast is still paused.', 'the reconnect toast says so');
+        t.same(page.recorders.length, 1, 'no recorder for a paused room');
+        await page.clock.advance(60000);
+        t.same(s2.audio().length, 0, 'no audio on the new socket while paused');
+        t.same(page.sockets.length, 2, 'no further reconnect');
+
+        await page.toggleMute();
+        await page.toggleMute(); // mute and unmute while paused: nothing starts
+        await page.clock.advance(2000);
+        t.same(page.recorders.length, 1, 'unmute while paused starts no recorder');
+        t.same(s2.audio().length, 0, 'and sends nothing');
+        t.same(page.status(), 'Paused', 'still paused');
+        await page.toggleMute(); // muted when Resume is pressed
+        await page.click('resumeBtn');
+        t.same(s2.messages().filter((m) => m.type === 'resume').length, 1, 'resume sent on the new socket');
+        s2.serverMessage({ type: 'resumed' });
+        await flush();
+        t.same(page.status(), 'Mic muted', 'resumed, muted');
+        await page.clock.advance(2000);
+        t.same(s2.audio().length, 0, 'muted: nothing sent');
+        t.same(page.recorders.length, 1, 'the recorder waits for unmute');
+        await page.toggleMute();
+        await page.clock.advance(1000);
+        headerFirst(t, s2, 'after Resume and unmute');
+        t.same(page.status(), 'On air', 'on air');
+    },
+
+    // Resume can't reopen speech recognition (key, credit): the error is shown, the room stays paused,
+    // nothing reconnects, and Resume can be pressed again.
+    async resume_failure_stays_paused(t) {
+        const page = await t.load(pagePath);
+        const s1 = await page.goLive();
+        s1.serverMessage({ type: 'auto_paused', reason: 'no_speech', after_s: 20 });
+        await flush();
+        t.check(page.el('pauseText').textContent.startsWith('Paused after 20 seconds without speech'), 'the server\'s limit is shown');
+        await page.click('resumeBtn');
+        s1.serverMessage({ type: 'error', code: 'stt_unavailable', message: STT_KEY_ERROR });
+        await flush();
+        t.check(page.errorShown() && page.errorText() === STT_KEY_ERROR, 'the error is shown');
+        t.check(!page.el('errorSettingsLink').classList.contains('hidden'), 'with the Settings link');
+        t.same(page.status(), 'Paused', 'still paused');
+        t.check(page.pauseBannerShown(), 'the banner stays');
+        t.check(!page.el('resumeBtn').disabled, 'Resume can be pressed again');
+        await page.clock.advance(120000);
+        t.same(page.sockets.length, 1, 'no reconnect');
+        t.check(!s1.closedByPage(), 'the socket stays open');
+        t.same(page.recorders.length, 1, 'no recorder');
+
+        await page.click('resumeBtn');
+        t.check(!page.errorShown(), 'the error goes with the next Resume');
+        t.same(s1.messages().filter((m) => m.type === 'resume').length, 2, 'a second resume');
+        s1.serverMessage({ type: 'resumed' });
+        await flush();
+        await page.clock.advance(1000);
+        t.same(page.status(), 'On air', 'on air');
+        t.same(page.recorders.length, 2, 'a new recorder');
+    },
+
+    // The 6 h cap: a final message, no reconnect, the wake lock released; Start begins a new broadcast
+    // (reconnect: false). A 4410 close alone (the message was missed) is final too.
+    async broadcast_cap_is_final_and_start_begins_a_new_one(t) {
+        const page = await t.load(pagePath);
+        const s1 = await page.goLive();
+        s1.serverMessage({ type: 'broadcast_ended', reason: 'max_duration', after_s: 21600, message: CAP_TEXT });
+        s1.serverClose(4410);
+        await flush();
+        t.same(page.status(), 'Standby', 'stopped');
+        t.check(page.errorShown() && page.errorText() === CAP_TEXT, `the server's message is shown: ${page.errorText()}`);
+        t.check(!page.reconnectButtonShown(), 'no Reconnect button');
+        t.check(page.wakeLock.sentinels.every((s) => s.released), 'the wake lock is released');
+        await page.clock.advance(5 * 60000);
+        t.same(page.sockets.length, 1, 'no reconnect');
+
+        const s2 = await page.goLive();
+        t.same(s2.config().reconnect, false, 'Start: a new broadcast');
+        t.same(page.status(), 'On air', 'live again');
+        t.check(!page.errorShown(), 'the message is gone');
+
+        s2.serverClose(1006); // dropped, and the reconnect is refused at the cap
+        await page.clock.advance(1000);
+        const s3 = page.socket;
+        s3.serverOpen();
+        t.same(s3.config().reconnect, true, 'the reconnect continues the broadcast');
+        s3.serverClose(4410);
+        await flush();
+        t.same(page.status(), 'Standby', '4410 is final');
+        t.check(page.errorText().includes('The broadcast ended'), `the end is shown: ${page.errorText()}`);
+        await page.clock.advance(5 * 60000);
+        t.same(page.sockets.length, 3, 'no attempt after 4410');
     },
 };
 

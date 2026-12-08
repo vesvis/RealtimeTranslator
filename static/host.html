@@ -529,6 +529,12 @@
                     <span id="reconnectText">Reconnecting — listeners can't hear you.</span>
                 </div>
 
+                <!-- The server auto-paused the room after a stretch without speech (speech recognition closed): Resume reopens it -->
+                <div id="pauseBanner" class="banner banner-warning">
+                    <span id="pauseText"></span>
+                    <button type="button" id="resumeBtn" class="btn btn-primary btn-sm">Resume</button>
+                </div>
+
                 <!-- Translation / voice stopped (no credit, key rejected): stays until the server reports it works again -->
                 <div id="serviceBanner" class="banner banner-warning">
                     <span id="serviceText"></span>
@@ -764,8 +770,9 @@
 
     <!-- Screen-reader announcements: the banners above are display:none until shown, and a live
          region inside them often isn't announced. These stay rendered (visually hidden) and get the
-         banners' text from host-page.js: polite for the reconnect notice, assertive for errors. -->
+         banners' text from host-page.js: polite for the reconnect and pause notices, assertive for errors. -->
     <div id="srReconnect" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="srPause" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
     <div id="srService" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
     <div id="srError" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
 

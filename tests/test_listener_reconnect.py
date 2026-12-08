@@ -67,7 +67,8 @@ class ListenerReconnectTest(unittest.TestCase):
                 self.run_scenario(name)
 
     def test_terminal_close_stops_playback_and_releases_wake_lock(self) -> None:
-        for name in ("terminal_4004", "terminal_4000", "terminal_4403"):
+        # 4410: the room ended because its host was gone for SESSION_IDLE_TTL_SECONDS (fix 23).
+        for name in ("terminal_4004", "terminal_4000", "terminal_4403", "terminal_4410"):
             with self.subTest(name):
                 self.run_scenario(name)
 
@@ -113,6 +114,16 @@ class ListenerReconnectTest(unittest.TestCase):
 
     def test_host_pause_keeps_buffered_audio(self) -> None:
         self.run_scenario("paused_keeps_buffered_audio")
+
+    # Fix 23: the server's auto-pause and the broadcast's end at its time limit.
+    def test_auto_pause_shows_the_waiting_state_without_reconnecting(self) -> None:
+        self.run_scenario("auto_paused_waits_then_goes_live")
+
+    def test_broadcast_ended_status_is_final_until_a_new_broadcast(self) -> None:
+        self.run_scenario("broadcast_ended_status")
+
+    def test_resume_and_end_keep_the_player_and_lag_reports_clean(self) -> None:
+        self.run_scenario("resume_and_end_keep_the_player_and_lag_reports_clean")
 
     def test_leaving_stops_playback_and_all_timers(self) -> None:
         self.run_scenario("leave_stops_everything")
@@ -206,8 +217,8 @@ class LiveRegionMarkupTest(unittest.TestCase):
     def test_host_page(self) -> None:
         self.check_page(
             HOST_HTML, HOST_PAGE_JS,
-            {"srReconnect": "status", "srService": "alert", "srError": "alert"},
-            ("errorBanner", "reconnectBanner", "serviceBanner"),
+            {"srReconnect": "status", "srPause": "status", "srService": "alert", "srError": "alert"},
+            ("errorBanner", "reconnectBanner", "pauseBanner", "serviceBanner"),
         )
 
 

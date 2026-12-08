@@ -50,10 +50,14 @@
     const LAG_REPORT_INTERVAL_MS = 30000;
     let lagReportInterval = null;
     let queueDropLogged = false;
-    // Closes that end the visit: 4000 (invalid code), 4004 (room not found) and 4403 (the server
-    // refused this page's origin). They stop playback and release the wake lock; every other close
-    // is retried and keeps both.
-    const TERMINAL_CLOSE_CODES = new Set([4000, 4004, 4403]);
+    // Closes that end the visit: 4000 (invalid code), 4004 (room not found), 4403 (the server
+    // refused this page's origin) and 4410 (the broadcast ended: its host has been gone for an hour).
+    // They stop playback and release the wake lock; every other close is retried and keeps both.
+    const BROADCAST_ENDED_CLOSE_CODE = 4410;
+    const TERMINAL_CLOSE_CODES = new Set([4000, 4004, 4403, BROADCAST_ENDED_CLOSE_CODE]);
+    // The room's broadcast ended at its time limit (a status with `ended`) and no new one has gone live
+    // since: the socket stays open, but the screen may sleep (no wake lock).
+    let broadcastEnded = false;
     let wakeLockSentinel = null;
     let wakeLockPending = false;
     // False once the visit has ended: the listener left, or a terminal close. Nothing reopens the
@@ -553,6 +557,7 @@
         const ws = new WebSocket(wsUrl);
         ws.binaryType = 'arraybuffer';
         websocket = ws;
+        broadcastEnded = false; // the server says so again if it still is
         startHeartbeat(ws);
         // The player is kept across a reconnect (its audio plays on), but what this socket brings never
         // continues what the old one did: frames sent in between are lost, so no item skips its slot as
@@ -616,12 +621,25 @@
             } else if (data.type === 'status') {
                 isSessionLive = Boolean(data.is_live);
                 clearServiceNotices();
-                if (!isSessionLive) {
+                if (data.ended) {
+                    // The broadcast reached its time limit. The socket stays open: audio already here
+                    // plays out, and a new broadcast in this room goes live on this page (a live status).
+                    // The screen may sleep now (the wake lock comes back with the next live broadcast).
+                    broadcastEnded = true;
+                    setStatus('offline', 'Broadcast ended');
+                    showInfo(data.message || 'The broadcast has ended.');
+                    el.audioPlayingChip.classList.add('hidden');
+                    releaseWakeLock();
+                } else if (!isSessionLive) {
                     setStatus('connecting', data.message || 'Host paused — waiting');
                     el.audioPlayingChip.classList.add('hidden');
                 } else {
                     hideBanners();
                     setStatus('live', 'Live');
+                    if (broadcastEnded) {
+                        broadcastEnded = false;
+                        requestWakeLock();
+                    }
                 }
             }
         };
@@ -652,7 +670,10 @@
 
         if (terminal) {
             shouldReconnect = false; // only the user reopens it now (Retry, another code, a reload)
-            if (code === 4000) {
+            if (code === BROADCAST_ENDED_CLOSE_CODE) {
+                setStatus('offline', 'Broadcast ended');
+                showInfo('The broadcast has ended.');
+            } else if (code === 4000) {
                 setStatus('offline', 'Invalid code');
                 showError('This room link is not valid. Enter the 6-digit code shared by your speaker.');
             } else if (code === 4004) {
@@ -978,11 +999,11 @@
     // so the visit may have ended while the request was pending: the lock is then let go at once.
     // A retried close keeps it, like the buffered audio.
     async function requestWakeLock() {
-        if (!('wakeLock' in navigator) || wakeLockSentinel || wakeLockPending) return;
+        if (!('wakeLock' in navigator) || wakeLockSentinel || wakeLockPending || broadcastEnded) return;
         wakeLockPending = true;
         try {
             const sentinel = await navigator.wakeLock.request('screen');
-            if (!shouldReconnect) {
+            if (!shouldReconnect || broadcastEnded) {
                 sentinel.release().catch(() => {});
                 return;
             }

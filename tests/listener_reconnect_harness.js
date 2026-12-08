@@ -383,6 +383,9 @@ function sessionInfo() {
 }
 
 const PAUSED = 'The speaker has paused or ended the session.';
+// server.py AUTO_PAUSED_LISTENER_STATUS and BROADCAST_ENDED_LISTENER_STATUS (fix 23)
+const AUTO_PAUSED = 'Host paused — waiting';
+const ENDED = 'The broadcast has ended.';
 const RETRY_2S = 'Connection dropped. Reconnecting in 2s...';
 const OFFLINE = 'Offline — waiting for network';
 
@@ -1259,6 +1262,105 @@ const scenarios = {
         same(locked.sockets[0].sent.filter((m) => m !== 'ping'), [], 'no report before audio is unlocked');
     },
 
+    // ---- Auto-pause and the broadcast's end (review fix 23) ----
+
+    // The server's auto-pause: the existing waiting state, audio already here plays on, the socket and
+    // the wake lock stay (pongs keep the watchdog quiet), and the live status brings "Live" back.
+    async auto_paused_waits_then_goes_live() {
+        const page = createPage();
+        const ws = await joinAndBuffer(page);
+        ws.serverMessage({ type: 'status', is_live: false, message: AUTO_PAUSED });
+        await flush();
+        same(page.status(), AUTO_PAUSED, 'paused: status');
+        same(page.player.stopCalls, 0, 'paused: player.stop() calls');
+        same(page.queueTexts(), ['Two.', 'Three.'], 'paused: queued sentences');
+        check(page.el('audioPlayingChip').classList.contains('hidden'), 'paused: playing chip hidden');
+        await page.clock.advance(20 * 60000);
+        same(page.sockets.length, 1, 'paused: no reconnect in 20 minutes');
+        same(page.wakeLock.held(), 1, 'paused: wake lock kept');
+        ws.serverMessage({ type: 'status', is_live: true });
+        await flush();
+        same(page.status(), 'Live', 'resumed: status');
+        same(page.info(), '', 'resumed: no banner');
+    },
+
+    // The broadcast reached its time limit: "Broadcast ended" (status and banner), the socket stays
+    // open and nothing reconnects, audio already here plays out, the screen may sleep. A new broadcast
+    // in the room goes live on the same socket and takes the wake lock again.
+    async broadcast_ended_status() {
+        const page = createPage();
+        const ws = await joinAndBuffer(page);
+        ws.serverMessage({ type: 'status', is_live: false, ended: true, message: ENDED });
+        await flush();
+        same(page.status(), 'Broadcast ended', 'ended: status');
+        same(page.info(), ENDED, 'ended: banner');
+        same(page.sr().info, ENDED, 'ended: told to screen readers');
+        same(page.error(), '', 'ended: not an error');
+        same(page.player.stopCalls, 0, 'ended: player.stop() calls');
+        same(page.queueTexts(), ['Two.', 'Three.'], 'ended: queued audio plays out');
+        same(page.wakeLock.held(), 0, 'ended: wake lock released');
+        ws.serverMessage(audio('Late.')); // a translation still in flight at the end
+        await flush();
+        same(page.queueTexts(), ['Two.', 'Three.', 'Late.'], 'ended: a late clip still plays');
+        same(page.status(), 'Broadcast ended', 'ended: a clip does not say "Live"');
+        await page.setVisibility('hidden');
+        await page.setVisibility('visible');
+        same(page.wakeLock.held(), 0, 'ended: no wake lock on return to the page');
+        await page.clock.advance(10 * 60000);
+        same(page.sockets.length, 1, 'ended: no reconnect');
+        same(page.status(), 'Broadcast ended', 'ended: status after 10 minutes');
+
+        ws.serverMessage(sessionInfo());
+        ws.serverMessage({ type: 'status', is_live: true });
+        await flush();
+        same(page.status(), 'Live', 'a new broadcast: status');
+        same(page.info(), '', 'a new broadcast: no banner');
+        same(page.wakeLock.held(), 1, 'a new broadcast: wake lock taken again');
+    },
+
+    // The room ended because its host has been gone for an hour: close 4410, final, no retry loop.
+    async terminal_4410() {
+        const page = await terminalClose(4410, 'Broadcast ended');
+        same(page.info(), ENDED, 'close 4410: banner');
+        same(page.sr().info, ENDED, 'close 4410: told to screen readers');
+        same(page.error(), '', 'close 4410: not an error');
+    },
+
+    // Fixes 21/21b after a pause: the first item after Resume (the server skipped a seq) waits for its
+    // own slot instead of playing as the paused sentence's continuation; lag reports go on while the
+    // ended broadcast's socket is open and stop at its close, with no error.
+    async resume_and_end_keep_the_player_and_lag_reports_clean() {
+        const run = async (seqAfterResume) => {
+            const page = createPage({ realPlayer: true });
+            const ws = await joinLive(page);
+            ws.serverMessage(clipFrame(page, { id: 'A', dur: 4, spokenAt: 0, ends: false, seq: 1 }));
+            await at(page, 5);
+            ws.serverMessage({ type: 'status', is_live: false, message: AUTO_PAUSED });
+            await at(page, 30);
+            ws.serverMessage({ type: 'status', is_live: true });
+            await at(page, 45);
+            ws.serverMessage(clipFrame(page, { id: 'B', dur: 3, spokenAt: 40, ends: true, seq: seqAfterResume }));
+            await at(page, 70);
+            near(startAt(page, 'A'), 18, 'A plays at its slot through the pause');
+            return { page, ws, b: startAt(page, 'B') };
+        };
+        near((await run(2)).b, 45, 'without the skipped seq, B would play at once as A\'s continuation');
+        const { page, ws } = await run(3);
+        near(startAt(page, 'B'), 58, 'after Resume (seq skipped): B waits for its slot (40 + 18 s)');
+        same(page.status(), 'Live', 'live after Resume');
+
+        const lagSent = () => ws.sent.filter((m) => typeof m === 'string' && m.startsWith('{'))
+            .map((m) => JSON.parse(m)).filter((m) => m.type === 'lag');
+        ws.serverMessage({ type: 'status', is_live: false, ended: true, message: ENDED });
+        const atEnd = lagSent().length;
+        await at(page, 130);
+        same(lagSent().length, atEnd + 2, 'lag reports go on while the socket is open');
+        ws.serverClose(4410);
+        await at(page, 300);
+        same(lagSent().length, atEnd + 2, 'none after the close');
+        same(page.status(), 'Broadcast ended', 'ended');
+    },
+
     // The benchmark (tests/timeline_benchmark.py): plays each run's frames on the real page and
     // reports when each item started and ended, and the page's lag reports.
     async replay() {
@@ -1451,6 +1553,7 @@ async function terminalClose(code, statusText) {
     page.fireWindow('online');
     await page.setVisibility('visible');
     same(page.sockets.length, 1, `close ${code}: sockets after waiting, online and visibilitychange`);
+    return page;
 }
 
 process.on('unhandledRejection', (err) => failures.push(`unhandled rejection: ${err && err.stack ? err.stack : err}`));

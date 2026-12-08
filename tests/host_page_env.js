@@ -534,6 +534,7 @@ async function loadHostPage(pagePath, options = {}) {
         errorText: () => el('errorText').textContent,
         reconnectButtonShown: () => !el('reconnectBtn').classList.contains('hidden'),
         reconnectBannerShown: () => el('reconnectBanner').classList.contains('show'),
+        pauseBannerShown: () => el('pauseBanner').classList.contains('show'),
         serviceText: () => (el('serviceBanner').classList.contains('show') ? el('serviceText').textContent : ''),
         toast: () => (el('toast').classList.contains('show') ? el('toast').textContent : ''),
         // What the host sees in the transcript, top to bottom.

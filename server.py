@@ -126,7 +126,19 @@ TRANSLATION_TIMEOUT_S = 7.0
 CARRY_MAX_WORDS = 40
 CARRY_MAX_SPEECH_S = 15.0
 CARRY_MAX_AGE_S = 15.0
+# A room with no host for this long ends (_cleanup_expired_sessions); with listeners still in, they are
+# told the broadcast ended (end_room_without_host).
 SESSION_IDLE_TTL_SECONDS = _int_env("SESSION_IDLE_TTL_SECONDS", 3600)
+# A forgotten broadcast bills speech recognition for every minute the host's audio streams, speech or not
+# (owner decision, review round 7 C2). After AUTO_PAUSE_SILENCE_S without recognised speech the room
+# auto-pauses (speech recognition closed, audio dropped) until the host presses Resume; a broadcast ends
+# MAX_BROADCAST_S after its Start, however often the host page reconnected or another tab took it over.
+AUTO_PAUSE_SILENCE_S = _int_env("AUTO_PAUSE_SILENCE_S", 900)
+MAX_BROADCAST_S = _int_env("MAX_BROADCAST_S", 21600)
+BROADCAST_LIMITS_TICK_S = 1.0  # how often a host connection checks both
+# Close code for a broadcast that ended (the cap, for the host; a room whose host is gone, for listeners).
+# host-page.js and listener.js treat it as final, like HTTP 410 Gone.
+BROADCAST_ENDED_CLOSE_CODE = 4410
 SESSION_CODE_COOLDOWN_SECONDS = _int_env("SESSION_CODE_COOLDOWN_SECONDS", 1800)
 MAX_PENDING_SESSIONS_PER_HOST = _int_env("MAX_PENDING_SESSIONS_PER_HOST", 5)
 # Rooms one owner (signed-in user, or IP with login off) may hold, live or not. A room with a listener is
@@ -1033,6 +1045,23 @@ def has_minimum_content(text: str) -> bool:
     return True
 
 
+_REPEATED_CHAR_RE = re.compile(r"(.)\1+")
+# The fillers with each run of one letter cut to one, so "eee", "ııı" and "hmmm" are fillers too.
+_FILLER_SOUNDS = frozenset(_REPEATED_CHAR_RE.sub(r"\1", f) for f in _FILLER_INTERJECTIONS)
+
+
+def is_recognised_speech(text: str) -> bool:
+    """A final transcript that counts as speech for the auto-pause (AUTO_PAUSE_SILENCE_S): content beyond
+    punctuation and fillers. Unlike has_minimum_content (the buffer's rule, kept in parity with JS), a
+    run of fillers ("ıı ee", "eee") doesn't count either: a noisy hall must not keep a forgotten broadcast going."""
+    if not has_minimum_content(text):
+        return False
+    if _NO_SPACE_SCRIPT_RE.search(text):
+        return True
+    tokens = (_REPEATED_CHAR_RE.sub(r"\1", _PUNCT_WS_RE.sub("", tok).lower()) for tok in text.split())
+    return any(t and t not in _FILLER_SOUNDS for t in tokens)
+
+
 def _effective_word_units(text: str) -> int:
     """Estimate word-equivalent units for batching (handles CJK/no-space scripts)."""
     cleaned = (text or "").strip()
@@ -1406,6 +1435,13 @@ class TranslationProcessor:
         as the continuation (a new sentence would start early; a real continuation pauses where the
         speaker hesitated)."""
         self._item_seq += 1
+
+    def break_continuity(self) -> None:
+        """Speech starts again after a gap no listener heard (the host resumed an auto-paused room): the
+        next chunk never continues the sentence the last one left open, and its listener item never plays
+        as that item's continuation (it waits for its own slot)."""
+        self._open_speaker = None
+        self._skip_item_seq()
 
     def _drop_untranslated(self, task: ProcessingTask, reason: str) -> None:
         # Nobody heard this chunk, so the next one can't continue a sentence across it.
@@ -1800,6 +1836,13 @@ class Session:
     host_secret: str = field(default_factory=lambda: secrets.token_urlsafe(24), repr=False)
     reserved_until: float = field(default_factory=lambda: time.monotonic() + SESSION_IDLE_TTL_SECONDS)
     had_activity: bool = False
+
+    # The broadcast's limits (see host_broadcast_ws), on _broadcast_now's clock. A Start begins a broadcast;
+    # the host page's automatic reconnects and a takeover continue it (its cap, its pause).
+    broadcast_started_at: Optional[float] = None
+    last_speech_at: float = 0.0  # the last final transcript with recognised speech (or the Start, a Resume)
+    auto_paused: bool = False    # no speech for AUTO_PAUSE_SILENCE_S: speech recognition closed until Resume
+    broadcast_ended: bool = False  # ended at MAX_BROADCAST_S: only a new Start begins another
     openai_client: Optional[AsyncOpenAI] = field(default=None, repr=False)
     _openai_client_key: Optional[str] = field(default=None, repr=False)
     connect_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -3400,21 +3443,47 @@ async def discard_session_if_idle(session: Optional[Session], *, force: bool = F
     return True
 
 
-async def _cleanup_expired_sessions() -> int:
-    """Reap idle sessions whose reservation TTL has expired."""
-    now = time.monotonic()
+def _host_gone_too_long(session: Session, now: float) -> bool:
+    """Listeners in a room with no host connected or connecting, and no host activity (a connection, or the
+    host page checking on its room) for SESSION_IDLE_TTL_SECONDS: one idle phone would keep it forever."""
+    return (bool(session.listener_ws_set) and session.host_ws is None and not session.connect_lock.locked()
+            and now >= session.reserved_until)
+
+
+async def end_room_without_host(session: Session) -> bool:
+    """End a room whose host is gone (_host_gone_too_long) though listeners remain. Each listener's socket
+    is closed with BROADCAST_ENDED_CLOSE_CODE (listener.js shows "Broadcast ended" and doesn't retry) from a
+    background task, while its handler still runs (uvicorn drops a close sent after the handler returned);
+    then the room ends the normal way. Returns whether it ended."""
+    listeners = [ws for ws in list(session.listener_ws_set) if _detach_listener(session, ws)]
+    for ws in listeners:
+        _track_background_task(_close_socket(ws, BROADCAST_ENDED_CLOSE_CODE, "Broadcast ended",
+                                             LISTENER_CLOSE_TIMEOUT_S))
+    logger.info("Room %s ended: no host for %d s; %d listener(s) told the broadcast ended",
+                session.id, SESSION_IDLE_TTL_SECONDS, len(listeners))
+    return await discard_session_if_idle(session, force=True)
+
+
+async def _cleanup_expired_sessions(now: Optional[float] = None) -> int:
+    """Reap idle sessions whose reservation TTL has expired, and end rooms whose host has been gone that
+    long while listeners stayed. `now` (time.monotonic's clock) is for tests."""
+    now = time.monotonic() if now is None else now
     _prune_recently_ended_codes(now)
     candidates = [s for s in list(sessions.values()) if _room_is_idle(s) and now >= s.reserved_until]
     removed = 0
     for sess in candidates:
         if await discard_session_if_idle(sess, force=True):
             removed += 1
+    for sess in list(sessions.values()):
+        # Checked right before ending it: a host may have connected while an earlier room was reaped.
+        if _host_gone_too_long(sess, now) and await end_room_without_host(sess):
+            removed += 1
     return removed
 
 
 async def _session_sweeper_loop(interval: float = 60.0) -> None:
-    """Periodically reap expired idle room reservations (which also logs their usage). A sweep that
-    fails is logged and the next one runs as usual; only a cancel (shutdown) ends the loop."""
+    """Periodically reap expired idle room reservations and rooms whose host is gone (which also logs their
+    usage). A sweep that fails is logged and the next one runs as usual; only a cancel (shutdown) ends the loop."""
     while True:
         await asyncio.sleep(interval)
         try:
@@ -3854,26 +3923,25 @@ async def _buffer_watchdog_loop(
 
 async def pump_audio(
     websocket: WebSocket,
-    stt_connection: Any,
-    stt_dead_event: asyncio.Event,
-    on_ping: Callable[[], Coroutine[Any, Any, None]],
+    on_audio: Callable[[bytes], Coroutine[Any, Any, None]],
+    on_message: Callable[[dict], Coroutine[Any, Any, None]],
 ) -> None:
-    """Forward binary audio frames to STT and respond to JSON ping frames."""
+    """Hand binary audio frames to on_audio and JSON object messages (ping, resume) to on_message, in the
+    order they arrive, until the socket closes."""
     while True:
         message = await websocket.receive()
         if message["type"] == "websocket.disconnect":
             break
         raw_bytes = message.get("bytes")
         if raw_bytes is not None:
-            if not stt_dead_event.is_set():
-                await stt_connection.send(raw_bytes)
+            await on_audio(raw_bytes)
             continue
         raw_text = message.get("text")
         if raw_text is not None:
             try:
                 data = json.loads(raw_text)
-                if isinstance(data, dict) and data.get("type") == "ping":
-                    await on_ping()
+                if isinstance(data, dict):
+                    await on_message(data)
             except Exception:
                 pass
 
@@ -4372,6 +4440,10 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
         })
         for notice in session.processor.fault_notices():
             await websocket.send_json(notice)
+        if session.broadcast_ended:
+            await websocket.send_json(BROADCAST_ENDED_LISTENER_STATUS)
+        elif session.auto_paused and session.host_ws is not None:
+            await websocket.send_json(AUTO_PAUSED_LISTENER_STATUS)
 
         # Return only once the socket reports the disconnect (or a send on it fails). The server may
         # drop this listener and close its socket from a background task (_drop_listener); uvicorn
@@ -4413,7 +4485,8 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
             _detach_listener(session, websocket)  # no-op for the set if the server already dropped it
             logger.info("Listener disconnected from %s (%d remaining)", session.id, len(session.listener_ws_set))
             _schedule_host_status(session)
-            await discard_session_if_idle(session)
+            if sessions.get(session.id) is session:  # not after the room ended (end_room_without_host)
+                await discard_session_if_idle(session)
         if admitted:
             _listener_join_rate.leave(ip)
         _release_ip_ws_slot(ip, listener=True)
@@ -4449,6 +4522,63 @@ async def _close_host_socket(ws: WebSocket, code: int = HOST_TAKEOVER_CLOSE_CODE
     await _close_socket(ws, code, reason, HOST_CLOSE_TIMEOUT_S)
 
 
+def _broadcast_now() -> float:
+    """The clock of a broadcast's limits (Session.broadcast_started_at, last_speech_at); tests replace it."""
+    return time.monotonic()
+
+
+def broadcast_limit_due(session: Session, now: float) -> Optional[str]:
+    """What the room's host connection must do now: "end" (MAX_BROADCAST_S since the broadcast's Start,
+    paused or not), "pause" (AUTO_PAUSE_SILENCE_S since the last recognised speech), or None."""
+    if session.broadcast_started_at is None or session.broadcast_ended:
+        return None
+    if now - session.broadcast_started_at >= MAX_BROADCAST_S:
+        return "end"
+    if not session.auto_paused and now - session.last_speech_at >= AUTO_PAUSE_SILENCE_S:
+        return "pause"
+    return None
+
+
+def _duration_text(seconds: int) -> str:
+    """6 hours, 15 minutes, 20 seconds (host-page.js formatDuration says it the same way)."""
+    for size, unit in ((3600, "hour"), (60, "minute")):
+        if seconds >= size and seconds % size == 0:
+            n = seconds // size
+            return f"{n} {unit}{'' if n == 1 else 's'}"
+    return f"{seconds} second{'' if seconds == 1 else 's'}"
+
+
+def auto_paused_message() -> dict:
+    """To the host when its room auto-pauses, and after "ready" when it connects to a paused room."""
+    return {"type": "auto_paused", "reason": "no_speech", "after_s": AUTO_PAUSE_SILENCE_S}
+
+
+def broadcast_ended_message() -> dict:
+    """To the host at MAX_BROADCAST_S (then its socket is closed with BROADCAST_ENDED_CLOSE_CODE)."""
+    return {
+        "type": "broadcast_ended",
+        "reason": "max_duration",
+        "after_s": MAX_BROADCAST_S,
+        "message": (f"The broadcast ended after {_duration_text(MAX_BROADCAST_S)}, the longest one broadcast can "
+                    "run. Press Start broadcast to begin a new one."),
+    }
+
+
+# To listeners: the room auto-paused (listener.js shows the text), or the broadcast ended at its cap
+# (`ended`: "Broadcast ended"; the socket stays open, and a new Start in the room goes live for them).
+AUTO_PAUSED_LISTENER_STATUS = {"type": "status", "is_live": False, "message": "Host paused — waiting"}
+BROADCAST_ENDED_LISTENER_STATUS = {"type": "status", "is_live": False, "ended": True,
+                                   "message": "The broadcast has ended."}
+
+
+async def _finish_stt_stream(stream: Any) -> None:
+    """Close a speech-recognition stream nobody sends audio to any more (an auto-pause, a failed Resume)."""
+    try:
+        await stream.finish()
+    except Exception as e:
+        logger.debug("Closing a speech-recognition stream: %s", type(e).__name__)
+
+
 @app.websocket("/ws/host/{session_id}")
 async def host_broadcast_ws(websocket: WebSocket, session_id: str):
     """WebSocket endpoint for Host Mode broadcasting from browser."""
@@ -4464,11 +4594,13 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
         await websocket.close(code=4029, reason="Too many connections")
         return
 
+    # The current speech-recognition stream: None while the room is auto-paused (audio is dropped then)
     stt_connection = None
     session: Optional[Session] = None
     transcript_buffer: Optional[TranslationBuffer] = None
     watchdog_task: Optional[asyncio.Task] = None
     keepalive_task: Optional[asyncio.Task] = None
+    limits_task: Optional[asyncio.Task] = None
     stt_closing = False
     stt_error_sent = False
     stt_dead_event = asyncio.Event()
@@ -4568,7 +4700,7 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
 
         async def _report_stt_failure(message: str) -> None:
             nonlocal stt_error_sent
-            if stt_closing or stt_error_sent:
+            if stt_closing or stt_error_sent or stt_connection is None:  # None: closed by an auto-pause
                 return
             stt_error_sent = True
             stt_dead_event.set()
@@ -4618,6 +4750,8 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 return
 
             transcript_buffer.mark_activity()
+            if is_recognised_speech(transcript):
+                session.last_speech_at = _broadcast_now()  # the auto-pause counts from here
             speaker_id = extract_speaker_id(alt, default=current_speaker)
             # Diarization flicker guard: require >= 8 words or 2 consecutive final segments from the candidate speaker
             if speaker_id != current_speaker:
@@ -4656,11 +4790,154 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             if flushed and flushed.content:
                 await enqueue_segment(flushed)
 
-        async def on_stt_error(*args, **kwargs):
-            await _report_stt_failure(f"Speech recognition error ({providers.STT_PROVIDER}).")
+        # Both SDKs pass the stream first: a stream that is no longer the current one (closed by an
+        # auto-pause, also after a Resume opened the next) failing or closing is not a failure.
+        async def on_stt_error(conn=None, *args, **kwargs):
+            if conn is None or conn is stt_connection:
+                await _report_stt_failure(f"Speech recognition error ({providers.STT_PROVIDER}).")
 
-        async def on_stt_close(*args, **kwargs):
-            await _report_stt_failure(f"Speech recognition disconnected ({providers.STT_PROVIDER}).")
+        async def on_stt_close(conn=None, *args, **kwargs):
+            if conn is None or conn is stt_connection:
+                await _report_stt_failure(f"Speech recognition disconnected ({providers.STT_PROVIDER}).")
+
+        async def open_stt() -> Optional[str]:
+            """Open a speech-recognition stream with this connection's settings (at connect, and again on
+            Resume) and make it the current one. Returns None, or the error for the host."""
+            nonlocal stt_connection, stt_error_sent
+            stt_error_sent = False
+            stt_dead_event.clear()
+            conn = make_stt(
+                user_keys,
+                source_lang_code,
+                diarize=True,
+                interim=True,
+                on_error=_report_stt_failure,
+                stt_keywords=stt_keywords,
+                stt_context_text=user_context,
+                stt_topic=profile_name,
+                room=session_id,
+            )
+            conn.on(LiveTranscriptionEvents.Transcript, on_transcript)
+            conn.on(LiveTranscriptionEvents.Error, on_stt_error)
+            conn.on(LiveTranscriptionEvents.Close, on_stt_close)
+            stt_connection = conn  # before the handshake, so a failure it reports counts
+            options = stt_options(dg_lang_code, diarize=True, interim=True)
+            connected, stt_err = await start_stt_connection(conn, options, stt_addons(stt_keywords))
+            if connected:
+                return None
+            return stt_err or f"Failed to connect to speech recognition ({providers.STT_PROVIDER}). Check the API key."
+
+        def start_keepalive() -> None:
+            nonlocal keepalive_task
+            if providers.STT_PROVIDER == "deepgram" and stt_connection is not None:
+                keepalive_task = asyncio.create_task(_deepgram_keepalive_loop(stt_connection))
+
+        def detach_stt() -> Any:
+            """Stop using the current stream (audio is dropped from now on) and return it, to be closed."""
+            nonlocal stt_connection, keepalive_task
+            conn, stt_connection = stt_connection, None
+            if keepalive_task is not None and not keepalive_task.done():
+                keepalive_task.cancel()
+            keepalive_task = None
+            return conn
+
+        async def forward_audio(data: bytes) -> None:
+            conn = stt_connection
+            if conn is None or stt_dead_event.is_set():
+                return  # auto-paused, or the stream failed (the page is reconnecting)
+            try:
+                await conn.send(data)
+            except Exception:
+                if conn is stt_connection:
+                    raise
+                # an auto-pause closed the stream while this frame was on its way
+
+        async def resume_broadcast() -> None:
+            """The host pressed Resume: a new speech-recognition stream with the same settings, then live.
+            If it can't start (key, credit, network), the host gets the start error the way a connect
+            does (stt_unavailable), and the room stays paused."""
+            failed = None
+            async with connect_lock:  # not while a takeover or an auto-pause is under way
+                if session.host_ws is not websocket or not session.auto_paused or session.broadcast_ended:
+                    return
+                try:
+                    err = await open_stt()
+                except Exception as e:
+                    logger.warning("Host Mode: Room %s: speech recognition did not reopen (%s)", session_id, type(e).__name__)
+                    err = f"Failed to connect to speech recognition ({providers.STT_PROVIDER}). Please try again."
+                if err is None:
+                    session.auto_paused = False
+                    session.is_live = True
+                    session.last_speech_at = _broadcast_now()
+                    session.touch()
+                    session.processor.break_continuity()
+                    start_keepalive()
+                else:
+                    failed = detach_stt()
+            if err is not None:
+                if failed is not None:
+                    _track_background_task(_finish_stt_stream(failed))
+                logger.info("Host Mode: Room %s stays paused: speech recognition could not reopen", session_id)
+                await websocket.send_json({"type": "error", "code": "stt_unavailable", "message": err})
+                return
+            logger.info("Host Mode: Room %s resumed by the host", session_id)
+            await websocket.send_json({"type": "resumed"})
+            await broadcast_to_listeners(session, {"type": "status", "is_live": True})
+            await session.processor.resend_faults()
+
+        async def watch_broadcast_limits() -> None:
+            """The auto-pause and the cap, checked every BROADCAST_LIMITS_TICK_S while this connection owns
+            the room (after a takeover the newer connection's own watcher does it)."""
+            while True:
+                await asyncio.sleep(BROADCAST_LIMITS_TICK_S)
+                if session.host_ws is not websocket:
+                    return
+                if broadcast_limit_due(session, _broadcast_now()) is None:
+                    continue
+                async with connect_lock:  # not while a takeover or a Resume is under way
+                    if session.host_ws is not websocket:
+                        return
+                    action = broadcast_limit_due(session, _broadcast_now())  # a Resume may have come first
+                    if action is None:
+                        continue
+                    stream = detach_stt()
+                    if stream is not None:
+                        _track_background_task(_finish_stt_stream(stream))
+                    session.is_live = False
+                    if action == "end":
+                        session.broadcast_ended = True
+                        session.auto_paused = False
+                    else:
+                        session.auto_paused = True
+                if action == "pause":
+                    logger.info("Host Mode: Room %s auto-paused after %d s without speech; speech recognition "
+                                "closed until the host resumes", session_id, AUTO_PAUSE_SILENCE_S)
+                    try:
+                        await websocket.send_json(auto_paused_message())
+                    except Exception as e:
+                        _log_socket_error(f"Auto-pause not sent to the host of {session_id}", e)
+                    await broadcast_to_listeners(session, AUTO_PAUSED_LISTENER_STATUS)
+                    continue
+                logger.info("Host Mode: Room %s's broadcast ended at its %d s limit", session_id, MAX_BROADCAST_S)
+                try:
+                    await websocket.send_json(broadcast_ended_message())
+                except Exception as e:
+                    _log_socket_error(f"Broadcast end not sent to the host of {session_id}", e)
+                await broadcast_to_listeners(session, BROADCAST_ENDED_LISTENER_STATUS)
+                # Sent while this connection's handler still waits in receive(), which then returns. Its own
+                # task, so the handler's cleanup never waits on a slow close (see _close_host_socket).
+                _track_background_task(_close_host_socket(websocket, BROADCAST_ENDED_CLOSE_CODE, "Broadcast ended"))
+                return
+
+        async def handle_message(data: dict) -> None:
+            kind = data.get("type")
+            if kind == "ping":
+                await websocket.send_json({
+                    "type": "pong",
+                    "listener_count": len(session.listener_ws_set) if session else 0,
+                })
+            elif kind == "resume":
+                await resume_broadcast()
 
         # Serialize host connect per session_id and start STT BEFORE publishing host_ws/is_live
         connect_lock = _get_connect_lock(session_id)
@@ -4684,31 +4961,25 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                 refused_close = (HOST_TAKEOVER_CLOSE_CODE, HOST_TAKEOVER_CLOSE_REASON)
                 return
 
-            stt_connection = make_stt(
-                user_keys,
-                source_lang_code,
-                diarize=True,
-                interim=True,
-                on_error=_report_stt_failure,
-                stt_keywords=stt_keywords,
-                stt_context_text=user_context,
-                stt_topic=profile_name,
-                room=session_id,
-            )
-            stt_connection.on(LiveTranscriptionEvents.Transcript, on_transcript)
-            stt_connection.on(LiveTranscriptionEvents.Error, on_stt_error)
-            stt_connection.on(LiveTranscriptionEvents.Close, on_stt_close)
-
-            options = stt_options(dg_lang_code, diarize=True, interim=True)
-            addons = stt_addons(stt_keywords)
-            connected, stt_err = await start_stt_connection(stt_connection, options, addons)
-            if not connected:
-                await websocket.send_json({
-                    "type": "error",
-                    "code": "stt_unavailable",
-                    "message": stt_err or f"Failed to connect to speech recognition ({providers.STT_PROVIDER}). Check the API key.",
-                })
+            # A Start begins a broadcast. The host page's automatic reconnects (config "reconnect") and a
+            # takeover of a connected host continue it: its cap keeps counting and an auto-pause stays.
+            reconnecting = config_msg.get("reconnect") is True
+            if existing.broadcast_ended and reconnecting:
+                # The page missed the end at the cap and reconnects by itself: tell it again, never restart.
+                logger.info("Host Mode: Refused a reconnect to room %s: its broadcast ended at the limit", session_id)
+                refused_close = (BROADCAST_ENDED_CLOSE_CODE, "Broadcast ended")
+                await websocket.send_json(broadcast_ended_message())
                 return
+            new_broadcast = existing.broadcast_ended or existing.broadcast_started_at is None or (
+                existing.host_ws is None and not reconnecting)
+            paused = existing.auto_paused and not new_broadcast
+
+            # A paused room's connection opens no speech-recognition stream until the host presses Resume.
+            if not paused:
+                stt_err = await open_stt()
+                if stt_err is not None:
+                    await websocket.send_json({"type": "error", "code": "stt_unavailable", "message": stt_err})
+                    return
 
             if sessions.get(session_id) is not existing:
                 # The room ended during the handshake (e.g. at shutdown; a room isn't discarded while
@@ -4728,7 +4999,13 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             session.target_lang = target_lang_code
             session.source_lang_name = source_lang_name
             session.target_lang_name = target_lang_name
-            session.is_live = True
+            if new_broadcast:
+                started = _broadcast_now()
+                session.broadcast_started_at = started
+                session.last_speech_at = started
+                session.auto_paused = False
+                session.broadcast_ended = False
+            session.is_live = not paused
             session.had_activity = True
             session.touch()
 
@@ -4770,32 +5047,30 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             elif parsed["voice_id"]:
                 session.speaker_map[0] = parsed["voice_id"]
 
-        logger.info("Host Mode: Broadcasting room %s (%s -> %s)", session_id, source_lang_code, target_lang_code)
+        logger.info("Host Mode: Broadcasting room %s (%s -> %s)%s", session_id, source_lang_code, target_lang_code,
+                    ", auto-paused until the host resumes" if paused else "")
         await websocket.send_json({
             "type": "ready",
             "session_id": session_id,
             "name": session.name,
             "listener_count": len(session.listener_ws_set),
+            "paused": paused,  # host-page.js starts no recorder then; Resume does
         })
+        if paused:
+            await websocket.send_json(auto_paused_message())
         if tts_service != wanted_tts_service:
             await websocket.send_json({"type": "warning", "message": voice_fallback_message(wanted_tts_service)})
         await notify_host_status(session)
         if session.listener_ws_set:
             await broadcast_to_listeners(session, {"type": "session_info", "session": session.to_dict()})
-        await broadcast_to_listeners(session, {"type": "status", "is_live": True})
+        await broadcast_to_listeners(session, AUTO_PAUSED_LISTENER_STATUS if paused else {"type": "status", "is_live": True})
         await session.processor.resend_faults()
 
         watchdog_task = asyncio.create_task(_buffer_watchdog_loop(transcript_buffer, enqueue_segment))
-        if providers.STT_PROVIDER == "deepgram":
-            keepalive_task = asyncio.create_task(_deepgram_keepalive_loop(stt_connection))
+        start_keepalive()
+        limits_task = _track_background_task(watch_broadcast_limits())
 
-        async def handle_ping() -> None:
-            await websocket.send_json({
-                "type": "pong",
-                "listener_count": len(session.listener_ws_set) if session else 0,
-            })
-
-        await pump_audio(websocket, stt_connection, stt_dead_event, handle_ping)
+        await pump_audio(websocket, forward_audio, handle_message)
 
     except WebSocketDisconnect:
         logger.info("Host Mode: Client disconnected from session %s", session_id)
@@ -4823,11 +5098,12 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             session.touch()
 
         stt_closing = True
-        for t in (watchdog_task, keepalive_task):
-            if t is not None and not t.done():
+        own_tasks = [t for t in (watchdog_task, keepalive_task, limits_task) if t is not None]
+        for t in own_tasks:
+            if not t.done():
                 t.cancel()
-        if watchdog_task or keepalive_task:
-            await asyncio.gather(*(t for t in (watchdog_task, keepalive_task) if t), return_exceptions=True)
+        if own_tasks:
+            await asyncio.gather(*own_tasks, return_exceptions=True)
 
         if stt_connection is not None:
             try:
@@ -4856,13 +5132,15 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             log_usage_since_last_line(session)
 
         # "Paused" only if no connection owns the room by now. After a takeover, or a reconnect that
-        # finished while this one was closing, listeners are hearing the newer connection.
+        # finished while this one was closing, listeners are hearing the newer connection. After the
+        # broadcast cap they were already told it ended.
         if session is not None and session.host_ws is None:
-            await broadcast_to_listeners(session, {
-                "type": "status",
-                "is_live": False,
-                "message": "The speaker has paused or ended the session.",
-            })
+            if not session.broadcast_ended:
+                await broadcast_to_listeners(session, {
+                    "type": "status",
+                    "is_live": False,
+                    "message": "The speaker has paused or ended the session.",
+                })
             await discard_session_if_idle(session)
 
         if refused_close is not None:

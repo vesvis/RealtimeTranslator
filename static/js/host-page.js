@@ -27,6 +27,10 @@ const el = {
     srReconnect: document.getElementById('srReconnect'),
     srService: document.getElementById('srService'),
     srError: document.getElementById('srError'),
+    pauseBanner: document.getElementById('pauseBanner'),
+    pauseText: document.getElementById('pauseText'),
+    resumeBtn: document.getElementById('resumeBtn'),
+    srPause: document.getElementById('srPause'),
     toast: document.getElementById('toast'),
     contextBadge: document.getElementById('contextBadge'),
     statusIndicator: document.getElementById('statusIndicator'),
@@ -150,10 +154,11 @@ const PONG_TIMEOUT_MS = 25000;
 const CONNECT_TIMEOUT_MS = 45000;
 const WATCHDOG_TICK_MS = 5000;
 const HOST_TAKEOVER_CLOSE_CODE = 4010; // a newer connection (another tab or device) took the room
+const BROADCAST_ENDED_CLOSE_CODE = 4410; // the broadcast reached the server's MAX_BROADCAST_S
 // Never reconnect by itself after these: auth (4001, 4003, 4429, 4403), room or config (4000,
-// 4004, 4008) and takeover (4010). 4029 (too many sockets from this IP) and 1xxx drops (1013
-// "try again later" included) are retried.
-const TERMINAL_CLOSE_CODES = new Set([4000, 4001, 4003, 4004, 4008, HOST_TAKEOVER_CLOSE_CODE, 4403, 4429]);
+// 4004, 4008), takeover (4010) and the broadcast's end (4410). 4029 (too many sockets from this IP)
+// and 1xxx drops (1013 "try again later" included) are retried.
+const TERMINAL_CLOSE_CODES = new Set([4000, 4001, 4003, 4004, 4008, HOST_TAKEOVER_CLOSE_CODE, BROADCAST_ENDED_CLOSE_CODE, 4403, 4429]);
 // Server errors a new connection can fix: its speech recognition stopped or failed to start, the
 // sign-in check couldn't run (login_unavailable: the server couldn't reach Google, the token wasn't
 // refused), or the server hit an error. Only retried after the broadcast went live once.
@@ -169,6 +174,11 @@ let watchdogTimer = null;
 let awaitingReplySince = 0; // when the oldest request (config or ping) the server hasn't answered was sent; 0: none
 let connectGeneration = 0; // bumped by every connect and by Stop, so a connect that waited for its token can tell it is stale
 let retiredSocket = null; // the live socket after a server error; the new connection takes it over
+// The server paused the room after a stretch without speech (AUTO_PAUSE_SILENCE_S) and closed its speech
+// recognition: no recorder and no audio until the host presses Resume. A reconnect keeps the pause (the
+// server's "ready" says so), so only the host's Resume ever starts speech recognition again.
+let autoPaused = false;
+let resumePending = false; // Resume sent; the server answers "resumed" or an error
 
 let availableVoices = [];
 let speakerCount = 0;
@@ -253,6 +263,18 @@ function renderServiceAlerts() {
     el.serviceText.textContent = text;
     el.serviceBanner.classList.toggle('show', serviceAlerts.size > 0);
     announce(el.srService, text);
+}
+
+// 900 -> "15 minutes", 21600 -> "6 hours", 20 -> "20 seconds" (server.py _duration_text says it the same way).
+function formatDuration(seconds) {
+    const sec = Math.max(0, Math.round(Number(seconds) || 0));
+    for (const [size, unit] of [[3600, 'hour'], [60, 'minute']]) {
+        if (sec >= size && sec % size === 0) {
+            const n = sec / size;
+            return `${n} ${unit}${n === 1 ? '' : 's'}`;
+        }
+    }
+    return `${sec} second${sec === 1 ? '' : 's'}`;
 }
 
 function formatElapsed(ms) {
@@ -885,10 +907,10 @@ function updateBroadcastUI() {
     } else if (isBroadcasting()) {
         const isSystem = el.audioSource.value === 'system';
         const reconnecting = broadcastState === 'reconnecting';
-        el.statusIndicator.className = (reconnecting || isMicMuted) ? 'status-pill connecting' : 'status-pill on-air';
+        el.statusIndicator.className = (reconnecting || isMicMuted || autoPaused) ? 'status-pill connecting' : 'status-pill on-air';
         el.statusText.textContent = reconnecting
             ? 'Reconnecting...'
-            : (isMicMuted ? (isSystem ? 'Audio muted' : 'Mic muted') : 'On air');
+            : (autoPaused ? 'Paused' : (isMicMuted ? (isSystem ? 'Audio muted' : 'Mic muted') : 'On air'));
         el.startBtn.disabled = false;
         el.startBtn.className = 'btn btn-danger';
         el.startIcon.innerHTML = window.RTTheme.svg('stop', 16);
@@ -913,7 +935,43 @@ function updateBroadcastUI() {
     }
     const isTouchDevice = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
     el.keepAwakeNote.classList.toggle('hidden', !(isBroadcasting() && isTouchDevice));
+    renderPauseBanner();
     syncSetupCollapse();
+}
+
+// The pause banner, while the broadcast is auto-paused (also while reconnecting: Resume waits for the socket).
+function renderPauseBanner() {
+    const shown = autoPaused && isBroadcasting();
+    el.pauseBanner.classList.toggle('show', shown);
+    el.resumeBtn.disabled = !shown || resumePending || broadcastState !== 'live';
+    el.resumeBtn.textContent = resumePending ? 'Resuming...' : 'Resume';
+    announce(el.srPause, shown ? el.pauseText.textContent : '');
+}
+
+// The server auto-paused the room: its speech recognition is closed and it drops any audio. The recorder
+// stops (nothing is recorded or sent); Resume starts a new one, whose first blob is the WebM header the
+// new speech-recognition stream needs.
+function enterAutoPause(afterS) {
+    if (!isBroadcasting()) return;
+    stopRecorder();
+    autoPaused = true;
+    resumePending = false;
+    el.pauseText.textContent = `Paused after ${formatDuration(afterS || 900)} without speech, to save your speech-recognition minutes. Press Resume to go on.`;
+    updateBroadcastUI();
+}
+
+function leaveAutoPause() {
+    autoPaused = false;
+    resumePending = false;
+    updateBroadcastUI();
+}
+
+function requestResume() {
+    if (!autoPaused || resumePending || broadcastState !== 'live' || !ws || ws.readyState !== WebSocket.OPEN) return;
+    hideError(); // a Resume that failed before (e.g. the speech-recognition key)
+    resumePending = true;
+    ws.send(JSON.stringify({ type: 'resume' }));
+    renderPauseBanner();
 }
 
 async function startBroadcast() {
@@ -1049,6 +1107,9 @@ async function connectHostSocket() {
         if (ws !== socket) return;
         socket.send(JSON.stringify({
             ...broadcastConfig,
+            // An automatic reconnect continues this broadcast (the server keeps its time limit and a pause);
+            // Start (also Reconnect after an error) begins a new one.
+            reconnect: wentLive,
             id_token: idToken,
             host_secret: currentHostSecret || undefined
         }));
@@ -1079,7 +1140,18 @@ function handleHostMessage(socket, data) {
             currentListeners = data.listener_count;
             el.listenerCount.textContent = String(currentListeners);
         }
-        if (awaitingReady) onHostReady(socket);
+        if (awaitingReady) onHostReady(socket, data);
+    } else if (data.type === 'auto_paused') {
+        enterAutoPause(data.after_s);
+    } else if (data.type === 'resumed') {
+        if (!autoPaused) return;
+        leaveAutoPause();
+        syncRecorderWithMute(); // a new recorder, header first (muted: it starts on unmute)
+        showToast('Resumed — listeners can hear you again.');
+    } else if (data.type === 'broadcast_ended') {
+        // The broadcast reached the server's time limit (its socket closes with 4410): final, no reconnect.
+        stopBroadcast({ silent: true });
+        showError(data.message || 'The broadcast ended. Press Start broadcast to begin a new one.');
     } else if (data.type === 'status' || data.type === 'pong') {
         if (typeof data.listener_count === 'number') {
             currentListeners = data.listener_count;
@@ -1107,6 +1179,16 @@ function handleHostMessage(socket, data) {
                     { showReconnect: false }
                 );
             });
+            return;
+        }
+        if (autoPaused && data.code === 'stt_unavailable') {
+            // Resume could not reopen speech recognition (key, credit, network): still paused, Resume
+            // can be pressed again. A reconnect would not fix it.
+            resumePending = false;
+            showError(data.message || 'Speech recognition could not start again.', {
+                showKeyLinks: (data.message || '').toLowerCase().includes('api key')
+            });
+            renderPauseBanner();
             return;
         }
         if (wentLive && RETRYABLE_ERROR_CODES.has(data.code)) {
@@ -1166,6 +1248,9 @@ function handleHostClose(event, code) {
             }
         } else if (event.code === HOST_TAKEOVER_CLOSE_CODE) {
             msg = 'This broadcast continued in another tab or device. Press Start broadcast to take it back here.';
+            showReconnect = false;
+        } else if (event.code === BROADCAST_ENDED_CLOSE_CODE) {
+            msg = 'The broadcast ended. Press Start broadcast to begin a new one.';
             showReconnect = false;
         }
         if (!el.errorBanner.classList.contains('show')) {
@@ -1240,14 +1325,15 @@ function startWatchdog(socket) {
     }, WATCHDOG_TICK_MS);
 }
 
-// One recorder per socket: each new speech recognition stream needs its own WebM header, which is
-// the recorder's first blob. So the recorder starts at the socket's first unmuted moment, mute
-// pauses it (nothing is recorded or sent) and unmute resumes it: never a second header on a socket.
-// On failure the broadcast stops with an error, and false is returned.
+// One recorder per speech recognition stream (a socket, and each Resume after an auto-pause): each
+// stream needs its own WebM header, which is the recorder's first blob. So the recorder starts at the
+// stream's first unmuted moment, mute pauses it (nothing is recorded or sent) and unmute resumes it:
+// never a second header on a stream. On failure the broadcast stops with an error, and false is returned.
 function startRecorder(socket) {
     try {
         const recorder = AudioUtils.createMediaRecorder(micStream);
         recorder.ondataavailable = (e) => {
+            if (mediaRecorder !== recorder) return; // stopped (auto-pause, reconnect, Stop): its last blob goes nowhere
             if (isMicMuted && recorder.state === 'recording') return; // pause() failed: never send muted audio
             if (e.data.size > 0 && ws === socket && socket.readyState === WebSocket.OPEN) {
                 socket.send(e.data);
@@ -1264,9 +1350,9 @@ function startRecorder(socket) {
 }
 
 // Mute or unmute the live socket's audio. While reconnecting there is no socket yet: its "ready"
-// starts a recorder only if the mic is on by then.
+// starts a recorder only if the mic is on by then. While auto-paused nothing records: "resumed" starts it.
 function syncRecorderWithMute() {
-    if (broadcastState !== 'live' || !ws) return;
+    if (broadcastState !== 'live' || !ws || autoPaused) return;
     if (!mediaRecorder) {
         if (!isMicMuted) startRecorder(ws); // the socket's first unmuted moment: its header goes first
     } else if (isMicMuted && mediaRecorder.state === 'recording') {
@@ -1290,11 +1376,15 @@ function closeRetiredSocket() {
     }
 }
 
-// The server is ready for audio on this socket (first connect or a reconnect).
-function onHostReady(socket) {
+// The server is ready for audio on this socket (first connect or a reconnect), unless the room is
+// auto-paused (data.paused, then "auto_paused" follows): no recorder until the host presses Resume.
+function onHostReady(socket, data) {
     const resumed = broadcastState === 'reconnecting';
-    if (!isMicMuted && !startRecorder(socket)) return; // muted (a reconnect): it starts on unmute
+    const paused = Boolean(data && data.paused);
+    if (!paused && !isMicMuted && !startRecorder(socket)) return; // muted (a reconnect): it starts on unmute
     closeRetiredSocket(); // the server has closed it already (takeover); this is a no-op then
+    autoPaused = paused;
+    resumePending = false;
 
     broadcastState = 'live';
     wentLive = true;
@@ -1307,7 +1397,7 @@ function onHostReady(socket) {
     if (resumed) {
         serviceAlerts.clear(); // the server forgot them on connect and re-reports a stage still down
         renderServiceAlerts();
-        showToast('Reconnected — listeners can hear you again.');
+        showToast(paused ? 'Reconnected. The broadcast is still paused.' : 'Reconnected — listeners can hear you again.');
     } else {
         liveStartedAt = Date.now();
         el.elapsedTimer.textContent = '00:00';
@@ -1365,6 +1455,8 @@ function stopBroadcast({ silent = false } = {}) {
     el.reconnectBanner.classList.remove('show');
     announce(el.srReconnect, '');
     isMicMuted = false;
+    autoPaused = false;
+    resumePending = false;
     // The live text left in the draft will never be translated on this page: no "Translating..." row stays.
     if (draftEntryEl) draftEntryEl.remove();
     draftEntryEl = null;
@@ -1597,6 +1689,8 @@ el.confirmStopBtn.addEventListener('click', () => {
     closeModal(el.stopModal);
     stopBroadcast();
 });
+
+el.resumeBtn.addEventListener('click', requestResume);
 
 el.reconnectBtn.addEventListener('click', () => {
     hideError();

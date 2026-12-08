@@ -1,5 +1,6 @@
 """
-The host page's broadcast lifecycle in static/js/host-page.js (review round 7: H1, H2, H3, H4, Q1, L4).
+The host page's broadcast lifecycle in static/js/host-page.js (review round 7: H1, H2, H3, H4, Q1, L4;
+fix 23: auto-pause, Resume and the broadcast cap).
 
 Each test runs one scenario of tests/host_lifecycle_harness.js in Node: the page's module runs unchanged in
 a fake browser (tests/host_page_env.js) with a fake clock, fake sockets the test answers as the server
@@ -65,6 +66,19 @@ class HostLifecycleTest(unittest.TestCase):
     def test_banners_are_told_to_screen_readers(self) -> None:
         # Review round 7 L4; host.html's markup is checked in test_listener_reconnect.LiveRegionMarkupTest.
         self.run_scenario("screen_reader_announcements")
+
+    # Fix 23: the server's auto-pause and broadcast cap.
+    def test_auto_pause_banner_resume_and_a_new_recorder_header_first(self) -> None:
+        self.run_scenario("auto_pause_banner_and_resume_restart_the_recorder_header_first")
+
+    def test_a_reconnect_while_paused_stays_paused(self) -> None:
+        self.run_scenario("reconnect_while_paused_stays_paused")
+
+    def test_a_failed_resume_stays_paused_without_reconnecting(self) -> None:
+        self.run_scenario("resume_failure_stays_paused")
+
+    def test_the_broadcast_cap_is_final_and_start_begins_a_new_broadcast(self) -> None:
+        self.run_scenario("broadcast_cap_is_final_and_start_begins_a_new_one")
 
 
 if __name__ == "__main__":
