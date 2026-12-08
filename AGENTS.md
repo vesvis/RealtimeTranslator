@@ -90,8 +90,8 @@ python -c "import providers, server; print(providers.describe())"
 # without it they are skipped, so check the summary for skips. REQUIRE_NODE=1 makes a missing Node fail them.
 python -m unittest discover -s tests -v
 
-# Run local server
-uvicorn server:app --host 127.0.0.1 --port 8000
+# Run local server (render.yaml's security flags; without them verify_security.py's deflate check fails)
+uvicorn server:app --host 127.0.0.1 --port 8000 --workers 1 --ws-per-message-deflate false --no-proxy-headers
 
 # Run security checks against a running server (default port 8000; for another server set
 # VERIFY_BASE_URL=http://127.0.0.1:PORT and VERIFY_WS_URL=ws://127.0.0.1:PORT)
