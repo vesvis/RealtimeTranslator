@@ -1080,7 +1080,7 @@ const scenarios = {
         const now = page.clock.now();
         let prev = 0;
         for (let b = -60; b <= 600; b += 0.1) {
-            const rate = player._computePlaybackRate({ localSpokenAtMs: now - (18 + b) * 1000, durationSec: 3 });
+            const rate = player._computePlaybackRate({ localSpokenAtMs: now - (18 + b) * 1000, durationSec: 3, endsSentence: true });
             if (rate < 1 || rate > L.RECOVERY_MAX_RATE || rate < prev) {
                 failures.push(`direct: ${b.toFixed(1)} s behind gives ${rate} (before: ${prev})`);
                 break;
@@ -1113,6 +1113,62 @@ const scenarios = {
         near(startAt(page, 'C'), 29.25, 'C after B (24 + 5 s) and the breath');
         near(rateOf(page, 'C'), expectedRate(L, 2.25), 'C, 2.25 s behind its slot (27 s): the catch-up rate', 0.0005);
         check(rateOf(page, 'C') > 1.0, 'C is sped up');
+
+        // P is end-aligned (slot 68 s + 2 s) and its continuation Q arrives during that wait: P starts on its
+        // planned start, so it is not behind and plays at 1.0x (not sped up for the deliberate 2 s); Q follows.
+        ws.serverMessage(clipFrame(page, { id: 'P', dur: 4, spokenAt: 50, ends: false, seq: 4, src: [50, 56] }));
+        await at(page, 69);
+        ws.serverMessage(clipFrame(page, { id: 'Q', dur: 3, spokenAt: 56, ends: true, seq: 5, src: [56, 59] }));
+        await at(page, 90);
+        near(startAt(page, 'P'), 70, 'P end-aligned');
+        near(rateOf(page, 'P'), 1.0, 'P, on its planned start with Q queued: 1.0x');
+        near(startAt(page, 'Q'), endAt(page, 'P'), 'Q follows P with no gap');
+        near(rateOf(page, 'Q'), 1.0, 'Q on its slot: 1.0x');
+    },
+
+    // No catch-up gap inside a sentence: a piece that leaves its sentence open is sped up only when its
+    // continuation (the next seq, same connection) is already queued, so it plays right after it;
+    // otherwise it plays at 1.0x even when behind. A piece that ends its sentence always catches up.
+    // Each case: a 6 s clip on its slot plays first, so the pieces after it start 5.25 s behind
+    // (its end, plus the 250 ms breath, is 5.25 s past their slots).
+    async open_piece_catches_up_only_with_its_continuation_queued() {
+        const page = createPage({ realPlayer: true });
+        const ws = await joinLive(page);
+        const L = page.sandbox.AudioUtils.PLAYBACK_LIMITS;
+        const fast = expectedRate(L, 5.25);
+        // The open piece, then its continuation (seq + 1 unless `skip`), sent 1 s after the 6 s clip starts.
+        const pair = async (t, seq, { skip = false, reconnect = false, continuationLate = false } = {}) => {
+            const s = t - 18; // speech time of the 6 s clip, on its slot at t
+            await at(page, t);
+            ws.serverMessage(clipFrame(page, { id: `X${seq}`, dur: 6, spokenAt: s, ends: true, seq }));
+            await at(page, t + 1);
+            ws.serverMessage(clipFrame(page, { id: `O${seq}`, dur: 2, spokenAt: s + 1, ends: false, seq: seq + 1 }));
+            await flush();
+            if (reconnect) page.player.breakContinuity();
+            if (continuationLate) await at(page, t + 7);
+            ws.serverMessage(clipFrame(page, { id: `E${seq}`, dur: 2, spokenAt: s + 3, ends: true, seq: seq + (skip ? 3 : 2) }));
+            await at(page, t + 15);
+        };
+        await pair(30, 1);
+        near(startAt(page, 'O1'), 36.25, 'open piece after the breath');
+        near(rateOf(page, 'O1'), fast, 'its continuation is queued: the open piece catches up');
+        near(startAt(page, 'E1'), endAt(page, 'O1'), 'the continuation follows with no gap');
+        near(rateOf(page, 'E1'), expectedRate(L, endAt(page, 'O1') - 33), 'the sentence end catches up');
+
+        await pair(50, 11, { continuationLate: true });
+        near(rateOf(page, 'O11'), 1.0, 'continuation not here yet: the open piece plays at 1.0x');
+        near(startAt(page, 'E11'), endAt(page, 'O11'), 'its continuation, arriving while it plays, follows with no gap');
+        near(rateOf(page, 'E11'), fast, 'the sentence end, 5.25 s behind, catches up');
+
+        await pair(70, 21, { skip: true });
+        near(rateOf(page, 'O21'), 1.0, 'a skipped number: the queued piece is not its continuation, 1.0x');
+        near(rateOf(page, 'E21'), fast, 'the sentence end catches up');
+
+        await pair(90, 31, { reconnect: true });
+        near(rateOf(page, 'O31'), 1.0, 'the next number from another connection is not its continuation, 1.0x');
+        near(rateOf(page, 'E31'), fast, 'the sentence end catches up');
+
+        same(page.audio.plays.map((p) => p.rate).filter((r) => r < 1 || r > L.RECOVERY_MAX_RATE), [], 'rates outside 1.0..max');
     },
 
     // The queue holds minutes of audio (MAX_QUEUED_AUDIO_S), not 24 clips: nothing is dropped under the

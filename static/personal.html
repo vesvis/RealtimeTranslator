@@ -492,7 +492,6 @@
             computeTargetDelaySec,
         } from '/static/js/personal-engine.js';
 
-        const MAX_AUDIO_QUEUE = 24;
         const VU_CELLS = 10;
         const VALID_TTS_SERVICES = ['openai', 'elevenlabs', 'deepgram'];
 
@@ -847,15 +846,15 @@
         // ---------- Audio Playback (Adaptive Gapless Pitch-Preserved Playout) ----------
         function ensureAudioPlayer() {
             if (audioPlayer) return audioPlayer;
+            // The catch-up rates and the queue's limits are the player's defaults, as on the listener page
+            // (AudioUtils.PLAYBACK_LIMITS in audio-utils.js). Captions go to the transcript when a clip
+            // arrives (enqueueAudio), so a clip dropped over the queue's limit keeps its caption.
             audioPlayer = new AudioUtils.AdaptiveAudioPlayer({
                 primaryAudioEl: el.audio,
-                maxQueueSize: MAX_AUDIO_QUEUE,
                 minChunksBeforeStart: 2,
                 initialBufferSec: 10.5,
                 maxStartupHoldMs: 12000,
                 targetDelaySec: computeTargetDelaySec(),
-                minPlaybackRate: 1.0,
-                maxPlaybackRate: 1.07,
                 maxExtraSentenceBreathMs: 500,
                 onAutoplayBlocked: () => {
                     showToast('Audio blocked by browser — tap Audio or restart to enable sound.');

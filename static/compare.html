@@ -1587,15 +1587,15 @@
         function ensurePipelineLivePlayer() {
             if (state.pipelineLivePlayer) return state.pipelineLivePlayer;
             const initialCeilingMs = Number(el.bufferTimeoutSelect?.value) || DEFAULT_BUFFER_CEILING_MS;
+            // The catch-up rates and the queue's limits are the player's defaults, as on the listener page
+            // (AudioUtils.PLAYBACK_LIMITS in audio-utils.js). Its clips carry no captions (the pane shows
+            // them as segments arrive), so a clip dropped over the queue's limit loses no text.
             state.pipelineLivePlayer = new window.AudioUtils.AdaptiveAudioPlayer({
                 primaryAudioEl: el.pipelineLiveAudio,
-                maxQueueSize: 24,
                 minChunksBeforeStart: 2,
                 initialBufferSec: 10.5,
                 maxStartupHoldMs: 12000,
                 targetDelaySec: computeTargetDelaySec(initialCeilingMs),
-                minPlaybackRate: 1.0,
-                maxPlaybackRate: 1.07,
                 maxExtraSentenceBreathMs: 500,
             });
             return state.pipelineLivePlayer;

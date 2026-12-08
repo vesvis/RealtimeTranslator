@@ -555,8 +555,9 @@
 
     // Catch-up (review round 7 T0, the owner's choice). On dense lectures the English takes about 1.18x
     // as long to say as the speech, so a player behind its slots plays faster (pitch preserved). The rate
-    // is set per clip when it starts, never changes mid-clip and never goes below 1.0x. Tune here: the
-    // listener page uses these defaults.
+    // is set per clip when it starts, never changes mid-clip and never goes below 1.0x. A piece that leaves
+    // its sentence open catches up only when its continuation is already queued (no gap inside a sentence;
+    // see _computePlaybackRate). Tune here: the listener, Personal and Compare pages use these defaults.
     // Normal catch-up: 1.0x on its slot, rising linearly to CATCHUP_MAX_RATE at CATCHUP_FULL_BEHIND_S behind.
     const CATCHUP_MAX_RATE = 1.15;
     const CATCHUP_FULL_BEHIND_S = 2;
@@ -603,7 +604,8 @@
      * - Falls back to startup playout cushion + elastic inter-sentence breaths when timestamps are absent or D === 0
      * - Preloads the next chunk in a standby HTMLAudioElement for near-0ms gapless transitions
      * - Plays at pure 1.0x on its slot and catches up when behind it (see CATCHUP_MAX_RATE and RECOVERY_MAX_RATE):
-     *   up to maxPlaybackRate at CATCHUP_FULL_BEHIND_S behind, and far behind up to recoveryMaxPlaybackRate
+     *   up to maxPlaybackRate at CATCHUP_FULL_BEHIND_S behind, and far behind up to recoveryMaxPlaybackRate;
+     *   a piece that leaves its sentence open only when its continuation is already queued
      * - Queues up to maxQueuedSec of audio (and maxQueuedBytes); over that the oldest item is dropped
      */
     class AdaptiveAudioPlayer {
@@ -1152,6 +1154,11 @@
             const currentDurationSec = isItem ? (item.durationSec || 4.0) : (Number(currentItemOrDurationSec) || 4.0);
 
             if (item && this._isTimelineItem(item)) {
+                // No catch-up gap inside a sentence: a piece that leaves its sentence open is sped up only
+                // when its continuation is already queued (it then plays right after it, so ending early
+                // leaves no gap); otherwise it plays at 1.0x. A piece that ends its sentence catches up.
+                // (At its start the item has left the queue, so its continuation would be the head.)
+                if (!item.endsSentence && !this._continues(this._queue[0], item)) return 1.0;
                 // Compare against the item's planned start (its slot) so an on-time D-second buffer never
                 // speeds up spuriously
                 return Math.round(this._catchUpRate(this._behindMs(item) / 1000) * 1000) / 1000;

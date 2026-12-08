@@ -61,6 +61,9 @@ class CatchUpPlayerTest(unittest.TestCase):
     def test_end_align_and_the_breath_keep_working_with_the_faster_rate(self) -> None:
         self.run_scenario("end_align_and_breath_with_catch_up")
 
+    def test_an_open_piece_catches_up_only_with_its_continuation_queued(self) -> None:
+        self.run_scenario("open_piece_catches_up_only_with_its_continuation_queued")
+
     def test_the_queue_holds_minutes_of_audio_and_drops_over_it_visibly(self) -> None:
         self.run_scenario("queue_holds_minutes_of_audio")
 
