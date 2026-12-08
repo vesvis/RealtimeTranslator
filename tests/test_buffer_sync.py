@@ -11,6 +11,9 @@ Runs every case in tests/shared_buffer_cases.json against:
   3. Static regex/constant/feature parity checks against static/js/personal-engine.js.
      These always run, with or without Node.
 
+An event's window_start_s/window_end_s (the recognition result's audio window, which dates the segment's
+speech) go to mark_activity for an interim and to add_segment for a final, like the host loop.
+
 A fixture case (or minimum_content case) may carry "known_drift": "<reason>". Its
 expected values come from Python; the JS differences are reported as known drift
 instead of failing, and the run fails if the drift disappears so the marker gets removed.
@@ -65,10 +68,15 @@ def _call_python_add_segment(
     speaker: int,
     start_s: Optional[float],
     end_s: Optional[float],
+    window_start_s: Optional[float] = None,
+    window_end_s: Optional[float] = None,
 ) -> None:
-    """Call buf.add_segment, passing optional audio timestamps if accepted."""
+    """Call buf.add_segment, passing optional audio timestamps (and the result's audio window) if accepted."""
     params = inspect.signature(buf.add_segment).parameters
     kwargs: Dict[str, Any] = {}
+    if window_start_s is not None or window_end_s is not None:
+        kwargs["window_start_s"] = window_start_s
+        kwargs["window_end_s"] = window_end_s
 
     if start_s is not None:
         for name in ("start_s", "src_start_s", "start_sec", "audio_start_s", "start"):
@@ -177,7 +185,8 @@ def run_python_case(case: Dict[str, Any]) -> Dict[str, Any]:
             for ev in events_by_t.get(t, []):
                 ev_type = ev.get("type", "final")
                 if ev_type == "interim":
-                    buf.mark_activity()
+                    # Only the interim's audio window (window_start_s/window_end_s) dates its segment
+                    buf.mark_activity(ev.get("window_start_s"), ev.get("window_end_s"))
                 elif ev_type == "final":
                     _call_python_add_segment(
                         buf,
@@ -185,6 +194,8 @@ def run_python_case(case: Dict[str, Any]) -> Dict[str, Any]:
                         int(ev.get("speaker", 0)),
                         ev.get("start_s"),
                         ev.get("end_s"),
+                        ev.get("window_start_s"),
+                        ev.get("window_end_s"),
                     )
                     drain_flushes(t)
                 else:
@@ -586,7 +597,7 @@ function buildTimeline(c) {
     };
 }
 
-function callAddSegment(buf, text, speaker, startS, endS) {
+function callAddSegment(buf, text, speaker, startS, endS, windowStartS = null, windowEndS = null) {
     const src = String(buf.addSegment);
     const header = src.slice(0, src.indexOf(')') + 1);
     if (header.includes('{')) {
@@ -598,6 +609,8 @@ function callAddSegment(buf, text, speaker, startS, endS) {
             start_s: startS ?? null,
             end_s: endS ?? null,
         });
+    } else if (windowStartS !== null || windowEndS !== null) {
+        buf.addSegment(text, speaker, startS ?? null, endS ?? null, windowStartS, windowEndS);
     } else if (startS !== undefined && startS !== null) {
         buf.addSegment(text, speaker, startS, endS ?? null);
     } else {
@@ -658,9 +671,10 @@ for (const c of fixture.cases) {
         for (const ev of (eventsByT.get(t) || [])) {
             const evType = ev.type || 'final';
             if (evType === 'interim') {
-                buf.markActivity();
+                buf.markActivity(ev.window_start_s ?? null, ev.window_end_s ?? null);
             } else if (evType === 'final') {
-                callAddSegment(buf, ev.text || '', Number(ev.speaker ?? 0), ev.start_s, ev.end_s);
+                callAddSegment(buf, ev.text || '', Number(ev.speaker ?? 0), ev.start_s, ev.end_s,
+                    ev.window_start_s ?? null, ev.window_end_s ?? null);
                 drain(t);
             } else {
                 throw new Error(`Unknown event type: ${evType}`);
@@ -1058,6 +1072,20 @@ def run_static_js_parity_checks(js_engine_path: Optional[Path] = None) -> List[s
                 f"[STATIC-JS] STT_LATENCY mismatch: server.py={server.STT_LATENCY_S}s vs personal-engine.js={js_lat_m.group(1)}ms"
             )
 
+    # The spoken_at estimator's other constants (seconds on both sides)
+    for py_name, js_name in (
+        ("NO_TIMESTAMP_WORDS_PER_S", "NO_TIMESTAMP_WORDS_PER_SEC"),
+        ("SEGMENT_START_MATCH_S", "SEGMENT_START_MATCH_SEC"),
+    ):
+        js_m = re.search(rf"export\s+const\s+{js_name}\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*;", js_text)
+        if not js_m:
+            errors.append(f"[STATIC-JS] Missing exported {js_name} constant in personal-engine.js")
+        elif abs(float(getattr(server, py_name)) - float(js_m.group(1))) > 1e-9:
+            errors.append(
+                f"[STATIC-JS] {py_name} mismatch: server.py={getattr(server, py_name)} vs "
+                f"personal-engine.js {js_name}={js_m.group(1)}"
+            )
+
     # 5. Timestamp, spokenAtMs, active speechDurSec, and merged short-sentence parity inside TranslationBuffer
     if tb_idx != -1:
         tb_end = js_text.find("// ==============", tb_idx)
@@ -1069,6 +1097,8 @@ def run_static_js_parity_checks(js_engine_path: Optional[Path] = None) -> List[s
             ("per-sentence spans", r"_sentenceSpans"),
             ("pending speech duration sum", r"_pendingSpeechDurSec"),
             ("pending spokenAtMs tracking", r"_pendingSpokenAtMs"),
+            ("per-segment arrival offset from interims", r"_windowOffsetMs"),
+            ("segment spoken-times estimator", r"_spokenTimesMs"),
             ("proportional pending span splitter", r"_splitPendingSpan"),
             ("span combiner", r"_combineSpans"),
             ("oldest spokenAtMs helper", r"_oldestSpokenAtMs"),

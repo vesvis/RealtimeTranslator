@@ -87,7 +87,7 @@ export function buildSystemPrompt(sourceLangName, targetLangName, userInstructio
         : '';
 
     const styleSection = cleanedUser
-        ? `**DOMAIN, STYLE & TERMINOLOGY GUIDANCE (prioritize these over generic defaults):**\n${cleanedUser}`
+        ? `**DOMAIN, STYLE & TERMINOLOGY GUIDANCE (prioritize these over generic defaults, never over rules 1-5 above):**\n${cleanedUser}`
         : `**STYLE & APPROACH:**\n${DEFAULT_STYLE_INSTRUCTIONS}`;
 
     return (
@@ -104,7 +104,7 @@ export function buildSystemPrompt(sourceLangName, targetLangName, userInstructio
         `3. Silently remove stuttering, false starts, filler words, and speech-recognition repetitions.\n` +
         `4. Carefully infer and repair speech-to-text mishearings using both [PREVIOUS_SOURCE] and the domain glossary.\n` +
         `5. Batches are cut by time, not at sentence ends. The [TARGET_BATCH] tag says whether the batch picks up a sentence the previous batch left open (continues=yes) and whether the speaker was still mid-sentence when it was cut (unfinished=yes):\n` +
-        `   - unfinished=yes: translate ONLY what was said, as the opening of a sentence that is still going. Never invent an ending, a verb or an unstated claim; if the main verb has not been spoken yet, leave it out (it may still turn out negative). End with a comma, never a period or trailing ellipses ('...').\n` +
+        `   - unfinished=yes: only the batch's last sentence is unfinished; every earlier sentence in the batch is complete. Of that last sentence, translate ONLY what was said, as the opening of a sentence that is still going. Never invent an ending, a verb or an unstated claim; if the main verb has not been spoken yet, leave it out (it may still turn out negative). End with a comma, never a period or trailing ellipses ('...').\n` +
         `   - continues=yes: carry on the open sentence from [PREVIOUS_TRANSLATION], starting in lowercase where ${targetLangName} allows, without restating what was already translated.\n\n` +
         `${styleSection}\n\n` +
         `**OUTPUT FORMAT (REQUIRED FOR LIVE VOICE SYNTHESIS):**\n` +
@@ -432,7 +432,10 @@ export function resolveVoiceForService(service, voiceId, targetLang = 'en') {
 
 // ============== TranslationBuffer ==============
 
-export const STT_LATENCY_MS = 600;
+// Dating a final's speech (spokenAtMs) when its segment had no interim to measure the recogniser's delay:
+export const STT_LATENCY_MS = 600; // a final arrives this long after its speech ends
+export const NO_TIMESTAMP_WORDS_PER_SEC = 2.2; // without timestamps, its speech lasted its words at this rate
+export const SEGMENT_START_MATCH_SEC = 0.001; // results of one segment (its interims and its final) share its start
 export const DEFAULT_BUFFER_CEILING_MS = 13000;
 export const PROCESSING_ALLOWANCE_MS = 5000;
 
@@ -448,6 +451,17 @@ const ENDS_SENTENCE_RE = /[.!?。？！؟।]["'”’)\]]*$/;
 
 function round3(value) {
     return Math.round(value * 1000) / 1000;
+}
+
+// nowMs - window end for a recognition result covering the audio [windowStartSec, windowEndSec] (stream
+// seconds; Deepgram's `start` and `start + duration`), or null without a usable window. It is how late
+// the result came, plus the constant offset from stream time to the clock.
+function arrivalOffsetMs(windowStartSec, windowEndSec, nowMs) {
+    for (const value of [windowStartSec, windowEndSec]) {
+        if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+    }
+    if (windowEndSec < windowStartSec) return null;
+    return nowMs - windowEndSec * 1000;
 }
 
 function splitAtClauseBoundary(text, minLeftWords = 10, minRightWords = 4) {
@@ -523,17 +537,35 @@ export class TranslationBuffer {
         this.clauseSplitAgeMs = clauseSplitAgeMs;
         this.hardMaxWords = hardMaxWords;
         this.currentSpeaker = 0;
+        // The segment the interims so far belong to (their window start) and its smallest arrival offset
+        this._windowStartSec = null;
+        this._windowOffsetMs = null;
     }
 
     hasPending() {
         return this.sentenceQueue.length > 0 || this.pendingText.trim().length > 0;
     }
 
-    markActivity() {
-        this.lastActivityTime = this._now();
+    // Record active speech (interim or final) so normal mid-sentence speech isn't mistaken for silence.
+    // An interim result also passes its audio window (Deepgram's `start` and `start + duration`; the
+    // interims of a segment share its `start`). The smallest arrival offset seen for the segment dates
+    // its speech when its final comes (addSegment).
+    markActivity(windowStartSec = null, windowEndSec = null) {
+        const now = this._now();
+        this.lastActivityTime = now;
+        const offsetMs = arrivalOffsetMs(windowStartSec, windowEndSec, now);
+        if (offsetMs === null) return;
+        if (this._windowStartSec !== null && Math.abs(windowStartSec - this._windowStartSec) <= SEGMENT_START_MATCH_SEC) {
+            this._windowOffsetMs = Math.min(this._windowOffsetMs, offsetMs);
+        } else {
+            this._windowStartSec = windowStartSec;
+            this._windowOffsetMs = offsetMs;
+        }
     }
 
-    addSegment(text, speakerId = 0, startSec = null, endSec = null) {
+    // A final: its text, optional speech timestamps (its first word's start and last word's end) and its
+    // audio window (see markActivity).
+    addSegment(text, speakerId = 0, startSec = null, endSec = null, windowStartSec = null, windowEndSec = null) {
         const cleaned = (typeof text === 'string' ? text : '').trim();
         if (!cleaned) return;
 
@@ -542,23 +574,21 @@ export class TranslationBuffer {
         this.currentSpeaker = speakerId;
         const hasStart = typeof startSec === 'number' && Number.isFinite(startSec);
         const hasEnd = typeof endSec === 'number' && Number.isFinite(endSec);
-        let segDurSec = 0;
+        let speech = null;
         if (hasStart) {
             const sVal = startSec;
             const eVal = (hasEnd && endSec >= sVal) ? endSec : sVal;
-            segDurSec = eVal - sVal;
+            speech = [sVal, eVal];
             if (this._pendingStartSec === null || sVal < this._pendingStartSec) {
                 this._pendingStartSec = sVal;
             }
             if (this._pendingEndSec === null || eVal > this._pendingEndSec) {
                 this._pendingEndSec = eVal;
             }
-            this._pendingSpeechDurSec += segDurSec;
+            this._pendingSpeechDurSec += eVal - sVal;
         }
 
-        // Do NOT clamp spokenAtMs to >= 0 (mocked clocks start at 0)
-        const segSpokenAtMs = now - segDurSec * 1000 - STT_LATENCY_MS;
-        const segSpokenEndMs = now - STT_LATENCY_MS;
+        const [segSpokenAtMs, segSpokenEndMs] = this._spokenTimesMs(cleaned, speech, windowStartSec, windowEndSec, now);
         if (this._pendingSpokenAtMs === null || segSpokenAtMs < this._pendingSpokenAtMs) {
             this._pendingSpokenAtMs = segSpokenAtMs;
         }
@@ -569,6 +599,34 @@ export class TranslationBuffer {
         this.lastActivityTime = now;
         this._extractSentences();
         this.lastFlushTime = this._oldestSpokenAtMs();
+    }
+
+    // [spokenAtMs, spokenEndMs] of a final segment on the buffer's clock; the segment ends here.
+    // After an interim of this segment (same window start): its speech [start, end] in stream time plus
+    // the smallest arrival offset across those interims and this final: the least late of them (finals
+    // that end on a pause come late). Only results of one segment are compared, so a mute or reconnect
+    // between segments can't skew it.
+    // Otherwise (no interims, no window): the final's arrival minus its speech and STT_LATENCY_MS;
+    // without timestamps the speech is estimated from its words.
+    _spokenTimesMs(text, speech, windowStartSec, windowEndSec, now) {
+        const offsetMs = arrivalOffsetMs(windowStartSec, windowEndSec, now);
+        let seenMs = null;
+        if (offsetMs !== null && this._windowStartSec !== null) {
+            if (Math.abs(windowStartSec - this._windowStartSec) <= SEGMENT_START_MATCH_SEC) {
+                seenMs = this._windowOffsetMs;
+            }
+        }
+        this._windowStartSec = null;
+        this._windowOffsetMs = null;
+        if (speech !== null && seenMs !== null) {
+            const bestMs = Math.min(seenMs, offsetMs);
+            return [speech[0] * 1000 + bestMs, speech[1] * 1000 + bestMs];
+        }
+        const segDurSec = speech !== null
+            ? speech[1] - speech[0]
+            : effectiveWordUnits(text) / NO_TIMESTAMP_WORDS_PER_SEC;
+        // Do NOT clamp spokenAtMs to >= 0 (mocked clocks start at 0)
+        return [now - segDurSec * 1000 - STT_LATENCY_MS, now - STT_LATENCY_MS];
     }
 
     _splitPendingSpan(leftText, rightText) {
@@ -1355,6 +1413,9 @@ export class DeepgramLiveSTT {
                 ) {
                     endSec = msg.start + msg.duration;
                 }
+                // The audio this result covers (interim results of one segment share its start)
+                const hasWindow = typeof msg.start === 'number' && Number.isFinite(msg.start)
+                    && typeof msg.duration === 'number' && Number.isFinite(msg.duration) && msg.duration >= 0;
 
                 try {
                     this._onTranscript?.({
@@ -1365,6 +1426,8 @@ export class DeepgramLiveSTT {
                         speaker: Number.isFinite(speaker) ? speaker : null,
                         startSec,
                         endSec,
+                        windowStartSec: hasWindow ? msg.start : null,
+                        windowEndSec: hasWindow ? msg.start + msg.duration : null,
                         raw: msg,
                     });
                 } catch {
@@ -2707,11 +2770,18 @@ export class PersonalTranslatorSession {
         }
     }
 
-    _handleTranscript({ transcript, isFinal, confidence, speaker, startSec = null, endSec = null }) {
+    _handleTranscript({
+        transcript, isFinal, confidence, speaker, startSec = null, endSec = null, windowStartSec = null, windowEndSec = null,
+    }) {
         if (!this._running || !transcript) return;
 
-        // Mark active speech on EVERY interim or final transcript
-        this._buffer.markActivity();
+        // Mark active speech on EVERY interim or final transcript. An interim's audio window also dates its
+        // segment's speech (the final's goes to addSegment).
+        if (isFinal) {
+            this._buffer.markActivity();
+        } else {
+            this._buffer.markActivity(windowStartSec, windowEndSec);
+        }
 
         if (confidence !== null && confidence < 0.7 && isFinal) {
             this._onWarning?.('Low audio quality detected. Try moving closer to the speaker or reducing background noise.');
@@ -2730,7 +2800,7 @@ export class PersonalTranslatorSession {
             }
 
             this._currentSpeaker = speakerId;
-            this._buffer.addSegment(transcript, speakerId, startSec, endSec);
+            this._buffer.addSegment(transcript, speakerId, startSec, endSec, windowStartSec, windowEndSec);
 
             const flushed = this._buffer.pollFlush();
             if (flushed && flushed.content) {

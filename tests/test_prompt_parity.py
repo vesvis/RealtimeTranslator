@@ -235,7 +235,9 @@ class BatchFlagsTest(unittest.TestCase):
     def test_prompt_explains_the_flags_and_keeps_rule_2(self) -> None:
         prompt = server.build_system_prompt("Turkish", "English")
         self.assertIn("When the batch is finished (unfinished=no), make every sentence complete", prompt)
-        self.assertIn("unfinished=yes: translate ONLY what was said", prompt)
+        # T7 (a): only the batch's last sentence is open; the ones before it are complete.
+        self.assertIn("unfinished=yes: only the batch's last sentence is unfinished; every earlier sentence in "
+                      "the batch is complete. Of that last sentence, translate ONLY what was said", prompt)
         self.assertIn("End with a comma, never a period", prompt)
         self.assertIn("continues=yes: carry on the open sentence", prompt)
         self.assertIn("starting in lowercase where English allows", prompt)
@@ -247,6 +249,15 @@ class BatchFlagsTest(unittest.TestCase):
         self.assertNotIn("Maintain consistent terminology, pronouns, and rhetorical flow.", prompt)
         self.assertTrue(prompt.endswith(
             "- If [TARGET_BATCH] holds only fillers or false starts, output nothing (an empty reply).\n"))
+
+    def test_the_hosts_style_guidance_never_overrides_rules_1_to_5(self) -> None:
+        # T7 (b): said where the host's own instructions go in; without them the defaults need no such line.
+        prompt = server.build_system_prompt("Turkish", "English", "Style: always end with a period.")
+        self.assertIn("**DOMAIN, STYLE & TERMINOLOGY GUIDANCE (prioritize these over generic defaults, never over "
+                      "rules 1-5 above):**\nStyle: always end with a period.\n\n", prompt)
+        self.assertLess(prompt.index("5. Batches are cut by time"), prompt.index("never over rules 1-5 above"))
+        default = server.build_system_prompt("Turkish", "English", "")
+        self.assertIn(f"**STYLE & APPROACH:**\n{server.DEFAULT_STYLE_INSTRUCTIONS}\n\n", default)
 
 
 class ProcessTaskFlagsTest(BoundedAsyncTestCase):

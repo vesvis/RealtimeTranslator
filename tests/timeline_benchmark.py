@@ -47,6 +47,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from unittest import mock
 
@@ -115,7 +116,9 @@ def chain_events(traces: Sequence[Sequence[Dict[str, Any]]], min_seconds: float,
 
 def flushes_for(events: Sequence[Dict[str, Any]]) -> List[Flush]:
     """The chunks the real TranslationBuffer flushes for a trace, as the host loop drives it: activity on
-    every transcript, a segment and a poll on each final, a poll every POLL_S, and a final flush.
+    every transcript (an interim with its audio window, which dates its segment's speech), a segment and a
+    poll on each final, a poll every POLL_S, and a final flush. The timestamps and windows come from the
+    server's own extract_speech_timestamps and extract_result_window (the traces have no word times).
     The buffer's clock (time.monotonic) is the trace's clock."""
     now = [0.0]
     out: List[Flush] = []
@@ -143,12 +146,16 @@ def flushes_for(events: Sequence[Dict[str, Any]]) -> List[Flush]:
                 text = (event.get("transcript") or "").strip()
                 if not text:
                     continue
+                result = SimpleNamespace(start=event.get("start"), duration=event.get("duration"))
+                window_start_s, window_end_s = server.extract_result_window(result)
+                if not event.get("is_final"):
+                    buf.mark_activity(window_start_s, window_end_s)
+                    continue
                 buf.mark_activity()
-                if event.get("is_final"):
-                    start, dur = event.get("start"), event.get("duration")
-                    end = start + dur if start is not None and dur is not None else None
-                    buf.add_segment(text, event.get("speaker") or 0, start_s=start, end_s=end)
-                    take(buf.poll_flush())
+                start, end = server.extract_speech_timestamps(result, SimpleNamespace(words=[]))
+                buf.add_segment(text, event.get("speaker") or 0, start_s=start, end_s=end,
+                                window_start_s=window_start_s, window_end_s=window_end_s)
+                take(buf.poll_flush())
             now[0] = t
             take(buf.poll_flush())
             t = round(t + POLL_S, 6)

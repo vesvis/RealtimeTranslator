@@ -3008,6 +3008,136 @@
           "spoken_at": 3.4
         }
       ]
+    },
+    {
+      "id": "spoken_at_from_interims",
+      "description": "spoken_at from the smallest arrival - window end across a segment's interims and its final (review fix 22). A: interims with the same window start at 0.05-0.2 s, the final 0.9 s late: spoken_at = speech start 0.2 + 0.05 = 0.25 (the fixed 0.6 s gave 1.1). B: an interim without a window (Soniox) and a final with one: today's formula, 7.0 - 2.3 - 0.6 = 4.1. C: after a 5 s mute between segments (the clock moved on, stream time didn't): only C's own results count, 6.6 + 5.15 = 11.75, not A's 0.05. E: no timestamps at all: its 11 words at 2.2 words/s are 5 s of speech, 24.0 - 5.0 - 0.6 = 18.4 (it was 23.4).",
+      "watchdog_step_s": 0.25,
+      "end_t": 28.0,
+      "events": [
+        {
+          "t": 1.1,
+          "type": "interim",
+          "text": "Bu kâinatta",
+          "speaker": 0,
+          "window_start_s": 0.0,
+          "window_end_s": 1.0
+        },
+        {
+          "t": 2.05,
+          "type": "interim",
+          "text": "Bu kâinatta her şey büyük",
+          "speaker": 0,
+          "window_start_s": 0.0,
+          "window_end_s": 2.0
+        },
+        {
+          "t": 3.2,
+          "type": "interim",
+          "text": "Bu kâinatta her şey büyük bir hikmet ile",
+          "speaker": 0,
+          "window_start_s": 0.0,
+          "window_end_s": 3.0
+        },
+        {
+          "t": 4.6,
+          "type": "final",
+          "text": "Bu kâinatta her şey büyük bir hikmet ile yaratılmıştır.",
+          "speaker": 0,
+          "start_s": 0.2,
+          "end_s": 3.1,
+          "window_start_s": 0.0,
+          "window_end_s": 3.7
+        },
+        {
+          "t": 5.5,
+          "type": "interim",
+          "text": "İnsan aklı bu",
+          "speaker": 0
+        },
+        {
+          "t": 7.0,
+          "type": "final",
+          "text": "İnsan aklı bu muazzam sanatı gördüğünde hayret eder.",
+          "speaker": 0,
+          "start_s": 4.0,
+          "end_s": 6.3,
+          "window_start_s": 3.7,
+          "window_end_s": 6.5
+        },
+        {
+          "t": 13.0,
+          "type": "interim",
+          "text": "Sonra derin bir",
+          "speaker": 0,
+          "window_start_s": 6.5,
+          "window_end_s": 7.8
+        },
+        {
+          "t": 13.35,
+          "type": "interim",
+          "text": "Sonra derin bir takdir ile",
+          "speaker": 0,
+          "window_start_s": 6.5,
+          "window_end_s": 8.2
+        },
+        {
+          "t": 15.0,
+          "type": "final",
+          "text": "Sonra derin bir takdir ile eğilir ve susar.",
+          "speaker": 0,
+          "start_s": 6.6,
+          "end_s": 8.9,
+          "window_start_s": 6.5,
+          "window_end_s": 9.4
+        },
+        {
+          "t": 24.0,
+          "type": "final",
+          "text": "Bu da zamanla herkesin anlayacağı çok güzel ve derin bir hakikattir.",
+          "speaker": 0
+        }
+      ],
+      "expected_flushes": [
+        {
+          "text": "Bu kâinatta her şey büyük bir hikmet ile yaratılmıştır.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 4.6,
+          "max_t": 4.6,
+          "src_start_s": 0.2,
+          "src_end_s": 3.1,
+          "spoken_at": 0.25
+        },
+        {
+          "text": "İnsan aklı bu muazzam sanatı gördüğünde hayret eder.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 8.5,
+          "max_t": 8.5,
+          "src_start_s": 4.0,
+          "src_end_s": 6.3,
+          "spoken_at": 4.1
+        },
+        {
+          "text": "Sonra derin bir takdir ile eğilir ve susar.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 16.0,
+          "max_t": 16.0,
+          "src_start_s": 6.6,
+          "src_end_s": 8.9,
+          "spoken_at": 11.75
+        },
+        {
+          "text": "Bu da zamanla herkesin anlayacağı çok güzel ve derin bir hakikattir.",
+          "ends_sentence": true,
+          "speaker": 0,
+          "min_t": 24.0,
+          "max_t": 24.0,
+          "spoken_at": 18.4
+        }
+      ]
     }
   ],
   "minimum_content_cases": [

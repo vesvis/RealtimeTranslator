@@ -852,7 +852,7 @@ def build_system_prompt(source_lang: str, target_lang: str, user_instructions: s
     cleaned_user = (user_instructions or "").strip()[:MAX_CONTEXT_CHARS]
 
     style_section = (
-        f"**DOMAIN, STYLE & TERMINOLOGY GUIDANCE (prioritize these over generic defaults):**\n{cleaned_user}"
+        f"**DOMAIN, STYLE & TERMINOLOGY GUIDANCE (prioritize these over generic defaults, never over rules 1-5 above):**\n{cleaned_user}"
         if cleaned_user
         else f"**STYLE & APPROACH:**\n{DEFAULT_STYLE_INSTRUCTIONS}"
     )
@@ -871,7 +871,7 @@ def build_system_prompt(source_lang: str, target_lang: str, user_instructions: s
         f"3. Silently remove stuttering, false starts, filler words, and speech-recognition repetitions.\n"
         f"4. Carefully infer and repair speech-to-text mishearings using both [PREVIOUS_SOURCE] and the domain glossary.\n"
         f"5. Batches are cut by time, not at sentence ends. The [TARGET_BATCH] tag says whether the batch picks up a sentence the previous batch left open (continues=yes) and whether the speaker was still mid-sentence when it was cut (unfinished=yes):\n"
-        f"   - unfinished=yes: translate ONLY what was said, as the opening of a sentence that is still going. Never invent an ending, a verb or an unstated claim; if the main verb has not been spoken yet, leave it out (it may still turn out negative). End with a comma, never a period or trailing ellipses ('...').\n"
+        f"   - unfinished=yes: only the batch's last sentence is unfinished; every earlier sentence in the batch is complete. Of that last sentence, translate ONLY what was said, as the opening of a sentence that is still going. Never invent an ending, a verb or an unstated claim; if the main verb has not been spoken yet, leave it out (it may still turn out negative). End with a comma, never a period or trailing ellipses ('...').\n"
         f"   - continues=yes: carry on the open sentence from [PREVIOUS_TRANSLATION], starting in lowercase where {target_lang} allows, without restating what was already translated.\n\n"
         f"{style_section}\n\n"
         f"**OUTPUT FORMAT (REQUIRED FOR LIVE VOICE SYNTHESIS):**\n"
@@ -2127,7 +2127,22 @@ def voice_fallback_message(requested: str) -> str:
 
 # ============== Translation Buffer ==============
 
-STT_LATENCY_S = 0.6
+# Dating a final's speech (spoken_at) when its segment had no interim to measure the recogniser's delay:
+STT_LATENCY_S = 0.6  # a final arrives this long after its speech ends
+NO_TIMESTAMP_WORDS_PER_S = 2.2  # without timestamps, its speech lasted its words at this rate
+SEGMENT_START_MATCH_S = 0.001  # results of one segment (its interims and its final) share its start
+
+
+def _arrival_offset(window_start_s: Any, window_end_s: Any, now: float) -> Optional[float]:
+    """now - window end for a recognition result covering the audio [window_start_s, window_end_s] (stream
+    seconds; Deepgram's `start` and `start + duration`), or None without a usable window. It is how late
+    the result came, plus the constant offset from stream time to the clock."""
+    for value in (window_start_s, window_end_s):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return None
+    if window_end_s < window_start_s:
+        return None
+    return now - float(window_end_s)
 
 _CLAUSE_PUNCT_RE = re.compile(r"[,;:،；：](?=\s|$)")
 _CLAUSE_CONJ_RE = re.compile(
@@ -2260,10 +2275,25 @@ class TranslationBuffer:
         self.clause_split_age_s = clause_split_age_s
         self.hard_max_words = hard_max_words
         self.current_speaker = 0
+        # The segment the interims so far belong to (their window start) and its smallest arrival offset
+        self._window_start_s: Optional[float] = None
+        self._window_offset_s: Optional[float] = None
 
-    def mark_activity(self) -> None:
-        """Record active speech (interim or final) so normal mid-sentence speech isn't mistaken for silence."""
-        self.last_activity_time = time.monotonic()
+    def mark_activity(self, window_start_s: Optional[float] = None, window_end_s: Optional[float] = None) -> None:
+        """Record active speech (interim or final) so normal mid-sentence speech isn't mistaken for silence.
+
+        An interim result also passes its audio window (Deepgram's `start` and `start + duration`; the
+        interims of a segment share its `start`). The smallest arrival offset seen for the segment dates
+        its speech when its final comes (add_segment). Soniox interims have no window."""
+        now = time.monotonic()
+        self.last_activity_time = now
+        offset = _arrival_offset(window_start_s, window_end_s, now)
+        if offset is None:
+            return
+        if self._window_start_s is not None and abs(window_start_s - self._window_start_s) <= SEGMENT_START_MATCH_S:
+            self._window_offset_s = min(self._window_offset_s, offset)
+        else:
+            self._window_start_s, self._window_offset_s = float(window_start_s), offset
 
     def add_segment(
         self,
@@ -2271,8 +2301,11 @@ class TranslationBuffer:
         speaker_id: int = 0,
         start_s: Optional[float] = None,
         end_s: Optional[float] = None,
+        window_start_s: Optional[float] = None,
+        window_end_s: Optional[float] = None,
     ) -> None:
-        """Add incoming final ASR text with optional speech timestamps, extracting complete sentences."""
+        """Add incoming final ASR text with optional speech timestamps (its first word's start and last
+        word's end) and the final's audio window (see mark_activity), extracting complete sentences."""
         text = (text or "").strip()
         if not text:
             return
@@ -2289,21 +2322,18 @@ class TranslationBuffer:
             and not isinstance(end_s, bool)
             and math.isfinite(end_s)
         )
+        speech: Optional[Tuple[float, float]] = None
         if has_start:
             s_val = float(start_s)
             e_val = float(end_s) if (has_end and float(end_s) >= s_val) else s_val
-            seg_dur = e_val - s_val
+            speech = (s_val, e_val)
             if self._pending_start_s is None or s_val < self._pending_start_s:
                 self._pending_start_s = s_val
             if self._pending_end_s is None or e_val > self._pending_end_s:
                 self._pending_end_s = e_val
-            self._pending_speech_dur_s += seg_dur
-        else:
-            seg_dur = 0.0
+            self._pending_speech_dur_s += e_val - s_val
 
-        # Do NOT clamp spoken_at to >= 0 (mocked clocks start at 0.0)
-        seg_spoken_at = now - seg_dur - STT_LATENCY_S
-        seg_spoken_end = now - STT_LATENCY_S
+        seg_spoken_at, seg_spoken_end = self._spoken_times(text, speech, window_start_s, window_end_s, now)
         if self._pending_spoken_at is None or seg_spoken_at < self._pending_spoken_at:
             self._pending_spoken_at = seg_spoken_at
         if self._pending_spoken_end is None or seg_spoken_end > self._pending_spoken_end:
@@ -2312,6 +2342,38 @@ class TranslationBuffer:
         self.last_activity_time = now
         self._extract_sentences()
         self.last_flush_time = self._oldest_spoken_at()
+
+    def _spoken_times(
+        self,
+        text: str,
+        speech: Optional[Tuple[float, float]],
+        window_start_s: Optional[float],
+        window_end_s: Optional[float],
+        now: float,
+    ) -> Tuple[float, float]:
+        """(spoken_at, spoken_end) of a final segment on the buffer's clock; the segment ends here.
+
+        After an interim of this segment (same window start): its speech (start, end) in stream time plus
+        the smallest arrival offset across those interims and this final: the least late of them (finals
+        that end on a pause come late). Only results of one segment are compared, so a mute or reconnect
+        between segments can't skew it.
+        Otherwise (no interims, no window, Soniox): the final's arrival minus its speech and
+        STT_LATENCY_S; without timestamps the speech is estimated from its words."""
+        offset = _arrival_offset(window_start_s, window_end_s, now)
+        seen = None
+        if offset is not None and self._window_start_s is not None:
+            if abs(window_start_s - self._window_start_s) <= SEGMENT_START_MATCH_S:
+                seen = self._window_offset_s
+        self._window_start_s = self._window_offset_s = None
+        if speech is not None and seen is not None:
+            best = min(seen, offset)
+            return speech[0] + best, speech[1] + best
+        if speech is not None:
+            seg_dur = speech[1] - speech[0]
+        else:
+            seg_dur = _effective_word_units(text) / NO_TIMESTAMP_WORDS_PER_S
+        # Do NOT clamp spoken_at to >= 0 (mocked clocks start at 0.0)
+        return now - seg_dur - STT_LATENCY_S, now - STT_LATENCY_S
 
     def _split_pending_span(
         self, left_text: str, right_text: str
@@ -3435,6 +3497,19 @@ def extract_speech_timestamps(result: Any, alt: Any) -> Tuple[Optional[float], O
     return start_s, end_s
 
 
+def extract_result_window(result: Any) -> Tuple[Optional[float], Optional[float]]:
+    """(start, end) of the audio a recognition result covers: Deepgram's `start` and `start + duration`
+    (interim results of one segment share its start), or (None, None). Soniox interims have neither."""
+    start = getattr(result, "start", None)
+    duration = getattr(result, "duration", None)
+    for value in (start, duration):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return None, None
+    if duration < 0:
+        return None, None
+    return float(start), float(start) + float(duration)
+
+
 _STT_WEIGHT_SUFFIX_RE = re.compile(r":[-+]?\d+(?:\.\d+)?$")
 _KEYTERM_SEP_RE = re.compile(r"[\s\-''’.,/]+")
 _KEY_PREFIX_RE = re.compile(r"^(?:Token|Bearer)\s+", re.IGNORECASE)
@@ -4522,11 +4597,13 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             if not transcript:
                 return
 
-            # Mark active speech on EVERY interim or final so active phrases never trigger false silence flushes
-            transcript_buffer.mark_activity()
+            # Mark active speech on EVERY interim or final so active phrases never trigger false silence
+            # flushes. An interim's audio window also dates its segment's speech (the final's goes to add_segment).
             is_final = bool(getattr(result, "is_final", True))
+            window_start_s, window_end_s = extract_result_window(result)
 
             if not is_final:
+                transcript_buffer.mark_activity(window_start_s, window_end_s)
                 buffer_content = transcript_buffer.get_buffer_content()
                 draft_text = f"{buffer_content} {transcript}" if buffer_content else transcript
                 try:
@@ -4540,6 +4617,7 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
                     pass
                 return
 
+            transcript_buffer.mark_activity()
             speaker_id = extract_speaker_id(alt, default=current_speaker)
             # Diarization flicker guard: require >= 8 words or 2 consecutive final segments from the candidate speaker
             if speaker_id != current_speaker:
@@ -4561,7 +4639,8 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             speaker_name = get_speaker_name(speaker_id, session=session)
 
             src_start_s, src_end_s = extract_speech_timestamps(result, alt)
-            transcript_buffer.add_segment(transcript, speaker_id, start_s=src_start_s, end_s=src_end_s)
+            transcript_buffer.add_segment(transcript, speaker_id, start_s=src_start_s, end_s=src_end_s,
+                                          window_start_s=window_start_s, window_end_s=window_end_s)
             buffer_content = transcript_buffer.get_buffer_content()
             if buffer_content:
                 try:
