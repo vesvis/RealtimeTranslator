@@ -205,8 +205,11 @@ class ProviderLibraryLogLevelTest(unittest.TestCase):
 
     @classmethod
     def probe(cls, opt_in: bool) -> Dict[str, Any]:
+        # Importing server loads a .env into this process, so its provider keys are left out too: the
+        # probe logs at DEBUG, and a failure message carries its stderr.
         env = {k: v for k, v in os.environ.items()
-               if k not in ("LOG_PROVIDER_DEBUG", "OPENAI_LOG", "DEEPGRAM_LOGGING", "STT_PROVIDER")}
+               if k not in ("LOG_PROVIDER_DEBUG", "OPENAI_LOG", "DEEPGRAM_LOGGING", "STT_PROVIDER")
+               and not k.upper().endswith("_API_KEY")}
         env.update(LOG_LEVEL="DEBUG", TRANSLATOR_TIER="premium", PYTHONIOENCODING="utf-8")
         if opt_in:
             env["LOG_PROVIDER_DEBUG"] = "1"
