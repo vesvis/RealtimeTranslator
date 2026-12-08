@@ -732,6 +732,120 @@ const scenarios = {
         same(page.sockets.length, 2, 'the earlier retry opened no second socket');
     },
 
+    // Fix 24: a 4029 (room full, or a per-network limit) is retried on its own schedule (15, 30, 60 s).
+    // `online` and `visibilitychange` used to reconnect at once, hammering a full room; they now leave
+    // the wait alone. After a join, a normal drop is again reconnected at once by `online`.
+    async busy_wait_is_respected() {
+        const page = createPage();
+        page.sockets[0].serverOpen();
+        page.sockets[0].serverClose(4029);
+        await flush();
+        same(page.status(), 'Busy — retrying', 'busy: status');
+        same(page.info(), 'Busy — retrying in 15 s...', 'busy: banner');
+        await page.clock.advance(5000);
+        page.fireWindow('online');
+        await page.setVisibility('hidden');
+        await page.setVisibility('visible');
+        same(page.sockets.length, 1, 'busy: online and visibilitychange wait for the retry');
+        await page.clock.advance(9999);
+        same(page.sockets.length, 1, 'busy: no socket before 15 s');
+        await page.clock.advance(1);
+        same(page.sockets.length, 2, 'busy: retried at 15 s');
+
+        page.sockets[1].serverOpen();
+        page.sockets[1].serverClose(4029); // still full: the next wait is 30 s
+        await flush();
+        same(page.info(), 'Busy — retrying in 30 s...', 'busy again: banner');
+        await page.clock.advance(20000);
+        page.fireWindow('online');
+        await page.setVisibility('visible');
+        same(page.sockets.length, 2, 'busy again: the events wait');
+        await page.clock.advance(10000);
+        same(page.sockets.length, 3, 'busy again: retried at 30 s');
+
+        page.socket.serverOpen();
+        page.socket.serverMessage(sessionInfo());
+        await flush();
+        same(page.status(), 'Live', 'joined: status');
+        page.socket.serverClose(1006);
+        await flush();
+        page.fireWindow('online');
+        same(page.sockets.length, 4, 'joined, then dropped: online reconnects at once');
+
+        // A connect of the listener's own (Retry) ends the wait: a drop after it is reconnected at once.
+        page.socket.serverOpen();
+        page.socket.serverClose(4029);
+        await flush();
+        page.el('retryBtn').dispatch('click');
+        same(page.sockets.length, 5, 'busy, then Retry: a socket at once');
+        page.socket.serverOpen();
+        page.socket.serverClose(1006);
+        await flush();
+        page.fireWindow('online');
+        same(page.sockets.length, 6, 'after Retry, dropped: online reconnects at once');
+    },
+
+    // Fix 24: the server accepts a socket before it refuses one, so "Connected — waiting for speaker"
+    // flashed before "Room not found". The status says connecting until session_info.
+    async status_waits_for_session_info() {
+        const page = createPage();
+        const written = [];
+        const status = page.el('statusText');
+        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(status), 'textContent').set;
+        Object.defineProperty(status, 'textContent', {
+            get() { return this._text; },
+            set(value) { written.push(String(value)); setter.call(this, value); },
+        });
+        page.sockets[0].serverOpen();
+        await flush();
+        same(page.status(), 'Connecting...', 'open: status');
+        page.sockets[0].serverClose(4004);
+        await flush();
+        same(page.status(), 'Room not found', 'refused: status');
+        same(written, ['Room not found'], 'refused: statuses shown after the page loaded');
+
+        page.el('retryBtn').dispatch('click'); // a room that is there, but paused
+        page.socket.serverOpen();
+        await flush();
+        same(page.status(), 'Connecting...', 'retry, open: status');
+        page.socket.serverMessage({ ...sessionInfo(), session: { ...sessionInfo().session, is_live: false } });
+        await flush();
+        same(page.status(), 'Connected — waiting for speaker', 'joined a paused room: status');
+
+        page.socket.serverClose(1006); // a reconnect keeps its own status until it joins
+        await page.clock.advance(2000);
+        page.socket.serverOpen();
+        await flush();
+        same(page.status(), 'Reconnecting (1)...', 'reconnect, open: status');
+        page.socket.serverMessage(sessionInfo());
+        await flush();
+        same(page.status(), 'Live', 'reconnect, joined: status');
+    },
+
+    // Fix 24: audio blocked after clips were queued with their captions (shown when each plays): the
+    // drain that keeps the last two clips used to drop those captions. They go to the transcript, in
+    // order, ahead of the new clip's; nothing is shown twice.
+    async locked_drain_keeps_captions() {
+        const page = createPage();
+        const ws = page.sockets[0];
+        ws.serverOpen();
+        ws.serverMessage(sessionInfo());
+        page.el('audioUnlockBtn').dispatch('click');
+        await flush();
+        ['One.', 'Two.', 'Three.'].forEach((text) => ws.serverMessage(audio(text)));
+        same(page.queueTexts(), ['One.', 'Two.', 'Three.'], 'unlocked: clips queued with their captions');
+        page.player.opts.onAutoplayBlocked(); // the browser refused to play: audio is locked again
+        ws.serverMessage(audio('Four.'));
+        await flush();
+        same(captionTexts(page), ['One.', 'Two.', 'Three.', 'Four.'], 'locked: every caption is in the transcript');
+        same(page.el('teleprompterText').textContent, 'Four.', 'locked: the newest caption on stage');
+        same(page.queueTexts(), ['', '', ''], 'locked: the last clips wait for unlock without captions');
+        ['Five.', 'Six.'].forEach((text) => ws.serverMessage(audio(text)));
+        await flush();
+        same(captionTexts(page), ['One.', 'Two.', 'Three.', 'Four.', 'Five.', 'Six.'], 'locked: no caption twice');
+        same(page.queueTexts(), ['', '', ''], 'locked: still the last three clips');
+    },
+
     // Fix 16 drops a listener whose oldest frame waited too long, with 1013. As fix 7 intended, it
     // rejoins after 2 s with its buffered audio, captions and wake lock; and since the server
     // accepted it, a second drop is retried after 2 s again, not 4.

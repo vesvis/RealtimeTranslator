@@ -666,10 +666,10 @@
             this._onBufferingChange = onBufferingChange;
 
             this._decodeCtx = null;
-            this._queue = [];          // Ready-to-play items (strict FIFO via _seqOrder)
+            this._queue = [];          // Ready-to-play items, in enqueue order (strict FIFO)
             this._pendingSeq = 0;
             this._nextInsertSeq = 0;
-            this._staging = new Map(); // seq -> item (preserves order while async decoding)
+            this._staging = new Map(); // enqueue order -> item (preserves order while async decoding)
 
             this._isPlaying = false;
             this._currentItem = null;

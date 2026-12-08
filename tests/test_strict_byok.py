@@ -478,6 +478,16 @@ class HostingTest(StrictByokTestBase):
         self.assertEqual(session.config["tts_service"], "elevenlabs")
         self.assertEqual(ws.messages("warning"), [])
 
+    async def test_a_bare_bearer_or_token_is_no_key(self) -> None:
+        # Fix 24: the word alone was kept as the key, so the host went live and every request got a 401.
+        pin_provider_settings(self)
+        ws, task, session = await self.host({"deepgram": "Bearer", "openai": " Token "})
+        await asyncio.wait_for(task, timeout=3.0)
+        self.assertEqual(ws.close_codes, [4003])
+        self.assertIn("Deepgram and OpenAI API keys", ws.messages("error")[0]["message"])
+        self.assertFalse(session.is_live)
+        self.assertEqual(self.ledger.sent, [], "a refused host builds no speech, translation or voice client")
+
 
 class TtsServiceRuleTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -499,6 +509,22 @@ class TtsServiceRuleTest(unittest.TestCase):
         pin_provider_settings(self)
         self.assertEqual(server.missing_api_keys({"openai": "k"}), ["deepgram"])
         self.assertTrue(server.check_api_keys({"deepgram": "k", "openai": "k"}, "openai"))
+
+
+class CleanApiKeyTest(unittest.TestCase):
+    """A pasted key is trimmed of quotes and a "Token "/"Bearer " prefix; the word alone is no key
+    (fix 24: as providers.test_key and personal-engine.js cleanKey)."""
+
+    def test_the_word_alone_is_no_key(self) -> None:
+        for raw in ("Bearer", "Token", "  bearer  ", "TOKEN", '"Bearer"', "'Token '", "Bearer   ", "dummy_key"):
+            with self.subTest(raw=raw):
+                self.assertEqual(server.clean_api_key(raw), "")
+
+    def test_a_prefixed_key_keeps_the_key(self) -> None:
+        self.assertEqual(server.clean_api_key("Bearer sk-test"), "sk-test")
+        self.assertEqual(server.clean_api_key(' "Token dg-test" '), "dg-test")
+        self.assertEqual(server.clean_api_key("Tokenized-key-123"), "Tokenized-key-123")
+        self.assertEqual(server.clean_api_key("Bearer-abc"), "Bearer-abc")
 
 
 if __name__ == "__main__":

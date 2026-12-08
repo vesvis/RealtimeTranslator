@@ -261,7 +261,8 @@ def parse_usage(usage) -> dict:
 class TokenUsage:
     """Running token totals of one session's chat completions: counts only, never text.
 
-    personal-engine.js TokenUsage keeps the same totals and gives the same summary().
+    personal-engine.js TokenUsage keeps the same token totals and gives the same summary(); `failed` and
+    `models` (for the server's usage line) are the server's only.
     """
 
     _COUNTS = ("requests", "failed", "prompt", "cached", "cache_write", "completion", "reasoning")
@@ -413,7 +414,8 @@ async def test_key(service: str, key: str) -> dict:
     key = (key or "").strip()
     if len(key) >= 2 and key[0] == key[-1] and key[0] in ("'", '"'):
         key = key[1:-1].strip()
-    key = re.sub(r"^(?:Token|Bearer)\s+", "", key, flags=re.IGNORECASE).strip()
+    # A pasted "Token <key>" / "Bearer <key>" header value; the word alone is no key (nothing is sent).
+    key = re.sub(r"^(?:Token|Bearer)(?:\s+|$)", "", key, flags=re.IGNORECASE).strip()
     if not key:
         return _result("invalid", "Paste your key first.")
     if len(key) > 512 or any(c.isspace() for c in key):

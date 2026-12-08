@@ -172,6 +172,31 @@ class ItemSeqTest(BoundedAsyncTestCase):
         items = await self.settle(3)
         self.assertEqual([i["seq"] for i in items], [1, 2, 3])
 
+    async def test_a_split_chunks_items_are_copies_of_the_chunk(self) -> None:
+        # Fix 24: each part was built field by field and left host_conn_id at 0; now only its text and
+        # timing differ from the chunk's.
+        delivered: List[server.ProcessingTask] = []
+        deliver = self.processor._deliver_audio
+
+        async def record(task: server.ProcessingTask, *args: Any) -> None:
+            delivered.append(task)
+            await deliver(task, *args)
+
+        self.processor._deliver_audio = record
+        source = ("Bu birinci cümle yedi kelimeden daha uzun olmalı. "
+                  "Bu ikinci cümle de yedi kelimeden daha uzun olmalı.")
+        await self.processor.enqueue(source, 2, source_span_s=4.0, ends_sentence=False, src_start_s=1.0,
+                                     src_end_s=5.0, speaker_gap_s=0.7, spoken_at=time.monotonic(), host_conn_id=7)
+        await self.settle(2)
+        self.assertEqual(len(delivered), 2)
+        self.assertEqual([t.host_conn_id for t in delivered], [7, 7])
+        self.assertEqual([(t.session_id, t.speaker_id, t.merged) for t in delivered], [("975310", 2, False)] * 2)
+        self.assertEqual([t.text for t in delivered], [source, ""], "the source goes with the first part")
+        self.assertEqual([t.ends_sentence for t in delivered], [True, False], "the last part ends as the chunk did")
+        self.assertEqual([t.speaker_gap_s for t in delivered], [0.7, 0.0])
+        self.assertEqual((delivered[0].src_start_s, delivered[-1].src_end_s), (1.0, 5.0))
+        self.assertEqual([t.seq for t in delivered], [1, 2])
+
     async def test_a_number_is_skipped_where_listeners_miss_speech(self) -> None:
         self.translation.plan["Anahtar reddedilen parça burada."] = "fatal"
         with self.assertLogs(server.logger, level="INFO"):

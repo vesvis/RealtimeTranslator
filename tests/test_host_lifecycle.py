@@ -74,6 +74,10 @@ class HostLifecycleTest(unittest.TestCase):
     def test_a_reconnect_while_paused_stays_paused(self) -> None:
         self.run_scenario("reconnect_while_paused_stays_paused")
 
+    def test_the_wake_lock_is_released_while_paused_and_taken_again_on_resume(self) -> None:
+        # Fix 24
+        self.run_scenario("wake_lock_released_while_paused")
+
     def test_a_failed_resume_stays_paused_without_reconnecting(self) -> None:
         self.run_scenario("resume_failure_stays_paused")
 

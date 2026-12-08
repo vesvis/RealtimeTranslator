@@ -30,11 +30,14 @@
 
     let reconnectTimeout = null;
     // The server accepts every socket before it refuses one (it closes right after), so an open
-    // socket proves nothing: both backoffs start over only on session_info, once a join succeeded.
+    // socket proves nothing: the backoffs start over on session_info (a join succeeded), not on open.
     let reconnectAttempt = 0;
     // Close code 4029 (room full or a per-IP limit on shared Wi-Fi) is retried on its own, slower schedule.
     const BUSY_RETRY_DELAYS_MS = [15000, 30000, 60000];
     let busyRetryAttempt = 0;
+    // When the busy retry is due (Date.now() ms; 0: none pending). `online` and `visibilitychange` don't
+    // reconnect before it: a full room or a per-network limit isn't fixed by a network change.
+    let busyRetryAt = 0;
     let heartbeatInterval = null;
     // Dead-socket watchdog: the page pings every HEARTBEAT_INTERVAL_MS and the server answers "pong",
     // so even a silent room sends something. No message of any kind for SILENCE_LIMIT_MS means the
@@ -65,7 +68,8 @@
     // with Retry, another code or a reload.
     let shouldReconnect = true;
     // Stages the server reports as stopped ('translation' | 'voice' -> text). Cleared on every
-    // (re)connect and room status message; the server resends any still down right after both.
+    // (re)connect and room status message. The server sends any still down when a listener joins and
+    // after each live status; a paused or ended status leaves them cleared.
     const serviceNotices = new Map();
 
     const el = {};
@@ -348,7 +352,7 @@
         });
 
         window.addEventListener('online', () => {
-            if (sessionCode && shouldReconnect && !isConnected) {
+            if (sessionCode && shouldReconnect && !isConnected && !waitingOutBusyRetry()) {
                 clearTimeout(reconnectTimeout);
                 reconnectAttempt = 0;
                 connectWebSocket(sessionCode);
@@ -367,7 +371,8 @@
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') {
                 if (isConnected) requestWakeLock();
-                if (sessionCode && shouldReconnect && (!websocket || websocket.readyState === WebSocket.CLOSED)) {
+                if (sessionCode && shouldReconnect && !waitingOutBusyRetry()
+                    && (!websocket || websocket.readyState === WebSocket.CLOSED)) {
                     clearTimeout(reconnectTimeout);
                     reconnectAttempt = 0;
                     connectWebSocket(sessionCode);
@@ -541,9 +546,15 @@
         updateQueueBadge();
     }
 
+    // A busy (4029) retry is pending and not yet due (see busyRetryAt).
+    function waitingOutBusyRetry() {
+        return busyRetryAt > Date.now();
+    }
+
     function connectWebSocket(code) {
         clearTimeout(reconnectTimeout);
         stopHeartbeat();
+        busyRetryAt = 0;
 
         if (websocket) {
             try { websocket.close(); } catch {}
@@ -566,13 +577,14 @@
 
         // Every handler ignores a socket that has since been replaced, so a late event from an old
         // socket can't stop playback or schedule a second reconnect.
+        // The status stays "Connecting..." until session_info: the server accepts a socket before it
+        // refuses one (e.g. 4004 "Room not found"), so an open socket isn't a joined room yet.
         ws.onopen = () => {
             if (ws !== websocket) return;
             lastMessageAt = Date.now();
             isConnected = true;
             hideBanners();
             clearServiceNotices();
-            setStatus('connecting', 'Connected — waiting for speaker');
             requestWakeLock();
         };
 
@@ -689,6 +701,7 @@
         if (code === 4029) {
             const busyDelay = BUSY_RETRY_DELAYS_MS[Math.min(busyRetryAttempt, BUSY_RETRY_DELAYS_MS.length - 1)];
             busyRetryAttempt++;
+            busyRetryAt = Date.now() + busyDelay;
             setStatus('connecting', 'Busy — retrying');
             showInfo(`Busy — retrying in ${Math.round(busyDelay / 1000)} s...`);
             scheduleReconnect(busyDelay);
@@ -871,12 +884,13 @@
 
         if (!audioUnlocked) {
             // Keep up to 3 most recent segments ready so unlocking plays right away without duplicating
-            // captions. A captions-only item still queued (from before audio was blocked) shows its
-            // caption now, ahead of this one's.
+            // captions. An item queued with its caption (from before audio was blocked: a captions-only
+            // one, or a clip whose caption shows when it plays) shows it now, ahead of this one's; the
+            // clips kept are queued again without it, like every clip that arrives while audio is locked.
             if (player.getQueueCount() >= 3) {
                 const drained = player.drainQueue();
                 drained.forEach((it) => {
-                    if (it.silent && it.text) {
+                    if (it.text) {
                         updateTeleprompter(it.text, it.original, it.speaker);
                         appendTranscriptEntry(it.text, it.original, it.speaker, false);
                     }

@@ -3207,6 +3207,26 @@
       "note": "A filler word inside real speech is kept"
     },
     {
+      "text": "…",
+      "expected": false,
+      "note": "A lone ellipsis character (U+2026), e.g. a model's whole reply: punctuation, not content (fix 24)"
+    },
+    {
+      "text": " … … ",
+      "expected": false,
+      "note": "Only ellipsis characters and spaces"
+    },
+    {
+      "text": "Şey…",
+      "expected": false,
+      "note": "Lone Turkish filler with an ellipsis character"
+    },
+    {
+      "text": "Bu konu…",
+      "expected": true,
+      "note": "Real words before an ellipsis character are kept"
+    },
+    {
       "text": "Iı",
       "expected": true,
       "note": "Capital-I hesitation",

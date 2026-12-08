@@ -490,6 +490,46 @@ const scenarios = {
         t.same(page.status(), 'On air', 'on air');
     },
 
+    // Fix 24: the screen may sleep while the room is auto-paused (a phone forgotten on the lectern drained
+    // its battery). The wake lock goes at the pause, isn't taken again on return to the page or on a
+    // reconnect while paused, and comes back with "resumed".
+    async wake_lock_released_while_paused(t) {
+        const page = await t.load(pagePath);
+        const held = () => page.wakeLock.sentinels.filter((s) => !s.released).length;
+        const s1 = await page.goLive();
+        t.same(held(), 1, 'on air: the wake lock is held');
+
+        s1.serverMessage({ type: 'auto_paused', reason: 'no_speech', after_s: 900 });
+        await flush();
+        t.same(held(), 0, 'paused: the wake lock is released');
+        const requested = page.wakeLock.sentinels.length;
+        await page.setVisibility('hidden');
+        await page.setVisibility('visible');
+        t.same(page.wakeLock.sentinels.length, requested, 'paused: not taken again on return to the page');
+
+        s1.serverClose(1006); // a reconnect while paused
+        await page.clock.advance(1000);
+        const s2 = page.socket;
+        s2.serverOpen();
+        s2.serverMessage({ type: 'ready', session_id: '123456', listener_count: 0, paused: true });
+        s2.serverMessage({ type: 'auto_paused', reason: 'no_speech', after_s: 900 });
+        await flush();
+        t.same(page.status(), 'Paused', 'reconnected, still paused');
+        t.same(page.wakeLock.sentinels.length, requested, 'paused: not taken again by the reconnect');
+        t.same(held(), 0, 'paused: none held');
+
+        await page.click('resumeBtn');
+        t.same(held(), 0, 'Resume pressed: not before the server answers');
+        s2.serverMessage({ type: 'resumed' });
+        await flush();
+        t.same(page.status(), 'On air', 'resumed: on air');
+        t.same(held(), 1, 'resumed: the wake lock is taken again');
+
+        await page.setVisibility('hidden');
+        await page.setVisibility('visible');
+        t.same(held(), 1, 'on air: taken again on return to the page');
+    },
+
     // Resume can't reopen speech recognition (key, credit): the error is shown, the room stays paused,
     // nothing reconnects, and Resume can be pressed again.
     async resume_failure_stays_paused(t) {

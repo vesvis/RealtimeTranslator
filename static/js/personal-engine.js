@@ -125,7 +125,7 @@ const NON_SPLIT_ABBREVS = new Set([
     'mr.', 'mrs.', 'ms.', 'st.',
 ]);
 const NO_SPACE_SCRIPT_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u0e00-\u0e7f\u0e80-\u0eff\u1780-\u17ff\u1000-\u109f]/;
-const PUNCT_WS_RE = /[\s.!?。？！؟।,;:'"()[\]{}\-—–]+/g;
+const PUNCT_WS_RE = /[\s.!?。？！؟।,;:'"()[\]{}\-—–…]+/g;
 const FILLER_WORDS = new Set(['uh', 'um', 'er', 'ah', 'hm', 'hmm', 'mm', 'ıı', 'ee', 'şey']);
 const TTS_RETRY_BACKOFFS_MS = [600, 1400];
 const TRANSLATION_RETRY_BACKOFF_MS = 500;
@@ -149,8 +149,8 @@ const DEEPGRAM_WS_BASE_URL = 'wss://api.deepgram.com';
 // ============== Internal Helpers & Caches ==============
 
 const voiceCache = new Map();       // `${service}:${keyHash}` -> { ts, voices }
-const modelQuirks = new Map();      // model -> { temperature, maxKey, reasoning }
-const rejectedModels = new Map();   // `${model}:${keyHash}` -> expiresAtMs
+const modelQuirks = new Map();      // model -> { temperature, maxKey, reasoning, cacheKey }
+const rejectedModels = new Map();   // `tts:${model}:${keyHash}` -> expiresAtMs (voice models only)
 
 function nowMs() {
     return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -164,7 +164,8 @@ function cleanKey(val) {
     if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
         trimmed = trimmed.slice(1, -1).trim();
     }
-    trimmed = trimmed.replace(/^(?:Token|Bearer)\s+/i, '').trim();
+    // A pasted "Token <key>" / "Bearer <key>" header value; the word alone is no key (as providers.test_key).
+    trimmed = trimmed.replace(/^(?:Token|Bearer)(?:\s+|$)/i, '').trim();
     return trimmed && trimmed !== 'dummy_key' ? trimmed : '';
 }
 
@@ -1627,8 +1628,8 @@ export function parseUsage(usage) {
     };
 }
 
-// Running token totals of one session's chat completions: counts only, never text (the same totals and
-// summary() as providers.py TokenUsage).
+// Running token totals of one session's chat completions: counts only, never text (the same token totals
+// and summary() as providers.py TokenUsage, which also counts failed requests and models for the server's log).
 export class TokenUsage {
     constructor() {
         this.requests = 0;
@@ -1961,7 +1962,6 @@ export async function translateSegment({
             fetchImpl,
             usage,
         });
-        if (typeof translated !== 'string') return null;
         // No text, or only punctuation or a lone filler (the model may answer ','): nothing to say.
         return hasMinimumContent(translated) ? translated : '';
     } catch (err) {

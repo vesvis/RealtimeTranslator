@@ -316,6 +316,25 @@ class SameOwnerTakeoverTest(HostTakeoverTestBase):
         self.assertEqual(self.listener.live_flags(), [True, True])
         self.assert_owner(b)
 
+    async def test_pending_text_is_translated_after_a_takeover_with_no_listener(self) -> None:
+        # Fix 24: the trailing flush ran only with listeners connected, so with none the replaced
+        # connection's last words were never translated (the new host page never got them).
+        self.session.listener_ws_set.discard(self.listener)
+        a = FakeHostSocket("A", self.config())
+        a_task = await self.connect_live(a)
+        pending = "Bu cümle henüz bitmedi ve konuşmacı devam ediyor"
+        await self.stts[0].emit_final(pending)
+
+        b = FakeHostSocket("B", self.config())
+        await self.connect_live(b)
+        await asyncio.wait_for(a_task, timeout=2.0)
+        await self.settle()
+
+        self.assertEqual(self.translated, [pending])
+        self.assertEqual([m["original"] for m in b.messages("translation")], [pending])
+        server.generate_speech.assert_not_called()  # nobody is listening: no voice is made
+        self.assert_owner(b)
+
     async def test_older_connection_that_arrives_late_is_refused(self) -> None:
         # A starts first but its sign-in check is slow; B, started later, takes the room meanwhile.
         a = FakeHostSocket("A", self.config(token_kind="slow"))

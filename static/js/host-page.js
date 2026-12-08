@@ -214,7 +214,7 @@ function showToast(msg, ms = TOAST_MS) {
 
 // Screen readers: the banners are display:none until shown, and a live region that appears together
 // with its text often isn't announced. So each banner's text also goes to an always-rendered,
-// visually hidden live region in host.html (srReconnect polite; srService and srError assertive),
+// visually hidden live region in host.html (srReconnect and srPause polite; srService and srError assertive),
 // cleared when the banner hides so the next message is read again.
 function announce(region, text) {
     if (region && region.textContent !== text) region.textContent = text;
@@ -839,14 +839,24 @@ async function toggleMicTest() {
 }
 
 // ---------- Screen Wake Lock (same pattern as Personal and Listener) ----------
-// Phone auto-lock suspends the page and the mic, silently ending the broadcast.
+// Phone auto-lock suspends the page and the mic, silently ending the broadcast. Not while auto-paused:
+// a phone forgotten on the lectern may sleep then; "resumed" takes the lock again (syncWakeLock).
+function wantsWakeLock() {
+    return isBroadcasting() && !autoPaused;
+}
+
+function syncWakeLock() {
+    if (wantsWakeLock()) requestWakeLock();
+    else releaseWakeLock();
+}
+
 async function requestWakeLock() {
-    if (!('wakeLock' in navigator) || wakeLockSentinel || wakeLockPending) return;
+    if (!('wakeLock' in navigator) || wakeLockSentinel || wakeLockPending || !wantsWakeLock()) return;
     wakeLockPending = true;
     try {
         const sentinel = await navigator.wakeLock.request('screen');
-        if (!isBroadcasting()) {
-            // The broadcast ended while the request was pending.
+        if (!wantsWakeLock()) {
+            // The broadcast ended or paused while the request was pending.
             sentinel.release().catch(() => {});
             return;
         }
@@ -958,12 +968,14 @@ function enterAutoPause(afterS) {
     resumePending = false;
     el.pauseText.textContent = `Paused after ${formatDuration(afterS || 900)} without speech, to save your speech-recognition minutes. Press Resume to go on.`;
     updateBroadcastUI();
+    syncWakeLock(); // released: the screen may sleep while paused
 }
 
 function leaveAutoPause() {
     autoPaused = false;
     resumePending = false;
     updateBroadcastUI();
+    syncWakeLock();
 }
 
 function requestResume() {
@@ -1135,7 +1147,7 @@ async function connectHostSocket() {
 
 function handleHostMessage(socket, data) {
     const awaitingReady = broadcastState === 'connecting' || broadcastState === 'reconnecting';
-    if (data.type === 'ready' || (data.type === 'status' && awaitingReady)) {
+    if (data.type === 'ready') {
         if (typeof data.listener_count === 'number') {
             currentListeners = data.listener_count;
             el.listenerCount.textContent = String(currentListeners);
@@ -1409,7 +1421,7 @@ function onHostReady(socket, data) {
     }
 
     updateBroadcastUI();
-    requestWakeLock();
+    syncWakeLock(); // a reconnect to a paused room lets it go
 
     clearInterval(heartbeatTimer);
     heartbeatTimer = setInterval(() => {
@@ -1734,7 +1746,7 @@ window.addEventListener('beforeunload', (e) => {
     }
 });
 
-// The browser drops the wake lock whenever the page is hidden; take it back on return.
+// The browser drops the wake lock whenever the page is hidden; take it back on return (not while auto-paused).
 document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible' || !isBroadcasting()) return;
     if (micStream && micStream.getAudioTracks().some((t) => t.readyState === 'ended')) {

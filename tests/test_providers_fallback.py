@@ -196,8 +196,32 @@ class ChatCompleteTest(BoundedAsyncTestCase):
 # ---------------------------------------------------------------------------------------------
 
 
+async def _first_openai_request() -> None:
+    client = openai.AsyncOpenAI(api_key=TEST_KEY, base_url="http://openai.test/v1", max_retries=0,
+                                http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: completion())))
+    try:
+        await client.chat.completions.create(model=PRIMARY, messages=MESSAGES)
+    finally:
+        await client.close()
+
+
 class MockOpenAIMixin:
-    """Routes the real OpenAI SDK to self.handle(request) and records every request."""
+    """Routes the real OpenAI SDK to self.handle(request) and records every request.
+
+    The SDK does part of its setup on a process's first request, not at import: it imports its chat
+    resource and response types and builds their validators (0.3-0.5 s here, seconds on a cold disk).
+    Classes run in name order, so in a test run that was PipelineTest's first test, inside its 3 s waits
+    and the server's 7 s translation limit; it failed once in a full run (fix 24). setUpClass pays that
+    cost once, before any test's clock starts."""
+
+    _sdk_warmed = False
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()  # type: ignore[misc]
+        if not MockOpenAIMixin._sdk_warmed:
+            asyncio.run(_first_openai_request())
+            MockOpenAIMixin._sdk_warmed = True
 
     def mock_openai(self, *, target: Any) -> None:
         self.requests: List[httpx.Request] = []
@@ -315,6 +339,35 @@ class TestKeyTest(MockOpenAIMixin, BoundedAsyncTestCase):
                 self.assertEqual([b["model"] for b in self.sent()], [PRIMARY] * requests)
                 if expected == "valid":
                     self.assertIn(PRIMARY, result["message"])
+
+    async def test_the_word_bearer_or_token_alone_is_no_key_and_nothing_is_sent(self) -> None:
+        # Fix 24: a pasted "Bearer" (or "Token") with no key after it was checked as the key itself.
+        rest_requests: List[str] = []
+
+        class RecordingClient:
+            async def get(self, url: str, **kwargs: Any) -> Any:
+                rest_requests.append(url)
+                return SimpleNamespace(status_code=401, text="", json=lambda: {})
+
+        patcher = mock.patch.object(providers, "get_http_client", RecordingClient)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for service in ("openai", "deepgram", "elevenlabs"):
+            for pasted in ("Bearer", "Token", "  bearer  ", "TOKEN", '"Bearer"', "'Token '"):
+                with self.subTest(service=service, pasted=pasted):
+                    self.requests.clear()
+                    result = await providers.test_key(service, pasted)
+                    self.assertEqual((result["ok"], result["status"], result["message"]),
+                                     (False, "invalid", "Paste your key first."))
+                    self.assertEqual((self.requests, rest_requests), ([], []), "nothing is sent")
+        # A whole header value still gives its key; a key that merely starts with the word stays whole.
+        self.requests.clear()
+        self.handle = lambda request: completion("ok")
+        self.assertTrue((await providers.test_key("openai", f"Bearer {TEST_KEY}"))["ok"])
+        self.assertEqual([r.headers["authorization"] for r in self.requests], [f"Bearer {TEST_KEY}"])
+        self.requests.clear()
+        await providers.test_key("openai", "Tokenized-key-123")
+        self.assertEqual([r.headers["authorization"] for r in self.requests], ["Bearer Tokenized-key-123"])
 
 
 # ---------------------------------------------------------------------------------------------
@@ -573,6 +626,22 @@ const out = {
     out.voice = { first, second, first_speech: firstSpeech, second_speech: speech.slice(firstSpeech.length) };
 }
 
+{   // The word "Bearer" or "Token" alone is no key: nothing is sent (fix 24, as providers.test_key).
+    const sent = [];
+    const record = async (url, init) => { sent.push(init.headers.Authorization); return completion('EN.'); };
+    const bare = [];
+    for (const pasted of ['Bearer', 'Token', '  bearer  ', '"Token"']) {
+        const warnings = [];
+        const result = await translateSegment({ text: 'Merhaba.', apiKey: pasted, model: MODEL,
+                                                onWarning: (m) => warnings.push(m), fetchImpl: record });
+        bare.push({ result, warnings });
+    }
+    const bareSent = sent.length;
+    const whole = await translateSegment({ text: 'Merhaba.', apiKey: `Bearer ${KEYS.openai}`, model: MODEL,
+                                           fetchImpl: record });
+    out.bare_scheme = { bare, bare_sent: bareSent, whole, sent };
+}
+
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -629,6 +698,15 @@ class JsProviderCallsTest(unittest.TestCase):
         self.assertFalse(run["running"])
         self.assertEqual(run["queued"], 0)
         self.assertEqual(run["warnings"], [])
+
+    def test_the_word_bearer_or_token_alone_is_no_key(self) -> None:
+        run = self.js["bare_scheme"]
+        for case in run["bare"]:
+            self.assertIsNone(case["result"])
+            self.assertEqual(case["warnings"], ["Translation skipped: missing OpenAI API key."])
+        self.assertEqual(run["bare_sent"], 0, "nothing is sent")
+        self.assertEqual(run["whole"], "EN.")
+        self.assertEqual(run["sent"], ["Bearer sk-test-not-a-key"], "a whole header value still gives its key")
 
     def test_the_voice_fallback_notice_comes_once_per_session(self) -> None:
         voice = self.js["voice"]

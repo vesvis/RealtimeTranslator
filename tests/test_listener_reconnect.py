@@ -96,6 +96,16 @@ class ListenerReconnectTest(unittest.TestCase):
     def test_visibility_change_retakes_the_wake_lock_or_reconnects(self) -> None:
         self.run_scenario("visibility_change")
 
+    # Fix 24
+    def test_a_busy_retry_is_not_cut_short_by_online_or_visibility(self) -> None:
+        self.run_scenario("busy_wait_is_respected")
+
+    def test_the_status_says_connecting_until_the_join_is_confirmed(self) -> None:
+        self.run_scenario("status_waits_for_session_info")
+
+    def test_captions_of_clips_drained_while_audio_is_locked_are_kept(self) -> None:
+        self.run_scenario("locked_drain_keeps_captions")
+
     def test_a_stale_listener_dropped_with_1013_rejoins_quickly_with_its_audio(self) -> None:
         self.run_scenario("stale_listener_dropped_with_1013_twice")
 

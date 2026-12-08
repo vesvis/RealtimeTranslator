@@ -13,12 +13,15 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import logging
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Dict
 from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -130,6 +133,115 @@ class DeepgramFinishNoiseTest(BoundedAsyncTestCase):
                                      1011, "internal error")
             connection._logger.error("tasks cancellation timed out: %s", "TimeoutError")
         self.assertEqual(len(logs.records), 2, "every other SDK error still passes")
+
+
+# Imports server.py with LOG_LEVEL=DEBUG and no .env in a fresh interpreter, then drives every library
+# that logs a key or a transcript at DEBUG, all on this machine: a websockets handshake with the key in a
+# header and a frame holding it (Deepgram's and Soniox's shapes), the OpenAI SDK and httpx on a mock
+# transport, and make_stt's real Deepgram SDK stream against a local socket. Prints the log levels.
+_DEBUG_LOG_PROBE = r"""
+import asyncio, json, logging, sys
+import dotenv
+dotenv.load_dotenv = lambda *args, **kwargs: False  # no .env: only this process's environment
+sys.path.insert(0, sys.argv[1])
+SECRET = sys.argv[2]
+import httpx, openai, websockets
+import server
+try:
+    from websockets.asyncio.client import connect
+    HEADERS = "additional_headers"
+except ImportError:  # websockets 12, as the Deepgram SDK does
+    from websockets.legacy.client import connect
+    HEADERS = "extra_headers"
+
+
+async def main():
+    async def handler(ws, *args):
+        async for _ in ws:
+            pass
+
+    async with websockets.serve(handler, "127.0.0.1", 0) as listening:
+        port = listening.sockets[0].getsockname()[1]
+        async with connect(f"ws://127.0.0.1:{port}/v1/listen", **{HEADERS: {"Authorization": f"Token {SECRET}"}}) as ws:
+            await ws.send(json.dumps({"api_key": SECRET}))
+
+        def answer(request):
+            return httpx.Response(200, json={
+                "id": "chatcmpl-test", "object": "chat.completion", "created": 0, "model": "gpt-test",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]})
+
+        client = openai.AsyncOpenAI(api_key=SECRET, base_url="http://openai.test/v1", max_retries=0,
+                                    http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+        await client.chat.completions.create(model="gpt-test", messages=[{"role": "user", "content": SECRET}])
+        await client.close()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as rest:
+            await rest.get("http://deepgram.test/v1/projects", headers={"Authorization": f"Token {SECRET}"})
+
+        async def on_error(message):
+            pass
+
+        stream = server.make_stt({"deepgram": SECRET}, "tr", diarize=False, interim=True, on_error=on_error)
+        stream._websocket_url = f"ws://127.0.0.1:{port}/v1/listen"
+        started = await stream.start(server.stt_options("tr", diarize=False, interim=True))
+        await stream.finish()
+
+    print(json.dumps({
+        "root": logging.getLogger().getEffectiveLevel(),
+        "libraries": {name: logging.getLogger(name).getEffectiveLevel() for name in server.PROVIDER_LIBRARY_LOGGERS},
+        "deepgram_stream": stream._logger.getEffectiveLevel(),
+        "deepgram_started": started,
+    }))
+
+
+asyncio.run(main())
+"""
+
+
+class ProviderLibraryLogLevelTest(unittest.TestCase):
+    """At LOG_LEVEL=DEBUG the provider libraries log WARNING and above only, unless LOG_PROVIDER_DEBUG=1
+    (unsafe: the same run then shows the key in the log, which proves the probe reaches the leaks)."""
+
+    SECRET = "sk-DEBUG-LOG-SENTINEL-7f3a"
+
+    @classmethod
+    def probe(cls, opt_in: bool) -> Dict[str, Any]:
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("LOG_PROVIDER_DEBUG", "OPENAI_LOG", "DEEPGRAM_LOGGING", "STT_PROVIDER")}
+        env.update(LOG_LEVEL="DEBUG", TRANSLATOR_TIER="premium", PYTHONIOENCODING="utf-8")
+        if opt_in:
+            env["LOG_PROVIDER_DEBUG"] = "1"
+        run = subprocess.run([sys.executable, "-c", _DEBUG_LOG_PROBE, str(REPO_ROOT), cls.SECRET],
+                             cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, encoding="utf-8",
+                             timeout=120)
+        if run.returncode != 0:
+            raise AssertionError(f"the probe failed:\n{run.stderr[-3000:]}")
+        return {"log": run.stdout + run.stderr, **json.loads(run.stdout.strip().splitlines()[-1])}
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.pinned = cls.probe(opt_in=False)
+        cls.opted_in = cls.probe(opt_in=True)
+
+    def test_debug_logging_shows_no_key_or_transcript(self) -> None:
+        self.assertEqual(self.pinned["root"], logging.DEBUG, "the probe runs at LOG_LEVEL=DEBUG")
+        self.assertTrue(self.pinned["deepgram_started"], "the Deepgram SDK stream ran")
+        self.assertNotIn(self.SECRET, self.pinned["log"])
+
+    def test_the_provider_libraries_log_warnings_only(self) -> None:
+        self.assertEqual(set(self.pinned["libraries"]), {"websockets", "httpx", "httpcore", "openai", "deepgram"})
+        for name, level in self.pinned["libraries"].items():
+            self.assertEqual(level, logging.WARNING, name)
+        self.assertEqual(self.pinned["deepgram_stream"], logging.WARNING, "the Deepgram SDK's own logger")
+
+    def test_the_unsafe_opt_in_follows_log_level_and_the_probe_reaches_the_leaks(self) -> None:
+        for name, level in self.opted_in["libraries"].items():
+            self.assertEqual(level, logging.DEBUG, name)
+        self.assertEqual(self.opted_in["deepgram_stream"], logging.DEBUG)
+        log = self.opted_in["log"]
+        self.assertIn(f"Authorization: Token {self.SECRET}", log, "the websockets handshake")
+        self.assertIn(f"combined_headers: {{'Accept': 'application/json', 'Authorization': 'Token {self.SECRET}'",
+                      log, "the Deepgram SDK's headers")
+        self.assertIn(f"'content': '{self.SECRET}'", log, "the OpenAI SDK's request (a transcript)")
 
 
 if __name__ == "__main__":

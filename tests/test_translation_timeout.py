@@ -121,7 +121,7 @@ class TranslateTextTimeLimitTest(BoundedAsyncTestCase):
         self.assertEqual((usage.requests, usage.failed), (1, 1), "the failed try isn't hidden by the retry")
 
     async def test_an_answer_with_no_text_is_not_a_failure(self) -> None:
-        for content in ("", "  ", None, ",", " . ", "Um."):
+        for content in ("", "  ", None, ",", " . ", "Um.", "…", "(…)"):  # "…": U+2026 (fix 24)
             with self.subTest(content=content):
                 self.handler = lambda request, c=content: _completion(c)
                 self.assertEqual(await server.translate_text("Eee, şey, yani…", self.session), "")
@@ -174,6 +174,7 @@ process.stdout.write(JSON.stringify({
     fail_once: await run(failOnce, 3000),
     empty: await run(async () => ok(''), 3000),
     comma: await run(async () => ok(','), 3000),
+    ellipsis: await run(async () => ok('…'), 3000),
 }));
 """
 
@@ -208,7 +209,7 @@ class TranslateSegmentTimeLimitTest(unittest.TestCase):
         self.assertEqual(self.js["fail_once"]["warnings"], 0)
 
     def test_an_answer_with_no_text_is_not_a_failure(self) -> None:
-        for name in ("empty", "comma"):
+        for name in ("empty", "comma", "ellipsis"):
             with self.subTest(answer=name):
                 self.assertEqual(self.js[name]["result"], "")
                 self.assertEqual(self.js[name]["warnings"], 0)

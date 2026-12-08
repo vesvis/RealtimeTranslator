@@ -55,6 +55,19 @@ logging.basicConfig(
 )
 logger = logging.getLogger("realtime_translator")
 
+# At DEBUG these libraries log what can hold a user's key or speech: the websockets handshake to Deepgram
+# ("Authorization: Token ...") and a Soniox stream's first frame (its key), the OpenAI SDK's request
+# options (the transcript). Whatever LOG_LEVEL says, they log WARNING and above only.
+# LOG_PROVIDER_DEBUG=1 lets them follow LOG_LEVEL: unsafe (keys reach the log), for local debugging only.
+PROVIDER_LIBRARY_LOGGERS = ("websockets", "httpx", "httpcore", "openai", "deepgram")
+LOG_PROVIDER_DEBUG = os.getenv("LOG_PROVIDER_DEBUG", "false").strip().lower() in ("1", "true", "yes", "on")
+# The Deepgram SDK 3.x builds its loggers itself, one per client, so the "deepgram" name above doesn't reach
+# them (it is pinned in case a version logs by name): make_stt passes this level to each client.
+DEEPGRAM_SDK_LOG_LEVEL = logging.NOTSET if LOG_PROVIDER_DEBUG else logging.WARNING
+if not LOG_PROVIDER_DEBUG:
+    for _name in PROVIDER_LIBRARY_LOGGERS:
+        logging.getLogger(_name).setLevel(logging.WARNING)
+
 # Provider tiers (TRANSLATOR_TIER=premium|budget) - must be imported after load_dotenv()
 import providers
 LOG_TRANSCRIPTS = os.getenv("LOG_TRANSCRIPTS", "false").strip().lower() in ("1", "true", "yes", "on")
@@ -169,7 +182,7 @@ _STANDALONE_ORDINAL_RE = re.compile(r"^[0-9]+\.$")
 _NO_SPACE_SCRIPT_RE = re.compile(
     r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u0e00-\u0e7f\u0e80-\u0eff\u1780-\u17ff\u1000-\u109f]"
 )
-_PUNCT_WS_RE = re.compile(r"[\s.!?。？！؟।,;:'\"()\[\]{}\-—–]+")
+_PUNCT_WS_RE = re.compile(r"[\s.!?。？！؟।,;:'\"()\[\]{}\-—–…]+")
 _CACHE_MAX_AGE_RE = re.compile(r"max-age\s*=\s*(\d+)", re.IGNORECASE)
 _FILLER_INTERJECTIONS = frozenset({"uh", "um", "er", "ah", "hm", "hmm", "mm", "ıı", "ee", "şey"})
 
@@ -1590,17 +1603,17 @@ class TranslationProcessor:
                     else None
                 )
                 sub_ends = task.ends_sentence if is_last else True
-                sub_task = ProcessingTask(
+                # A copy of the chunk with this part's text and timing: the rest (session, speaker,
+                # merged, host_conn_id) is the chunk's own.
+                sub_task = replace(
+                    task,
                     text=task.text if is_first else "",
-                    session_id=task.session_id,
-                    speaker_id=task.speaker_id,
                     source_span_s=max(0.5, task.source_span_s * share),
                     ends_sentence=sub_ends,
                     src_start_s=sub_start,
                     src_end_s=sub_end,
                     speaker_gap_s=task.speaker_gap_s if is_first else 0.0,
                     spoken_at=sub_spoken_at,
-                    merged=task.merged,
                     seq=self._next_item_seq(task),
                 )
                 sub_tts = asyncio.create_task(
@@ -3069,8 +3082,8 @@ async def generate_speech(
 
     try:
         if service == "elevenlabs":
-            el_key = session.api_keys.get("elevenlabs")
-            if not el_key or el_key == "dummy_key":
+            el_key = providers.session_key(session.api_keys, "elevenlabs")
+            if not el_key:
                 logger.warning("TTS error (elevenlabs): missing ElevenLabs API key for session %s", session.id)
                 return None
             formatted_text = format_text_for_tts(text)
@@ -3109,8 +3122,8 @@ async def generate_speech(
             )
 
         if service == "deepgram":
-            dg_key = session.api_keys.get("deepgram")
-            if not dg_key or dg_key == "dummy_key":
+            dg_key = providers.session_key(session.api_keys, "deepgram")
+            if not dg_key:
                 return None
             dg_failure: Optional[providers.ProviderFailure] = None
             try:
@@ -3169,9 +3182,10 @@ LISTENER_SLOW_CLOSE_CODE = 1013
 # background task (_drop_listener). The listener's per-IP slot is released when its handler ends, i.e.
 # once that socket is really closed.
 LISTENER_CLOSE_TIMEOUT_S = 3.0
-# Strong refs to fire-and-forget tasks: listener senders, closes of dropped listeners and of replaced
-# host sockets, and host status updates. At shutdown they are cancelled and awaited for at most
-# BACKGROUND_TASKS_SHUTDOWN_TIMEOUT_S (a close that ignores the cancel is left behind).
+# Strong refs to fire-and-forget tasks: listener senders, closes of dropped listeners, of replaced host
+# sockets and of ended broadcasts, host status updates, speech-recognition stream closes and broadcast-limit
+# watchers. At shutdown they are cancelled and awaited for at most BACKGROUND_TASKS_SHUTDOWN_TIMEOUT_S
+# (a close that ignores the cancel is left behind).
 _background_tasks: Set[asyncio.Task] = set()
 BACKGROUND_TASKS_SHUTDOWN_TIMEOUT_S = 3.0
 
@@ -3581,7 +3595,8 @@ def extract_result_window(result: Any) -> Tuple[Optional[float], Optional[float]
 
 _STT_WEIGHT_SUFFIX_RE = re.compile(r":[-+]?\d+(?:\.\d+)?$")
 _KEYTERM_SEP_RE = re.compile(r"[\s\-''’.,/]+")
-_KEY_PREFIX_RE = re.compile(r"^(?:Token|Bearer)\s+", re.IGNORECASE)
+# A pasted "Token <key>" / "Bearer <key>" header value; the word alone is no key (as providers.test_key).
+_KEY_PREFIX_RE = re.compile(r"^(?:Token|Bearer)(?:\s+|$)", re.IGNORECASE)
 
 
 def clean_api_key(val: Any) -> str:
@@ -3758,7 +3773,7 @@ def make_stt(
 ):
     """Create the configured STT streaming connection (Soniox or Deepgram) with the session's own key.
 
-    Raises ValueError without that key (check_api_keys refuses such a host first). DeepgramClient("")
+    Raises ValueError without that key (missing_api_keys refuses such a host first). DeepgramClient("")
     would read DEEPGRAM_API_KEY from the environment, so it is never built without one.
     `room` only labels log lines.
     """
@@ -3779,6 +3794,7 @@ def make_stt(
         )
     dg_config = DeepgramClientOptions(
         api_key=stt_key,
+        verbose=DEEPGRAM_SDK_LOG_LEVEL,  # at DEBUG its loggers log the stream's headers, the key included
         options={"termination_exception_connect": True},
     )
     dg_client = DeepgramClient(stt_key, dg_config)
@@ -3987,7 +4003,7 @@ async def lifespan(app: FastAPI):
             sess.processor.stop()
             log_session_usage(sess)
             await sess.close_openai_client()
-        await _cancel_background_tasks()  # listener senders, socket closes, host status updates
+        await _cancel_background_tasks()  # listener senders, socket and stream closes, status updates, limit watchers
         await providers.close_http_client()
 
 
@@ -4493,10 +4509,11 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
 
 
 # The newest host connection from the room's owner takes the room over: a reconnect after a drop
-# (the old socket may be half-open for up to a minute), or the host moving to another tab or
-# device. The replaced connection is closed with HOST_TAKEOVER_CLOSE_CODE, and so is an older
-# connection that reaches the room after a newer one took it. host.html shows "continued in another
-# tab or device" for that code and doesn't reconnect, so two tabs never fight over a room.
+# (the old socket may be half-open for up to about 90 s: uvicorn pings every 30 s and waits 60 s),
+# or the host moving to another tab or device. The replaced connection is closed with
+# HOST_TAKEOVER_CLOSE_CODE, and so is an older connection that reaches the room after a newer one
+# took it. The host page shows "continued in another tab or device" for that code and doesn't
+# reconnect, so two tabs never fight over a room.
 HOST_TAKEOVER_CLOSE_CODE = 4010
 HOST_TAKEOVER_CLOSE_REASON = "Taken over by a new connection"
 HOST_CLOSE_TIMEOUT_S = 3.0
@@ -5111,9 +5128,11 @@ async def host_broadcast_ws(websocket: WebSocket, session_id: str):
             except Exception:
                 pass
 
-        # Flush any trailing buffered text so connected listeners receive the final sentence (also
-        # after a takeover: session is set only once this connection owned the room, and it's its speech)
-        if session is not None and transcript_buffer is not None and transcript_buffer.has_pending() and session.listener_ws_set:
+        # Flush any trailing buffered text, so the last sentence is translated (also after a takeover:
+        # session is set only once this connection owned the room, and it's its speech). Also with no
+        # listener connected: the host page (a takeover's, or a reconnect's) shows it, and it is the
+        # next chunk's context. It costs only this text; with nobody listening, no voice is made.
+        if session is not None and transcript_buffer is not None and transcript_buffer.has_pending():
             trailing = transcript_buffer.flush_with_meta(force_all=True)
             if trailing.content:
                 await session.processor.enqueue(
