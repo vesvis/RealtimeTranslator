@@ -91,6 +91,32 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(m["sentence_start_delay_s"], {"p5": 18.0, "p50": 23.0, "p95": 23.2})
         self.assertEqual(m["early_starts_per_9min"], 0.0)
 
+    def test_long_session_delay_growth_and_fast_voice(self) -> None:
+        # One 2 s sentence a minute for 12 minutes, each 1 s later than the one before: 1 s per minute.
+        items = [item(k, recv=60 * k + 3, spoken=60 * k, true=60 * k, true_end=60 * k + 2, ends=True, starts=True)
+                 for k in range(12)]
+        plays = [dict(played(k, 60 * k + D + k, 60 * k + D + k + 2), rate=1.0 if k < 9 else 1.1) for k in range(12)]
+        m = tb.measure([{"target_delay_s": D, "items": items}], [plays], seconds=720.0)
+        self.assertEqual(m["delay_growth_s_per_min"], 1.0)
+        self.assertEqual(m["delay_p50_by_minute_s"]["0"], D)
+        self.assertEqual(m["delay_p50_by_minute_s"]["11"], D + 11)
+        self.assertEqual(m["delay_after_10_min_s"], {"p50": D + 10, "p95": D + 10}, "the sentence in minute 11")
+        self.assertEqual(m["voice_at_or_above_1_10"], 0.25, "3 of 12 equal clips at 1.10x")
+        self.assertEqual(m["max_rate"], 1.1)
+
+
+class ChainEventsTest(unittest.TestCase):
+    def test_traces_run_back_to_back_until_the_length_is_reached(self) -> None:
+        a = [{"t": 0.5, "start": 0.0, "text": "a1"}, {"t": 10.0, "start": None, "text": "a2"}]
+        b = [{"t": 1.0, "start": 0.2, "text": "b1"}, {"t": 4.0, "text": "b2"}]
+        events = tb.chain_events([a, b], min_seconds=20.0, gap_s=1.0)
+        # a covers 0..10; b starts 11 s in (11..15); then a again from 16 s, after which 27 s >= 20 s.
+        self.assertEqual([e["text"] for e in events], ["a1", "a2", "b1", "b2", "a1", "a2"])
+        self.assertEqual([e["t"] for e in events], [0.5, 10.0, 12.0, 15.0, 16.5, 26.0])
+        self.assertEqual([e.get("start") for e in events], [0.0, None, 11.2, None, 16.0, None])
+        self.assertEqual(a[0], {"t": 0.5, "start": 0.0, "text": "a1"}, "the traces themselves are unchanged")
+        self.assertEqual(tb.chain_events([], min_seconds=60.0), [])
+
 
 FLUSHES = [
     tb.Flush(at=3.0, text="Birinci parça burada", ends_sentence=False, src_start_s=0.0, src_end_s=3.0,
@@ -226,6 +252,10 @@ class EndToEndTest(unittest.TestCase):
         delay = m["sentence_start_delay_s"]
         self.assertGreaterEqual(delay["p5"], D - 1.0)
         self.assertLessEqual(delay["p50"], D + 1.0)
+        self.assertLessEqual(m["max_rate"], 1.25)
+        lag = m["lag_reports"]
+        self.assertGreater(lag["count"], 0, "the page sends its lag report while it plays")
+        self.assertEqual(lag["dropped_max"], 0)
 
 
 if __name__ == "__main__":

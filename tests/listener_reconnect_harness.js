@@ -197,6 +197,7 @@ function createPage(options = {}) {
         setTargetDelaySec(sec) { this.targetDelays.push(sec); }
         async unlock() { return true; }
         jumpToLive() { return []; }
+        getLagReport() { return { behindSec: 0, queuedSec: 0, dropped: 0 }; }
         startNext() {
             this.playing = this.queue.shift();
             this.opts.onItemStart(this.playing);
@@ -237,11 +238,15 @@ function createPage(options = {}) {
     };
     const problems = []; // console errors/warnings from the page
     const record = (level) => (...args) => problems.push(`console.${level}: ${args.map(String).join(' ')}`);
+    const infos = []; // console.info lines (not problems; scenarios may check them)
 
     const storage = new Map();
     if (prefs) storage.set('rt_listener_prefs', JSON.stringify(prefs));
     const sandbox = {
-        console: { log() {}, info() {}, debug() {}, warn: record('warn'), error: record('error') },
+        console: {
+            log() {}, debug() {}, info: (...args) => infos.push(args.map(String).join(' ')),
+            warn: record('warn'), error: record('error'),
+        },
         URLSearchParams,
         TextDecoder,
         Blob,
@@ -323,6 +328,7 @@ function createPage(options = {}) {
         sockets,
         wakeLock,
         problems,
+        infos,
         audio,
         itemLog,
         // When each item started (ms on the page clock), by id
@@ -1031,11 +1037,177 @@ const scenarios = {
         near(startAt(page, 'R3'), 64.75, 'R3\'s slot (64.6 s) is 0.1 s after R2 ended: the breath makes it 0.25 s');
     },
 
+    // ---- Catch-up, the queue's limits and the lag report (review round 7 T0, fix 21b) ----
+    // The expected rates come from the player's named constants (AudioUtils.PLAYBACK_LIMITS), so the
+    // owner can tune them without touching these checks.
+
+    // A clip that arrives `behind` s past its slot, with nothing queued or playing, starts at once at the
+    // catch-up rate: 1.0x on its slot, CATCHUP_MAX_RATE from CATCHUP_FULL_BEHIND_S, then the recovery ramp.
+    // A captions-only item's timer runs at the same rate.
+    async catch_up_rate_ramp() {
+        const page = createPage({ realPlayer: true });
+        const ws = await joinLive(page);
+        const L = page.sandbox.AudioUtils.PLAYBACK_LIMITS;
+        const behinds = [0, 1, 2, 5, L.RECOVERY_START_BEHIND_S,
+            (L.RECOVERY_START_BEHIND_S + L.RECOVERY_FULL_BEHIND_S) / 2, L.RECOVERY_FULL_BEHIND_S, 120];
+        let t = 30;
+        for (const [i, behind] of behinds.entries()) {
+            await at(page, t);
+            ws.serverMessage(clipFrame(page, { id: `B${i}`, dur: 2, spokenAt: t - behind - 18, ends: true, seq: i + 1 }));
+            await at(page, t + 10);
+            t += 10;
+        }
+        behinds.forEach((behind, i) => {
+            near(rateOf(page, `B${i}`), expectedRate(L, behind), `${behind} s behind`, 0.0005);
+            near(endAt(page, `B${i}`) - startAt(page, `B${i}`), 2 / expectedRate(L, behind), `${behind} s behind: played 2 s of audio at that rate`, 0.002);
+        });
+        // The owner's choice, through the constants: 1.0 on time, halfway at half CATCHUP_FULL_BEHIND_S.
+        near(rateOf(page, 'B0'), 1.0, 'on its slot: 1.0x');
+        near(rateOf(page, 'B2'), L.CATCHUP_MAX_RATE, `${L.CATCHUP_FULL_BEHIND_S} s behind: the full catch-up rate`);
+        near(rateOf(page, 'B7'), L.RECOVERY_MAX_RATE, 'far behind: the recovery maximum, never more');
+        same(page.audio.plays.map((p) => p.rate).filter((r) => r < 1 || r > L.RECOVERY_MAX_RATE), [], 'rates outside 1.0..max');
+
+        // Captions-only (silent) item 5 s behind: shown for its duration at the catch-up rate.
+        await at(page, t);
+        ws.serverMessage(captionsOnlyFrame({ id: 'S', text: 'one two three four five six seven eight nine ten', spokenAt: t - 5 - 18, ends: true, seq: 20 }, page));
+        await at(page, t + 10);
+        near(startAt(page, 'S'), t, 'the silent item starts at once');
+        near(endAt(page, 'S') - startAt(page, 'S'), 4 / expectedRate(L, 5), 'its 4 s at the catch-up rate');
+
+        // Directly, from far ahead of the slot to far behind it: never below 1.0, never above the
+        // recovery maximum, never slower when further behind.
+        const player = page.player;
+        const now = page.clock.now();
+        let prev = 0;
+        for (let b = -60; b <= 600; b += 0.1) {
+            const rate = player._computePlaybackRate({ localSpokenAtMs: now - (18 + b) * 1000, durationSec: 3 });
+            if (rate < 1 || rate > L.RECOVERY_MAX_RATE || rate < prev) {
+                failures.push(`direct: ${b.toFixed(1)} s behind gives ${rate} (before: ${prev})`);
+                break;
+            }
+            prev = rate;
+        }
+        check(L.CATCHUP_MAX_RATE >= 1 && L.RECOVERY_MAX_RATE >= L.CATCHUP_MAX_RATE, 'constants: 1 <= catch-up <= recovery');
+        check(L.CATCHUP_FULL_BEHIND_S <= L.RECOVERY_START_BEHIND_S && L.RECOVERY_START_BEHIND_S < L.RECOVERY_FULL_BEHIND_S, 'constants: ramps in order');
+    },
+
+    // Fix 21's rules with the faster rate: an end-aligned piece starts after its slot on purpose, so it
+    // plays at 1.0x and ends where its continuation is due (no mid-sentence gap); behind, the next
+    // sentence still waits its 250 ms breath and then catches up.
+    async end_align_and_breath_with_catch_up() {
+        const page = createPage({ realPlayer: true });
+        const ws = await joinLive(page);
+        const L = page.sandbox.AudioUtils.PLAYBACK_LIMITS;
+        ws.serverMessage(clipFrame(page, { id: 'A', dur: 4, spokenAt: 0, ends: false, seq: 1, src: [0, 6] }));
+        await at(page, 23);
+        // B's English (5 s) is longer than its speech (3 s): C, the next sentence, starts behind its slot.
+        ws.serverMessage(clipFrame(page, { id: 'B', dur: 5, spokenAt: 6, ends: true, seq: 2, src: [6, 9] }));
+        ws.serverMessage(clipFrame(page, { id: 'C', dur: 2, spokenAt: 9, ends: true, seq: 3, src: [9, 10.5] }));
+        await at(page, 60);
+        near(startAt(page, 'A'), 20, 'A end-aligned: its slot + the 2 s its audio is short');
+        near(rateOf(page, 'A'), 1.0, 'A plays at 1.0x (its late start is deliberate)');
+        near(startAt(page, 'B'), endAt(page, 'A'), 'B follows A with no gap');
+        near(startAt(page, 'B'), 24, 'B on its slot');
+        near(rateOf(page, 'B'), 1.0, 'B on its slot: 1.0x');
+        near(startAt(page, 'C') - endAt(page, 'B'), 0.25, 'C, behind: the breath after B\'s sentence end');
+        near(startAt(page, 'C'), 29.25, 'C after B (24 + 5 s) and the breath');
+        near(rateOf(page, 'C'), expectedRate(L, 2.25), 'C, 2.25 s behind its slot (27 s): the catch-up rate', 0.0005);
+        check(rateOf(page, 'C') > 1.0, 'C is sped up');
+    },
+
+    // The queue holds minutes of audio (MAX_QUEUED_AUDIO_S), not 24 clips: nothing is dropped under the
+    // limit. Over it the oldest clip is dropped, its caption kept in the transcript, counted in the lag
+    // report and logged once on the console.
+    async queue_holds_minutes_of_audio() {
+        const page = createPage({ realPlayer: true });
+        const ws = await joinLive(page);
+        const L = page.sandbox.AudioUtils.PLAYBACK_LIMITS;
+        const dur = 2.9;
+        const under = Math.floor(L.MAX_QUEUED_AUDIO_S / dur); // 62 clips: 179.8 s
+        for (let i = 0; i < under; i++) {
+            ws.serverMessage(clipFrame(page, { id: `C${i}`, dur, spokenAt: i * dur, ends: true, seq: i + 1 }));
+        }
+        await flush();
+        same(page.player.getQueueCount(), under, `${under} clips (${(under * dur).toFixed(1)} s) all queued`);
+        same(page.player.getLagReport().dropped, 0, 'none dropped under the limit');
+        same(captionTexts(page), [], 'no caption shown yet');
+        same(page.infos, [], 'nothing logged under the limit');
+
+        for (let i = under; i < under + 2; i++) {
+            ws.serverMessage(clipFrame(page, { id: `C${i}`, dur, spokenAt: i * dur, ends: true, seq: i + 1 }));
+        }
+        await flush();
+        same(page.player.getQueueCount(), under, 'over the limit: the oldest dropped, one per new clip');
+        same(page.player.getLagReport().dropped, 2, 'dropped count');
+        same(captionTexts(page), ['C0.', 'C1.'], 'the dropped clips\' captions stay in the transcript');
+        same(page.infos.length, 1, 'logged once on the console');
+        check(/oldest clips are skipped/.test(page.infos[0] || ''), `console line: ${page.infos[0]}`);
+
+        await at(page, 30); // the first lag report
+        const lag = page.socket.sent.filter((m) => typeof m === 'string' && m.startsWith('{')).map((m) => JSON.parse(m));
+        same(lag.map((m) => m.dropped), [2], 'the lag report counts them');
+        same(page.startOf('C0'), null, 'C0 never played');
+        near(startAt(page, 'C2'), 2 * dur + 18, 'playback goes on with the next clip, on its slot');
+
+        // The memory bound: a player whose byte limit is far below its duration limit drops by bytes.
+        const P = page.sandbox.AudioUtils.AdaptiveAudioPlayer;
+        const ended = [];
+        const small = new P({ primaryAudioEl: page.audio.createAudioElement(), maxQueuedBytes: 300,
+            onItemEnd: (item, extra) => ended.push([item.original, extra.dropped]) });
+        for (let i = 0; i < 12; i++) small.enqueue(page.audio.clipBase64({ id: `M${i}`, dur: 2 }), { original: `M${i}` });
+        await flush();
+        const bytes = small._queue.reduce((sum, it) => sum + it.bytes, 0);
+        check(small._queue.every((it) => it.bytes > 0), 'every queued clip has a size');
+        check(bytes <= 300, `bytes queued ${bytes} <= 300`);
+        check(ended.length > 0 && ended.every(([, dropped]) => dropped), `dropped by the memory bound: ${JSON.stringify(ended)}`);
+        same(small._queue.length + ended.length, 12, 'every clip queued or dropped');
+        same(small.getLagReport().dropped, ended.length, 'counted');
+    },
+
+    // Every 30 s while audio plays the page reports {type: 'lag', behind_s, queued_s, dropped}: how far
+    // past its slot the clip now playing started, the audio still queued (0.1 s), the clips dropped.
+    // Not while audio is locked or in captions-only mode.
+    async lag_report_every_30_s() {
+        const page = createPage({ realPlayer: true });
+        const ws = await joinLive(page);
+        const lagSent = () => ws.sent.filter((m) => typeof m === 'string' && m.startsWith('{'))
+            .map((m) => JSON.parse(m)).filter((m) => m.type === 'lag');
+        await at(page, 28);
+        // A starts at once, 3 s past its slot (catch-up 1.15x); B is queued behind it.
+        ws.serverMessage(clipFrame(page, { id: 'A', dur: 6.3, spokenAt: 7, ends: true, seq: 1 }));
+        ws.serverMessage(clipFrame(page, { id: 'B', dur: 4, spokenAt: 8, ends: true, seq: 2 }));
+        await at(page, 29.9);
+        same(lagSent(), [], 'nothing before 30 s');
+        await at(page, 30);
+        const L = page.sandbox.AudioUtils.PLAYBACK_LIMITS;
+        const played = 2 * expectedRate(L, 3); // A's audio played by 30 s
+        same(lagSent(), [{ type: 'lag', behind_s: 3, queued_s: Math.round((6.3 - played + 4) * 10) / 10, dropped: 0 }], 'the report at 30 s');
+        await at(page, 59.9);
+        same(lagSent().length, 1, 'one report until 60 s');
+        await at(page, 60);
+        same(lagSent().length, 2, 'the next at 60 s');
+        same(lagSent()[1], { type: 'lag', behind_s: 0, queued_s: 0, dropped: 0 }, 'idle: nothing behind, nothing queued');
+
+        page.el('captionsOnlyBtn').dispatch('click'); // captions only: no audio, no report
+        await at(page, 125);
+        same(lagSent().length, 2, 'none in captions-only mode');
+        page.el('captionsOnlyBtn').dispatch('click');
+        await flush();
+        await at(page, 150);
+        same(lagSent().length, 3, 'reports again with audio on');
+
+        const locked = createPage({ realPlayer: true }); // audio never unlocked
+        locked.sockets[0].serverOpen();
+        locked.sockets[0].serverMessage(sessionInfo());
+        await locked.clock.advance(65000);
+        same(locked.sockets[0].sent.filter((m) => m !== 'ping'), [], 'no report before audio is unlocked');
+    },
+
     // The benchmark (tests/timeline_benchmark.py): plays each run's frames on the real page and
-    // reports when each item started and ended.
+    // reports when each item started and ended, and the page's lag reports.
     async replay() {
         const runs = JSON.parse(fs.readFileSync(scenarioArg, 'utf8'));
-        result = { target_delay_s: null, runs: [] };
+        result = { target_delay_s: null, runs: [], lag_reports: [] };
         for (const run of runs) {
             const page = createPage({ realPlayer: true });
             const ws = page.sockets[0];
@@ -1054,7 +1226,16 @@ const scenarios = {
                 ws.serverMessage(item.captions_only ? captionsOnlyFrame(spec, page) : clipFrame(page, spec));
             }
             const lastRecv = items.length ? items[items.length - 1].recv_s : 0;
-            await at(page, lastRecv + 120); // long enough for the queue to play out
+            // Until the queue has played out (a player far behind holds minutes of audio).
+            let end = lastRecv + 120;
+            await at(page, end);
+            while ((page.player.getQueueCount() > 0 || page.player._isPlaying) && end < lastRecv + 3600) {
+                end += 60;
+                await at(page, end);
+            }
+            const sent = page.socket ? page.socket.sent : [];
+            result.lag_reports.push(sent.filter((m) => typeof m === 'string' && m.startsWith('{'))
+                .map((m) => JSON.parse(m)).filter((m) => m.type === 'lag'));
             const rate = new Map(page.audio.plays.map((p) => [String(p.id), p.rate]));
             result.runs.push(items.map((item) => {
                 const id = String(item.id);
@@ -1091,6 +1272,19 @@ async function at(page, sec) {
 const secondsOf = (page, ms) => (ms === null ? null : (ms - page.t0) / 1000);
 const startAt = (page, id) => secondsOf(page, page.startOf(id));
 const endAt = (page, id) => secondsOf(page, page.endOf(id));
+const rateOf = (page, id) => { const p = page.audio.plays.find((x) => String(x.id) === id); return p ? p.rate : null; };
+
+// The catch-up rate the player should pick `behind` s past an item's slot (see audio-utils.js), rounded
+// like the player's.
+function expectedRate(L, behind) {
+    let rate = 1.0;
+    if (behind > 0) rate = 1 + (L.CATCHUP_MAX_RATE - 1) * Math.min(1, behind / L.CATCHUP_FULL_BEHIND_S);
+    if (behind > L.RECOVERY_START_BEHIND_S) {
+        rate = L.CATCHUP_MAX_RATE + (L.RECOVERY_MAX_RATE - L.CATCHUP_MAX_RATE)
+            * Math.min(1, (behind - L.RECOVERY_START_BEHIND_S) / (L.RECOVERY_FULL_BEHIND_S - L.RECOVERY_START_BEHIND_S));
+    }
+    return Math.round(rate * 1000) / 1000;
+}
 
 function near(actual, expected, message, tolerance = 0.002) {
     check(typeof actual === 'number' && Math.abs(actual - expected) <= tolerance, `${message}: expected ${expected}, got ${actual}`);

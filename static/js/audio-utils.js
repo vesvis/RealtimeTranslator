@@ -553,6 +553,40 @@
         return Math.max(MIN_CAPTION_SEC, words / CAPTION_WORDS_PER_SEC);
     }
 
+    // Catch-up (review round 7 T0, the owner's choice). On dense lectures the English takes about 1.18x
+    // as long to say as the speech, so a player behind its slots plays faster (pitch preserved). The rate
+    // is set per clip when it starts, never changes mid-clip and never goes below 1.0x. Tune here: the
+    // listener page uses these defaults.
+    // Normal catch-up: 1.0x on its slot, rising linearly to CATCHUP_MAX_RATE at CATCHUP_FULL_BEHIND_S behind.
+    const CATCHUP_MAX_RATE = 1.15;
+    const CATCHUP_FULL_BEHIND_S = 2;
+    // Recovery, only far behind: from CATCHUP_MAX_RATE at RECOVERY_START_BEHIND_S behind, rising linearly
+    // to RECOVERY_MAX_RATE at RECOVERY_FULL_BEHIND_S. Never faster than RECOVERY_MAX_RATE.
+    const RECOVERY_START_BEHIND_S = 15;
+    const RECOVERY_MAX_RATE = 1.25;
+    const RECOVERY_FULL_BEHIND_S = 30;
+    // The queue holds up to this much audio (by duration, not a count), within a memory bound. Over it,
+    // the oldest queued item is dropped (onItemEnd with {dropped: true}; the page keeps its caption).
+    const MAX_QUEUED_AUDIO_S = 180;
+    const MAX_QUEUED_AUDIO_BYTES = 32 * 1024 * 1024;
+
+    AudioUtils.PLAYBACK_LIMITS = Object.freeze({
+        CATCHUP_MAX_RATE,
+        CATCHUP_FULL_BEHIND_S,
+        RECOVERY_START_BEHIND_S,
+        RECOVERY_MAX_RATE,
+        RECOVERY_FULL_BEHIND_S,
+        MAX_QUEUED_AUDIO_S,
+        MAX_QUEUED_AUDIO_BYTES,
+    });
+
+    // The memory an item holds: its playable blob, plus the payload it came as (kept for re-queueing).
+    function _payloadBytes(payload) {
+        if (!payload) return 0;
+        if (typeof payload === 'string') return payload.length;
+        return Number(payload.size) || 0;
+    }
+
     /**
      * AdaptiveAudioPlayer:
      * - Decodes & trims dead MP3 leading/trailing padding into crisp natural breaths
@@ -568,19 +602,23 @@
      * - Plays captions-only items (enqueue with `silent: true`) as silent items on their slots
      * - Falls back to startup playout cushion + elastic inter-sentence breaths when timestamps are absent or D === 0
      * - Preloads the next chunk in a standby HTMLAudioElement for near-0ms gapless transitions
-     * - Plays at pure 1.0x when on schedule (zero WSOLA slowdown) and nudges gently up to maxPlaybackRate
-     *   only when genuinely running > 2s behind the timeline slot (ramping 2s -> 8s behind)
+     * - Plays at pure 1.0x on its slot and catches up when behind it (see CATCHUP_MAX_RATE and RECOVERY_MAX_RATE):
+     *   up to maxPlaybackRate at CATCHUP_FULL_BEHIND_S behind, and far behind up to recoveryMaxPlaybackRate
+     * - Queues up to maxQueuedSec of audio (and maxQueuedBytes); over that the oldest item is dropped
      */
     class AdaptiveAudioPlayer {
         constructor({
             primaryAudioEl,
-            maxQueueSize = 24,
+            maxQueueSize = Infinity, // an item count limit, if a page wants one on top of the two below
+            maxQueuedSec = MAX_QUEUED_AUDIO_S,
+            maxQueuedBytes = MAX_QUEUED_AUDIO_BYTES,
             minChunksBeforeStart = 2,
             initialBufferSec = 10.5,
             maxStartupHoldMs = 12000,
             targetDelaySec = AudioUtils.computeTargetDelaySec(AudioUtils.DEFAULT_BUFFER_CEILING_S),
             minPlaybackRate = 1.0,
-            maxPlaybackRate = 1.07,
+            maxPlaybackRate = CATCHUP_MAX_RATE,
+            recoveryMaxPlaybackRate = RECOVERY_MAX_RATE,
             rebufferIdleMs = 12000,
             rebufferAfterGapMs = 1500,
             maxExtraSentenceBreathMs = 500,
@@ -599,6 +637,9 @@
             this._preloadedItem = null;
 
             this._maxQueueSize = maxQueueSize;
+            this._maxQueuedSec = maxQueuedSec;
+            this._maxQueuedBytes = maxQueuedBytes;
+            this._droppedCount = 0; // items dropped over the queue's limits
             this._minChunksBeforeStart = minChunksBeforeStart;
             this._initialBufferSec = initialBufferSec;
             this._maxStartupHoldMs = maxStartupHoldMs;
@@ -608,6 +649,7 @@
                 : AudioUtils.computeTargetDelaySec(AudioUtils.DEFAULT_BUFFER_CEILING_S);
             this._minPlaybackRate = minPlaybackRate;
             this._maxPlaybackRate = maxPlaybackRate;
+            this._recoveryMaxPlaybackRate = recoveryMaxPlaybackRate;
             this._rebufferIdleMs = rebufferIdleMs;
             this._rebufferAfterGapMs = rebufferAfterGapMs;
             this._maxExtraSentenceBreathMs = maxExtraSentenceBreathMs;
@@ -754,13 +796,35 @@
         getBufferedSeconds() {
             let total = 0;
             const activeEl = this._els[this._activeIdx];
-            if (this._isPlaying && activeEl && Number.isFinite(activeEl.duration) && activeEl.duration > 0) {
+            // A silent item plays no element: the active one still holds the clip before it.
+            if (this._isPlaying && !this._currentItem?.silent && activeEl
+                && Number.isFinite(activeEl.duration) && activeEl.duration > 0) {
                 total += Math.max(0, activeEl.duration - (activeEl.currentTime || 0));
             }
             for (const item of this._queue) {
                 total += item.durationSec || 4.0;
             }
             return total;
+        }
+
+        /**
+         * For the listener's lag report: behindSec, how far past its slot the item now playing started
+         * (with nothing playing, how far past its slot the next one already is; 0 when on time or idle);
+         * queuedSec, the audio still to play; dropped, the items dropped over the queue's limits so far.
+         */
+        getLagReport() {
+            let behindMs = 0;
+            const current = this._isPlaying ? this._currentItem : null;
+            if (current) {
+                if (Number.isFinite(current.startBehindMs)) behindMs = current.startBehindMs;
+            } else if (this._queue.length > 0 && this._isTimelineItem(this._queue[0])) {
+                behindMs = this._behindMs(this._queue[0]);
+            }
+            return {
+                behindSec: Math.max(0, behindMs) / 1000,
+                queuedSec: this.getBufferedSeconds(),
+                dropped: this._droppedCount,
+            };
         }
 
         /**
@@ -802,6 +866,7 @@
                     blob: prepared.blob,
                     durationSec: prepared.durationSec,
                     durationMeasured: prepared.durationMeasured,
+                    bytes: _payloadBytes(prepared.blob) + (prepared.blob === audioPayload ? 0 : _payloadBytes(audioPayload)),
                 });
                 this._flushStagingInOrder();
             }).catch(() => {
@@ -850,19 +915,8 @@
                 this._nextInsertSeq++;
                 if (!item) continue;
 
-                if (this._queue.length >= this._maxQueueSize) {
-                    const dropped = this._queue.shift();
-                    if (!this._isPlaying && this._breathTimer !== null) {
-                        this._clearBreathTimer();
-                    }
-                    if (dropped && this._preloadedItem === dropped) {
-                        this._clearStandbyPreload();
-                    }
-                    if (dropped && typeof this._onItemEnd === 'function') {
-                        this._onItemEnd(dropped, { dropped: true });
-                    }
-                }
                 this._queue.push(item);
+                this._dropOverQueueLimits();
             }
 
             this._notifyQueueChange();
@@ -873,8 +927,62 @@
             }
         }
 
+        // Over the queue's limits (queued audio duration, its memory, an optional item count), the oldest
+        // queued items are dropped, never the one just added. The page gets each through onItemEnd with
+        // {dropped: true} (the listener keeps its caption) and it is counted for the lag report.
+        _dropOverQueueLimits() {
+            let queuedSec = 0;
+            let queuedBytes = 0;
+            for (const it of this._queue) {
+                queuedSec += it.durationSec || 4.0;
+                queuedBytes += it.bytes || 0;
+            }
+            while (this._queue.length > 1 && (
+                queuedSec > this._maxQueuedSec
+                || queuedBytes > this._maxQueuedBytes
+                || this._queue.length > this._maxQueueSize
+            )) {
+                const dropped = this._queue.shift();
+                queuedSec -= dropped.durationSec || 4.0;
+                queuedBytes -= dropped.bytes || 0;
+                this._droppedCount++;
+                if (!this._isPlaying && this._breathTimer !== null) {
+                    this._clearBreathTimer();
+                }
+                if (this._preloadedItem === dropped) {
+                    this._clearStandbyPreload();
+                }
+                if (typeof this._onItemEnd === 'function') {
+                    this._onItemEnd(dropped, { dropped: true });
+                }
+            }
+        }
+
         _isTimelineItem(item) {
             return this._targetDelaySec > 0 && Number.isFinite(item?.localSpokenAtMs);
+        }
+
+        // How far past its planned start an item is at nowMs (negative: before it). The planned start is
+        // its slot, or for a piece end-align started later on purpose, that later start: the deliberate
+        // wait is not lateness (a faster rate would make the piece end early and leave a mid-sentence gap).
+        _behindMs(item, nowMs = this._now()) {
+            const plannedMs = Number.isFinite(item.plannedStartMs)
+                ? item.plannedStartMs
+                : item.localSpokenAtMs + this._targetDelaySec * 1000;
+            return nowMs - plannedMs;
+        }
+
+        // The catch-up rate for an item starting behindSec past its planned start (see CATCHUP_MAX_RATE).
+        _catchUpRate(behindSec) {
+            const max = Math.max(1.0, this._maxPlaybackRate);
+            const top = Math.max(max, this._recoveryMaxPlaybackRate);
+            if (!(behindSec > 0)) return 1.0;
+            let rate = 1.0 + (max - 1.0) * Math.min(1, behindSec / CATCHUP_FULL_BEHIND_S);
+            if (behindSec > RECOVERY_START_BEHIND_S) {
+                const span = RECOVERY_FULL_BEHIND_S - RECOVERY_START_BEHIND_S;
+                rate = max + (top - max) * Math.min(1, (behindSec - RECOVERY_START_BEHIND_S) / span);
+            }
+            return Math.min(top, Math.max(1.0, rate));
         }
 
         /**
@@ -904,6 +1012,9 @@
 
         _computeTimelineWaitMs(item, finishedItem = null, nowMs = this._now()) {
             if (!this._isTimelineItem(item)) return null;
+            // Its planned start, which its catch-up rate is measured from (_behindMs): its slot unless
+            // end-aligned below.
+            item.plannedStartMs = null;
             // Mid-sentence guard: zero artificial pause mid-sentence; skipped wait is absorbed
             // automatically at the next sentence boundary via the next item's own slot.
             if (this._continues(item, finishedItem)) {
@@ -915,11 +1026,15 @@
             // End-align (T1): a piece that ends mid-sentence, on time, whose continuation hasn't arrived.
             // Its audio is shorter than its source, so at its slot it would end early and the player would
             // wait mid-sentence for the continuation; the shortfall goes before the piece instead (where a
-            // pause sounds natural). A piece already at or past its slot is never held back.
+            // pause sounds natural). A piece already at or past its slot is never held back. It then plays
+            // at 1.0x (it is on time for its planned start), so it ends where its continuation is due.
             if (!item.endsSentence && nowMs < slotMs) {
                 const idx = this._queue.indexOf(item);
                 const next = idx >= 0 ? this._queue[idx + 1] : undefined;
-                if (!this._continues(next, item)) desiredStartMs = slotMs + this._endAlignMs(item);
+                if (!this._continues(next, item)) {
+                    desiredStartMs = slotMs + this._endAlignMs(item);
+                    item.plannedStartMs = desiredStartMs;
+                }
             }
             // A breath between sentences, also when running behind (only after a sentence end).
             if (finishedItem && finishedItem.endsSentence && Number.isFinite(this._lastPlayedEndedAt)) {
@@ -1025,23 +1140,21 @@
             }
         }
 
+        // The rate an item starts at (set once per clip); remembers how late it started, for getLagReport.
+        _startRate(item) {
+            item.startBehindMs = this._isTimelineItem(item) ? this._behindMs(item) : null;
+            return this._computePlaybackRate(item);
+        }
+
         _computePlaybackRate(currentItemOrDurationSec) {
             const isItem = currentItemOrDurationSec && typeof currentItemOrDurationSec === 'object';
             const item = isItem ? currentItemOrDurationSec : null;
             const currentDurationSec = isItem ? (item.durationSec || 4.0) : (Number(currentItemOrDurationSec) || 4.0);
 
             if (item && this._isTimelineItem(item)) {
-                // Compare against the item's timeline slot so an on-time D-second buffer never speeds up spuriously
-                const behindMs = this._now() - (item.localSpokenAtMs + this._targetDelaySec * 1000);
-                let rate = 1.0;
-                if (this._maxPlaybackRate > 1.0 && behindMs > 2000) {
-                    if (behindMs >= 8000) {
-                        rate = this._maxPlaybackRate;
-                    } else {
-                        rate = 1.0 + (this._maxPlaybackRate - 1.0) * ((behindMs - 2000) / 6000);
-                    }
-                }
-                return Math.round(rate * 1000) / 1000;
+                // Compare against the item's planned start (its slot) so an on-time D-second buffer never
+                // speeds up spuriously
+                return Math.round(this._catchUpRate(this._behindMs(item) / 1000) * 1000) / 1000;
             }
 
             const queuedAhead = currentDurationSec + this._queue.reduce((acc, it) => acc + (it.durationSec || 4.0), 0);
@@ -1167,7 +1280,7 @@
             }
 
             const audioEl = this._els[targetIdx];
-            const rate = this._computePlaybackRate(item);
+            const rate = this._startRate(item);
             _setPreservesPitch(audioEl);
             audioEl.muted = this._muted;
             try { audioEl.volume = this._volume; } catch {}
@@ -1203,7 +1316,7 @@
         // at the same rate a clip would, without touching the audio elements.
         _playSilent(item) {
             this._hasPlayedAny = true;
-            const rate = this._computePlaybackRate(item);
+            const rate = this._startRate(item);
             this._onItemStart?.(item);
             this._preloadNext();
             this._silentTimer = setTimeout(() => {

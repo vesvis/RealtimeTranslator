@@ -288,7 +288,7 @@ class TranslateTextUsageTest(BoundedAsyncTestCase):
         lines = [r.getMessage() for r in logs.records if USAGE_LINE in r.getMessage()]
         self.assertEqual(lines, ["Translation usage for room 246810 in total (room ended): requests=3 prompt=5685 "
                                  "cached=5376 cache_hit=95% cache_write=309 completion=120 reasoning=0 failed=0 "
-                                 f"translation_models={PRIMARY}(3) voice_models=none"])
+                                 f"translation_models={PRIMARY}(3) voice_models=none max_listener_lag_s=none"])
         for secret_or_text in ("Merhaba", "Risale", self.client.api_key, "rt-"):
             self.assertNotIn(secret_or_text, lines[0])
 
@@ -314,12 +314,16 @@ class TakeoverUsageLogTest(takeover.HostTakeoverTestBase):
             a = takeover.FakeHostSocket("A", self.config())
             a_task = await self.connect_live(a)
             self.session.token_usage.add(sdk_usage(1895, 0, 40, 0))
+            # Listener lag reports: each line has the largest since the line before, the total the room's.
+            server.record_listener_lag(self.session, 1, server.LagReport(2.5, 9.0, 0), 100.0)
+            server.record_listener_lag(self.session, 2, server.LagReport(6.0, 12.0, 0), 105.0)
             b = takeover.FakeHostSocket("B", self.config())
             b_task = await self.connect_live(b)
             await asyncio.wait_for(a_task, timeout=2.0)  # the old connection's cleanup has run
             self.session.token_usage.add(sdk_usage(1900, 1792, 38, 0))
             self.session.token_usage.failed += 1         # e.g. a timed-out request
             self.session.voice_models["gpt-4o-mini-tts"] = 2
+            server.record_listener_lag(self.session, 1, server.LagReport(3.5, 9.0, 0), 130.0)
             await self.end(b, b_task)                     # the owner's connection ends normally
             await self.settle()
             c = takeover.FakeHostSocket("C", self.config())
@@ -333,15 +337,16 @@ class TakeoverUsageLogTest(takeover.HostTakeoverTestBase):
         self.assertEqual(during_host_cleanup, [
             f"Translation usage for room {room} since its last usage line (a host connection ended): requests=1 "
             "prompt=1895 cached=0 cache_hit=0% cache_write=0 completion=40 reasoning=0 failed=0 "
-            "translation_models=none voice_models=none",
+            "translation_models=none voice_models=none max_listener_lag_s=24.0",
             f"Translation usage for room {room} since its last usage line (a host connection ended): requests=1 "
             "prompt=1900 cached=1792 cache_hit=94% cache_write=0 completion=38 reasoning=0 failed=1 "
-            "translation_models=none voice_models=gpt-4o-mini-tts(2)",
+            "translation_models=none voice_models=gpt-4o-mini-tts(2) max_listener_lag_s=21.5",
         ])
         lines = [r.getMessage() for r in logs.records if USAGE_LINE in r.getMessage()]
         self.assertEqual(lines[2:], [f"Translation usage for room {room} in total (room ended): requests=2 prompt=3795 "
                                      "cached=1792 cache_hit=47% cache_write=0 completion=78 reasoning=0 failed=1 "
-                                     "translation_models=none voice_models=gpt-4o-mini-tts(2)"])
+                                     "translation_models=none voice_models=gpt-4o-mini-tts(2) "
+                                     "max_listener_lag_s=24.0"])
 
 
 # ---------------------------------------------------------------------------------------------

@@ -18,13 +18,19 @@ spoken_at estimate the player schedules from (that one can't show its own error)
 - mid-sentence gaps (over 0.15 s) per 9 minutes, and the longest: silence between two pieces of a
   sentence (with no dropped piece between them);
 - long silences at sentence ends: over 3 s between two sentences the speaker said less than 1.5 s apart;
-- early starts: sentences that start over 1 s before their true speech start + D (D = target delay).
+- early starts: sentences that start over 1 s before their true speech start + D (D = target delay);
+- the delay over a long session (review fix 21b): its growth (least-squares slope of the sentence-start
+  delay against speech time, s per minute), its p50 per minute, and after 10 minutes (sentences that start
+  in the 11th minute); the share of the voice (by audio length) played at 1.10x or faster, the fastest rate;
+- the page's own lag reports (what the server logs): the largest behind_s and queued_s, and dropped clips.
 
 Usage:
   python tests/timeline_benchmark.py [TRACE_DIR] [--pattern GLOB] [--seeds N] [--ratio R]
-      [--ratio-spread S] [--drop-rate P] [--static DIR] [--json]
-TRACE_DIR defaults to tests/timeline_traces (a small synthetic trace). --static is a folder holding a
-listener.js and audio-utils.js to measure instead of static/js (e.g. an older version, for before/after).
+      [--ratio-spread S] [--drop-rate P] [--chain-minutes M] [--static DIR] [--json]
+TRACE_DIR defaults to tests/timeline_traces (a small synthetic trace). --chain-minutes plays the matching
+traces back to back (cycling through them) as one session of at least M minutes, per seed, instead of
+each trace on its own. --static is a folder holding a listener.js and audio-utils.js to measure instead
+of static/js (e.g. an older version, for before/after).
 Needs Node (see tests/_node.py). No network, no keys.
 """
 
@@ -41,7 +47,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -65,6 +71,9 @@ LONG_SILENCE_S = 3.0
 EARLY_S = 1.0
 NINE_MINUTES_S = 540.0
 REPLAY_TIMEOUT_S = 600
+CHAIN_GAP_S = 1.0       # between two chained traces
+FAST_RATE = 1.10        # the share of the voice played at this rate or faster
+AFTER_MINUTES = 10      # "the delay after 10 minutes": sentences that start in the 11th minute of speech
 TRUTH_KEYS = ("true_s", "true_end_s", "starts_sentence", "after_drop")  # never shown to the page
 
 
@@ -84,6 +93,24 @@ class Flush:
 def load_events(path: Path) -> List[Dict[str, Any]]:
     with open(path, encoding="utf-8") as f:
         return json.load(f)["events"]
+
+
+def chain_events(traces: Sequence[Sequence[Dict[str, Any]]], min_seconds: float,
+                 gap_s: float = CHAIN_GAP_S) -> List[Dict[str, Any]]:
+    """The traces back to back, cycling through them, as one session of at least min_seconds: each trace's
+    events (arrival time t and stream start) shifted to begin gap_s after the one before ends."""
+    events: List[Dict[str, Any]] = []
+    offset, i = 0.0, 0
+    while offset < min_seconds and any(traces):
+        trace = traces[i % len(traces)]
+        i += 1
+        for event in trace:
+            shifted = dict(event, t=event["t"] + offset)
+            if event.get("start") is not None:
+                shifted["start"] = event["start"] + offset
+            events.append(shifted)
+        offset += trace_seconds(trace) + gap_s
+    return events
 
 
 def flushes_for(events: Sequence[Dict[str, Any]]) -> List[Flush]:
@@ -260,11 +287,24 @@ def _pct(values: Sequence[float], q: float) -> Optional[float]:
     return ordered[min(len(ordered) - 1, int(q * len(ordered)))]
 
 
+def _slope(points: Sequence[Tuple[float, float]]) -> Optional[float]:
+    """Least-squares slope of y against x."""
+    if len(points) < 2:
+        return None
+    mx = sum(x for x, _ in points) / len(points)
+    my = sum(y for _, y in points) / len(points)
+    sxx = sum((x - mx) ** 2 for x, _ in points)
+    return sum((x - mx) * (y - my) for x, y in points) / sxx if sxx > 0 else None
+
+
 def measure(runs: Sequence[Dict[str, Any]], plays: Sequence[Sequence[Dict[str, Any]]],
             seconds: float) -> Dict[str, Any]:
     """The metrics for played runs (build_run's items and replay's results), against true speech time.
     seconds: the speech time the runs cover, for the per-9-minutes rates."""
     delays: List[float] = []
+    delay_points: List[Tuple[float, float]] = []  # (true start in minutes, delay)
+    voiced_s = fast_s = 0.0
+    max_rate: Optional[float] = None
     mid_gaps: List[float] = []
     mid_gaps_late = 0
     boundary: List[float] = []
@@ -283,6 +323,10 @@ def measure(runs: Sequence[Dict[str, Any]], plays: Sequence[Sequence[Dict[str, A
                 not_played += 1
                 continue
             heard.append((p["start_s"], p["end_s"], item))
+            if p.get("rate") is not None:  # a clip (a captions-only item has no rate)
+                voiced_s += item["dur_s"]
+                fast_s += item["dur_s"] if p["rate"] >= FAST_RATE - 1e-9 else 0.0
+                max_rate = p["rate"] if max_rate is None else max(max_rate, p["rate"])
         heard.sort(key=lambda h: h[0])
         prev = None
         for start, end, item in heard:
@@ -290,6 +334,7 @@ def measure(runs: Sequence[Dict[str, Any]], plays: Sequence[Sequence[Dict[str, A
             # one, even though the item heard before it left its own sentence open.
             if item["starts_sentence"] and item["true_s"] is not None:
                 delays.append(start - item["true_s"])
+                delay_points.append((item["true_s"] / 60.0, start - item["true_s"]))
                 if start < item["true_s"] + d - EARLY_S:
                     early.append(item["true_s"] + d - start)
             if prev is not None:
@@ -305,6 +350,10 @@ def measure(runs: Sequence[Dict[str, Any]], plays: Sequence[Sequence[Dict[str, A
                         boundary.append(silence)
             prev = (start, end, item)
     per9 = (NINE_MINUTES_S / seconds) if seconds > 0 else float("nan")
+    by_minute: Dict[int, List[float]] = {}
+    for minute, delay in delay_points:
+        by_minute.setdefault(int(minute), []).append(delay)
+    after = by_minute.get(AFTER_MINUTES, [])
     return {
         "target_delay_s": target_delay_s,
         "runs": len(runs),
@@ -320,6 +369,11 @@ def measure(runs: Sequence[Dict[str, Any]], plays: Sequence[Sequence[Dict[str, A
         "sentence_end_silence_max_s": _round(max(boundary) if boundary else 0.0),
         "early_starts_per_9min": _round(len(early) * per9, 2),
         "early_start_max_s": _round(max(early) if early else 0.0),
+        "delay_growth_s_per_min": _round(_slope(delay_points), 3),
+        "delay_p50_by_minute_s": {str(m): _round(_pct(v, .5)) for m, v in sorted(by_minute.items())},
+        "delay_after_10_min_s": {q: _round(_pct(after, v)) for q, v in (("p50", .5), ("p95", .95))},
+        "voice_at_or_above_1_10": _round(fast_s / voiced_s, 3) if voiced_s > 0 else None,
+        "max_rate": max_rate,
     }
 
 
@@ -332,7 +386,7 @@ def trace_seconds(events: Sequence[Dict[str, Any]]) -> float:
 
 
 def run_benchmark(trace_dir: Path, *, pattern: str = "*.json", seeds: int = 10, ratio: float = 0.83,
-                  ratio_spread: float = 0.15, drop_rate: float = 0.0,
+                  ratio_spread: float = 0.15, drop_rate: float = 0.0, chain_minutes: float = 0.0,
                   static_dir: Path = DEFAULT_STATIC) -> Dict[str, Any]:
     paths = sorted(glob.glob(os.path.join(str(trace_dir), pattern)))
     if not paths:
@@ -340,19 +394,31 @@ def run_benchmark(trace_dir: Path, *, pattern: str = "*.json", seeds: int = 10, 
     target_delay_s = server.compute_target_delay_s()
     runs: List[Dict[str, Any]] = []
     plays: List[List[Dict[str, Any]]] = []
+    lag_reports: List[Dict[str, Any]] = []
     seconds = 0.0
-    for path in paths:
-        events = load_events(Path(path))
+    sessions = [load_events(Path(path)) for path in paths]
+    if chain_minutes > 0:
+        sessions = [chain_events(sessions, chain_minutes * 60.0)]
+    for events in sessions:
         flushes = flushes_for(events)
         trace_runs = [build_run(flushes, random.Random(seed), ratio=ratio, ratio_spread=ratio_spread,
                                 drop_rate=drop_rate, target_delay_s=target_delay_s) for seed in range(seeds)]
         runs.extend(trace_runs)
-        plays.extend(replay(trace_runs, static_dir)["runs"])
+        result = replay(trace_runs, static_dir)
+        plays.extend(result["runs"])
+        lag_reports.extend(r for run_reports in result.get("lag_reports", []) for r in run_reports)
         seconds += trace_seconds(events) * seeds
     metrics = measure(runs, plays, seconds)
+    metrics["lag_reports"] = {
+        "count": len(lag_reports),
+        "behind_max_s": max((r["behind_s"] for r in lag_reports), default=None),
+        "queued_max_s": max((r["queued_s"] for r in lag_reports), default=None),
+        "dropped_max": max((r["dropped"] for r in lag_reports), default=None),
+    }
     metrics["config"] = {
         "traces": [os.path.basename(p) for p in paths], "seeds": seeds, "ratio": ratio,
-        "ratio_spread": ratio_spread, "drop_rate": drop_rate, "static": str(static_dir),
+        "ratio_spread": ratio_spread, "drop_rate": drop_rate, "chain_minutes": chain_minutes,
+        "static": str(static_dir),
     }
     return metrics
 
@@ -360,8 +426,11 @@ def run_benchmark(trace_dir: Path, *, pattern: str = "*.json", seeds: int = 10, 
 def format_report(m: Dict[str, Any]) -> str:
     c = m["config"]
     d, b = m["sentence_start_delay_s"], m["sentence_end_silence_s"]
+    a, lag = m["delay_after_10_min_s"], m["lag_reports"]
+    chained = f", chained into one {c['chain_minutes']}+ min session per seed" if c.get("chain_minutes") else ""
+    fast = m["voice_at_or_above_1_10"]
     return "\n".join([
-        f"{len(c['traces'])} trace(s) x {c['seeds']} latency seeds = {m['speech_minutes']} min of speech; "
+        f"{len(c['traces'])} trace(s){chained} x {c['seeds']} latency seeds = {m['speech_minutes']} min of speech; "
         f"voice/source ratio {c['ratio']} (spread {c['ratio_spread']}), dropped chunks {c['drop_rate']:.0%}; "
         f"D = {m['target_delay_s']} s; player: {c['static']}",
         f"  items {m['items']}, not played {m['not_played']}",
@@ -373,6 +442,12 @@ def format_report(m: Dict[str, Any]) -> str:
         f"max {m['sentence_end_silence_max_s']} s",
         f"  early starts (> {EARLY_S} s before true speech + D): {m['early_starts_per_9min']} per 9 min, "
         f"most {m['early_start_max_s']} s",
+        f"  delay growth {m['delay_growth_s_per_min']} s per minute of speech; after {AFTER_MINUTES} min "
+        f"(sentences starting in minute {AFTER_MINUTES + 1}): p50 {a['p50']} s, p95 {a['p95']} s",
+        "  delay p50 by minute: " + " ".join(f"{k}:{v}" for k, v in m["delay_p50_by_minute_s"].items()),
+        f"  voice played at >= {FAST_RATE:.2f}x: {'-' if fast is None else f'{fast:.0%}'}, fastest {m['max_rate']}x",
+        f"  the page's lag reports: {lag['count']}, behind_s max {lag['behind_max_s']}, queued_s max "
+        f"{lag['queued_max_s']}, dropped max {lag['dropped_max']}",
     ])
 
 
@@ -384,11 +459,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--ratio", type=float, default=0.83, help="voice length / source speech (default 0.83)")
     parser.add_argument("--ratio-spread", type=float, default=0.15, help="lognormal sigma of that ratio per clip")
     parser.add_argument("--drop-rate", type=float, default=0.0, help="share of chunks dropped untranslated")
+    parser.add_argument("--chain-minutes", type=float, default=0.0,
+                        help="play the traces back to back as one session of at least this many minutes")
     parser.add_argument("--static", default=str(DEFAULT_STATIC), help="folder with listener.js and audio-utils.js")
     parser.add_argument("--json", action="store_true", help="print the metrics as JSON")
     args = parser.parse_args(argv)
     metrics = run_benchmark(Path(args.trace_dir), pattern=args.pattern, seeds=args.seeds, ratio=args.ratio,
-                            ratio_spread=args.ratio_spread, drop_rate=args.drop_rate, static_dir=Path(args.static))
+                            ratio_spread=args.ratio_spread, drop_rate=args.drop_rate,
+                            chain_minutes=args.chain_minutes, static_dir=Path(args.static))
     print(json.dumps(metrics, indent=2) if args.json else format_report(metrics))
     return 0
 

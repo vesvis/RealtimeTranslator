@@ -6,7 +6,6 @@
 (function () {
     'use strict';
 
-    const MAX_QUEUE_SIZE = 24;
     const MAX_HISTORY_ITEMS = 100;
     const PREFS_KEY = 'rt_listener_prefs';
 
@@ -45,6 +44,12 @@
     const WATCHDOG_TICK_MS = 5000;
     let watchdogInterval = null;
     let lastMessageAt = 0;
+    // While audio plays, the page tells the server every LAG_REPORT_INTERVAL_MS how far behind the
+    // speech its player is ({"type": "lag", behind_s, queued_s, dropped}); the server logs each room's
+    // median and maximum. The server ignores a report sooner than 10 s after the last one.
+    const LAG_REPORT_INTERVAL_MS = 30000;
+    let lagReportInterval = null;
+    let queueDropLogged = false;
     // Closes that end the visit: 4000 (invalid code), 4004 (room not found) and 4403 (the server
     // refused this page's origin). They stop playback and release the wake lock; every other close
     // is retried and keeps both.
@@ -160,15 +165,14 @@
         el.srError = document.getElementById('srError');
         el.audio = document.getElementById('audioPlayer');
 
+        // The catch-up rates and the queue's limits are the player's defaults: the named constants in
+        // audio-utils.js (AudioUtils.PLAYBACK_LIMITS), tuned there.
         player = new window.AudioUtils.AdaptiveAudioPlayer({
             primaryAudioEl: el.audio,
-            maxQueueSize: MAX_QUEUE_SIZE,
             minChunksBeforeStart: 2,
             initialBufferSec: 10.5,
             maxStartupHoldMs: 12000,
             targetDelaySec: window.AudioUtils.computeTargetDelaySec(),
-            minPlaybackRate: 1.0,
-            maxPlaybackRate: 1.07,
             maxExtraSentenceBreathMs: 500,
             onItemStart: (item) => {
                 if (activeTranscriptEntry) {
@@ -184,6 +188,12 @@
             },
             onItemEnd: (item, { dropped }) => {
                 if (dropped) {
+                    // Over the queue's limit (minutes of audio behind): the oldest clip is skipped, its
+                    // caption kept. Counted in the lag report; logged here once.
+                    if (!queueDropLogged) {
+                        queueDropLogged = true;
+                        console.info('Listener: the audio queue is full, so the oldest clips are skipped (their captions stay in the transcript).');
+                    }
                     if (item && item.text) appendTranscriptEntry(item.text, item.original, item.speaker, false);
                     return;
                 }
@@ -694,13 +704,33 @@
             try { ws.close(); } catch {}
             handleSocketClosed(1006);
         }, WATCHDOG_TICK_MS);
+        lagReportInterval = setInterval(() => {
+            if (ws === websocket && ws.readyState === WebSocket.OPEN) sendLagReport(ws);
+        }, LAG_REPORT_INTERVAL_MS);
     }
 
     function stopHeartbeat() {
         clearInterval(heartbeatInterval);
         clearInterval(watchdogInterval);
+        clearInterval(lagReportInterval);
         heartbeatInterval = null;
         watchdogInterval = null;
+        lagReportInterval = null;
+    }
+
+    // Only while the player is in use (audio unlocked, not captions only). Seconds to 0.1 s.
+    function sendLagReport(ws) {
+        if (!player || !audioUnlocked || captionsOnly) return;
+        const report = player.getLagReport();
+        const tenths = (sec) => Math.round(Math.max(0, sec) * 10) / 10;
+        try {
+            ws.send(JSON.stringify({
+                type: 'lag',
+                behind_s: tenths(report.behindSec),
+                queued_s: tenths(report.queuedSec),
+                dropped: report.dropped,
+            }));
+        } catch {}
     }
 
     function scheduleReconnect(delayMs) {

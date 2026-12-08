@@ -8,7 +8,8 @@
 // - the AudioContext "decodes" a clip to a buffer of that duration, too short for the player's silence
 //   trimming, so the player keeps the clip as it is with durationSec = dur ({"undecodable": true}
 //   makes decoding fail, as with an unsupported codec);
-// - an audio element plays a clip for dur / playbackRate on the clock, then fires `ended`.
+// - an audio element plays a clip for dur / playbackRate on the clock (its currentTime moving with it),
+//   then fires `ended`.
 // Every play is recorded: { id, at, rate, endedAt }.
 
 const BaseBlob = Blob;
@@ -63,13 +64,23 @@ function installAudio(sandbox, clock) {
             this.playbackRate = 1;
             this.muted = false;
             this.volume = 1;
-            this.currentTime = 0;
+            this._currentTime = 0;
+            this._playedFrom = null; // { at, rate } while playing: currentTime moves with the clock
             this.duration = NaN;
             this.paused = true;
             this.style = {};
             this.parentNode = null;
             this._endTimer = null;
             this._play = null;
+        }
+        get currentTime() {
+            if (!this._playedFrom) return this._currentTime;
+            const sec = this._currentTime + ((clock.now() - this._playedFrom.at) / 1000) * this._playedFrom.rate;
+            return Math.min(Number.isFinite(this.duration) ? this.duration : sec, sec);
+        }
+        set currentTime(value) {
+            this._currentTime = Number(value) || 0;
+            if (this._playedFrom) this._playedFrom.at = clock.now();
         }
         addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
         setAttribute(name, value) { this.attributes[name] = String(value); }
@@ -79,6 +90,8 @@ function installAudio(sandbox, clock) {
         _stop() {
             if (this._endTimer !== null) clock.clear(this._endTimer);
             this._endTimer = null;
+            this._currentTime = this.currentTime;
+            this._playedFrom = null;
             this.paused = true;
         }
         play() {
@@ -92,8 +105,12 @@ function installAudio(sandbox, clock) {
             plays.push(record);
             this.paused = false;
             this.duration = Number(info.dur);
+            this._currentTime = 0; // every play here starts a new clip
+            this._playedFrom = { at: clock.now(), rate };
             this._endTimer = clock.setTimeout(() => {
                 this._endTimer = null;
+                this._currentTime = this.duration;
+                this._playedFrom = null;
                 this.paused = true;
                 record.endedAt = clock.now();
                 (this.listeners.ended || []).forEach((fn) => fn({}));

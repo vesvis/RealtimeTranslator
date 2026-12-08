@@ -379,7 +379,8 @@ class VoiceFallbackTest(MockOpenAIMixin, BoundedAsyncTestCase):
             self.assertIn(part, fallback_logs[0])
         usage = [r.getMessage() for r in logs.records if "Translation usage for room" in r.getMessage()]
         self.assertEqual(len(usage), 1)
-        self.assertTrue(usage[0].endswith(f"translation_models={PRIMARY}(1) voice_models={self.fallback}(3)"),
+        self.assertTrue(usage[0].endswith(f"translation_models={PRIMARY}(1) voice_models={self.fallback}(3) "
+                                          "max_listener_lag_s=none"),
                         usage[0])
         self.assertNotIn(TEST_KEY, "\n".join(logs.output))
 

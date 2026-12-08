@@ -21,6 +21,7 @@ import logging
 import math
 import re
 import secrets
+import statistics
 import struct
 import threading
 from collections import OrderedDict, defaultdict
@@ -1650,6 +1651,102 @@ class TranslationProcessor:
         )
 
 
+# Listener lag (review round 7 T0): while its audio plays, each listener page reports about every 30 s
+# how far behind the speech its player is: {"type": "lag", "behind_s": how far past its slot the item
+# now playing started, "queued_s": audio still queued, "dropped": clips its queue has dropped}. The
+# server logs each room's median and maximum about once a minute, and the room's maximum on its usage
+# line. Counts and seconds only.
+LAG_REPORT_MAX_CHARS = 200        # a longer message is ignored unread
+LAG_REPORT_MIN_INTERVAL_S = 10.0  # per socket: a message sooner than this after the last one is ignored unread
+LAG_REPORT_MAX_S = 3600.0         # behind_s or queued_s outside 0..this: malformed
+LAG_REPORT_MAX_DROPPED = 1_000_000
+LAG_LOG_INTERVAL_S = 60.0
+_listener_lag_ids = itertools.count(1)  # a key per listener connection (never the socket: no reference kept)
+
+
+@dataclass(frozen=True)
+class LagReport:
+    behind_s: float
+    queued_s: float
+    dropped: int
+
+
+def parse_lag_report(text: Any) -> Optional[LagReport]:
+    """A listener's lag report, or None for anything else: too long, not JSON, not a "lag" object, or a
+    value that isn't a finite number of seconds in 0..LAG_REPORT_MAX_S (dropped: a count, default 0)."""
+    if not isinstance(text, str) or len(text) > LAG_REPORT_MAX_CHARS:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("type") != "lag":
+        return None
+
+    def seconds(value: Any) -> Optional[float]:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        if not (0 <= value <= LAG_REPORT_MAX_S):  # also False for NaN
+            return None
+        return float(value)
+
+    behind_s, queued_s = seconds(data.get("behind_s")), seconds(data.get("queued_s"))
+    dropped = data.get("dropped", 0)
+    if behind_s is None or queued_s is None:
+        return None
+    if isinstance(dropped, bool) or not isinstance(dropped, int) or not (0 <= dropped <= LAG_REPORT_MAX_DROPPED):
+        return None
+    return LagReport(behind_s, queued_s, dropped)
+
+
+class ListenerLagLog:
+    """A room's lag reports: each listener's latest one since the room's last lag line, and the largest
+    behind_s reported (over the room's life, and since its last usage line)."""
+
+    def __init__(self) -> None:
+        self.latest: Dict[int, Tuple[float, LagReport]] = {}  # listener -> (when, its latest report)
+        self.line_at: Optional[float] = None  # when the last lag line was logged (or the first report came)
+        self.max_behind_s: Optional[float] = None
+        self.max_behind_since_usage_s: Optional[float] = None
+
+    def add(self, listener: int, report: LagReport, now: float) -> Optional[List[LagReport]]:
+        """Records a report. Returns the reports for a lag line when one is due: LAG_LOG_INTERVAL_S after
+        the last line (the first, after the first report), each listener's latest report from that
+        interval (an older one, from before a quiet spell, is left out)."""
+        self.latest[listener] = (now, report)
+        behind_s = report.behind_s
+        self.max_behind_s = behind_s if self.max_behind_s is None else max(self.max_behind_s, behind_s)
+        self.max_behind_since_usage_s = (behind_s if self.max_behind_since_usage_s is None
+                                         else max(self.max_behind_since_usage_s, behind_s))
+        if self.line_at is None:
+            self.line_at = now
+            return None
+        if now - self.line_at < LAG_LOG_INTERVAL_S:
+            return None
+        fresh = [r for at, r in self.latest.values() if now - at <= LAG_LOG_INTERVAL_S]
+        self.latest.clear()
+        self.line_at = now
+        return fresh
+
+
+def record_listener_lag(session: "Session", listener: int, report: LagReport, now: float) -> None:
+    """Adds a listener's lag report to its room; logs the room's lag line when one is due. lag_s is the
+    room's target delay D plus behind_s: about how far behind the speech the listener hears."""
+    reports = session.listener_lag.add(listener, report, now)
+    if not reports:
+        return
+    target_delay_s = session.to_dict()["target_delay_s"]
+    behind = [r.behind_s for r in reports]
+    queued = [r.queued_s for r in reports]
+    logger.info(
+        "Listener lag for room %s: listeners=%d lag_s median=%.1f max=%.1f behind_slot_s median=%.1f max=%.1f "
+        "queued_s median=%.1f max=%.1f dropped=%d",
+        session.id, len(reports), target_delay_s + statistics.median(behind), target_delay_s + max(behind),
+        statistics.median(behind), max(behind), statistics.median(queued), max(queued),
+        sum(r.dropped for r in reports),
+    )
+
+
 @dataclass
 class Session:
     """Represents a translation session."""
@@ -1691,6 +1788,8 @@ class Session:
     # Both as of the room's last usage line, for the next one's counts (see log_usage_since_last_line)
     usage_mark: providers.TokenUsage = field(default_factory=providers.TokenUsage, repr=False)
     voice_models_mark: Dict[str, int] = field(default_factory=dict, repr=False)
+    # The listeners' lag reports (see record_listener_lag)
+    listener_lag: ListenerLagLog = field(default_factory=ListenerLagLog, repr=False)
 
     # Ownership, reservation lifecycle & concurrency
     host_ws: Optional[WebSocket] = None
@@ -3171,12 +3270,16 @@ def _model_counts(counts: Dict[str, int]) -> str:
     return ",".join(f"{model}({n})" for model, n in counts.items()) or "none"
 
 
-def _log_usage_line(session: Session, which: str, usage: providers.TokenUsage, voice_models: Dict[str, int]) -> None:
-    # Counts only: answered and failed translations, tokens, and the models actually used (answered
-    # translations and voice clips per model, e.g. tts-1 after a voice fallback).
-    logger.info("Translation usage for room %s %s: %s failed=%d translation_models=%s voice_models=%s",
+def _log_usage_line(session: Session, which: str, usage: providers.TokenUsage, voice_models: Dict[str, int],
+                    max_behind_s: Optional[float]) -> None:
+    # Counts only: answered and failed translations, tokens, the models actually used (answered
+    # translations and voice clips per model, e.g. tts-1 after a voice fallback), and the largest
+    # listener lag reported (the room's D plus the largest behind_s; see record_listener_lag).
+    max_lag = "none" if max_behind_s is None else f"{session.to_dict()['target_delay_s'] + max_behind_s:.1f}"
+    logger.info("Translation usage for room %s %s: %s failed=%d translation_models=%s voice_models=%s "
+                "max_listener_lag_s=%s",
                 session.id, which, usage.summary(), usage.failed, _model_counts(usage.models),
-                _model_counts(voice_models))
+                _model_counts(voice_models), max_lag)
 
 
 def log_usage_since_last_line(session: Session) -> None:
@@ -3189,7 +3292,9 @@ def log_usage_since_last_line(session: Session) -> None:
     session.usage_mark = session.token_usage.copy()
     session.voice_models_mark = dict(session.voice_models)
     if usage.requests or usage.failed or voice:
-        _log_usage_line(session, "since its last usage line (a host connection ended)", usage, voice)
+        _log_usage_line(session, "since its last usage line (a host connection ended)", usage, voice,
+                        session.listener_lag.max_behind_since_usage_s)
+        session.listener_lag.max_behind_since_usage_s = None
 
 
 def log_session_usage(session: Session) -> None:
@@ -3200,7 +3305,8 @@ def log_session_usage(session: Session) -> None:
     session.usage_logged = True
     usage = session.token_usage
     if usage.requests or usage.failed:
-        _log_usage_line(session, "in total (room ended)", usage, session.voice_models)
+        _log_usage_line(session, "in total (room ended)", usage, session.voice_models,
+                        session.listener_lag.max_behind_s)
 
 
 def _room_is_idle(session: Session) -> bool:
@@ -4195,16 +4301,28 @@ async def listener_websocket(websocket: WebSocket, session_id: str):
         # Return only once the socket reports the disconnect (or a send on it fails). The server may
         # drop this listener and close its socket from a background task (_drop_listener); uvicorn
         # discards a close sent after this handler has returned, so the phone would never get 1013.
+        listener_id = next(_listener_lag_ids)
+        lag_message_at: Optional[float] = None
         while True:
             try:
                 message = await asyncio.wait_for(websocket.receive(), timeout=30.0)
                 if message["type"] == "websocket.disconnect":
                     break
-                if message.get("type") == "websocket.receive" and message.get("text") == "ping":
+                text = message.get("text") if message.get("type") == "websocket.receive" else None
+                if text == "ping":
                     try:
                         await websocket.send_text("pong")
                     except Exception:
                         break  # closing, e.g. the server dropped this listener as too slow
+                elif isinstance(text, str) and len(text) <= LAG_REPORT_MAX_CHARS:
+                    # A lag report. Any other short text counts against the same limit, so this socket
+                    # gets at most one message read every LAG_REPORT_MIN_INTERVAL_S; the rest is ignored.
+                    now = time.monotonic()
+                    if lag_message_at is None or now - lag_message_at >= LAG_REPORT_MIN_INTERVAL_S:
+                        lag_message_at = now
+                        report = parse_lag_report(text)
+                        if report is not None:
+                            record_listener_lag(session, listener_id, report, now)
             except asyncio.TimeoutError:
                 try:
                     await websocket.send_json({"type": "ping"})
