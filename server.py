@@ -131,9 +131,12 @@ MAX_SESSION_NAME_CHARS = 80
 SESSION_QUEUE_MAXSIZE = 20
 TTS_ITEM_DEADLINE_S = 10.0
 # Wall-clock limit for one translation, its one retry included (translate_text, providers._chat_once);
-# past it the chunk is a transient failure. The longest of 157 real calls took 2.9 s; a hang must not hold
-# the room longer. Voice requests set their own limit (generate_openai_audio).
-TRANSLATION_TIMEOUT_S = 7.0
+# past it the chunk is a transient failure. A safety net for a request that never answers, not a cutoff
+# for a slow one: translations normally take about 2 s, but in a slow spell of the model (the live run of
+# review fix 24: 3-9 s, six in a row over 7 s) a late translation is better than a lost one, and the
+# listener's catch-up wins the delay back. Translations run one at a time, so while one waits the next
+# chunks queue (SESSION_QUEUE_MAXSIZE). Voice requests set their own limit (generate_openai_audio).
+TRANSLATION_TIMEOUT_S = 30.0
 # A chunk whose translation failed for a transient reason is put in front of the next chunk when it
 # is short (speech and words) and the next chunk starts soon after the failure; otherwise it is dropped.
 CARRY_MAX_WORDS = 40
@@ -160,7 +163,10 @@ MAX_PENDING_SESSIONS_PER_HOST = _int_env("MAX_PENDING_SESSIONS_PER_HOST", 5)
 MAX_ROOMS_PER_HOST = _int_env("MAX_ROOMS_PER_HOST", 5)
 
 ALLOWED_TTS_SERVICES = {"elevenlabs", "openai", "deepgram", "inworld"}
-OPENAI_VOICE_IDS = {"alloy", "echo", "fable", "onyx", "nova", "shimmer", "ash", "sage", "coral"}
+# OpenAI's built-in voices (text-to-speech guide and speech API reference): gpt-4o-mini-tts has all 13,
+# tts-1 (the fallback model, generate_openai_audio) only these nine. Same lists in personal-engine.js.
+OPENAI_TTS1_VOICE_IDS = {"alloy", "ash", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer"}
+OPENAI_VOICE_IDS = OPENAI_TTS1_VOICE_IDS | {"ballad", "verse", "marin", "cedar"}
 
 SESSION_ID_RE = re.compile(r"^\d{6}$")
 ELEVENLABS_VOICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -740,15 +746,26 @@ LANGUAGES: List[Tuple[str, str]] = [
 ]
 _LANG_NAME_BY_CODE: Dict[str, str] = dict(LANGUAGES)
 
-# Available OpenAI voices (male first, female at end)
+# Available OpenAI voices (male first, female at end; the first is what a new host starts with). "Lively" and
+# "slower" come from one listening test (round6-live/voice-liveliness): onyx's pitch moved about 3.5 semitones,
+# every other voice 6-10; "slower" voices spoke about 15% fewer words a minute. OpenAI recommends marin or cedar.
 OPENAI_VOICES: List[Tuple[str, str, str]] = [
-    ("onyx", "Onyx", "Male - Deep, Authoritative"),
+    ("onyx", "Onyx", "Male - Deep, Even"),
+    ("cedar", "Cedar", "Male - Natural, Lively, OpenAI's pick"),
     ("echo", "Echo", "Male - Warm, Soft"),
+    ("ash", "Ash", "Male - Clear, Slower"),
+    ("verse", "Verse", "Male - Expressive, Slower"),
+    ("ballad", "Ballad", "Male - Expressive, Slower"),
     ("fable", "Fable", "Male - British, Expressive"),
     ("alloy", "Alloy", "Neutral, Versatile"),
+    ("marin", "Marin", "Female - Natural, Lively, OpenAI's pick"),
     ("nova", "Nova", "Female - Energetic"),
     ("shimmer", "Shimmer", "Female - Clear"),
+    ("coral", "Coral", "Female - Warm, Expressive, Slower"),
+    ("sage", "Sage", "Female - Calm, Slower"),
 ]
+# tts-1 lacks four of them; on that model each speaks as a voice it has, of the same register and pace.
+OPENAI_TTS1_STAND_IN: Dict[str, str] = {"cedar": "echo", "verse": "ash", "ballad": "fable", "marin": "nova"}
 
 # Available Deepgram TTS voices (Aura-2 models, male first)
 DEEPGRAM_VOICES: List[Tuple[str, str, str]] = [
@@ -2905,6 +2922,13 @@ _OPENAI_CONTINUATION_CUE = (
 )
 
 
+def openai_voice_for_model(voice_id: str, model_name: str) -> str:
+    """The voice to send with model_name: on tts-1 (and tts-1-hd) a voice it lacks becomes its stand-in."""
+    if model_name.startswith("tts-1") and voice_id not in OPENAI_TTS1_VOICE_IDS:
+        return OPENAI_TTS1_STAND_IN.get(voice_id, "onyx")
+    return voice_id
+
+
 async def generate_openai_audio(
     text: str,
     voice_id: str,
@@ -2945,7 +2969,7 @@ async def generate_openai_audio(
         effective_speed = 1.0 if model_name == "gpt-4o-mini-tts" else clamped_speed
         kwargs: Dict[str, Any] = {
             "model": model_name,
-            "voice": voice_id,
+            "voice": openai_voice_for_model(voice_id, model_name),
             "input": clean_text,
             "response_format": "mp3",
             "speed": effective_speed,

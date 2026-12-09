@@ -1,12 +1,12 @@
 """One translation's time limit (review round 7, T4), in Python and JS alike (no network or API keys).
 
-- server.translate_text: TRANSLATION_TIMEOUT_S (7 s) bounds the whole translation, its one retry
+- server.translate_text: TRANSLATION_TIMEOUT_S (30 s) bounds the whole translation, its one retry
   included. A hang returns None (a transient failure) at the limit after one request; a fast connection
   error is still retried within it. Runs the real OpenAI SDK (Session.get_openai_client) on an httpx
   MockTransport.
 - The voice requests on the same client keep their own 10 s limit (TTS_ITEM_DEADLINE_S), no SDK retry.
 - An answer with nothing to say (no text, only punctuation or a lone filler) is "", not None (a failure).
-- static/js/personal-engine.js translateSegment: TRANSLATION_TIMEOUT_MS (7000) bounds every attempt
+- static/js/personal-engine.js translateSegment: TRANSLATION_TIMEOUT_MS (30000) bounds every attempt
   together the same way; the JS checks run in Node and are skipped when Node isn't installed.
 
 Run: python tests/test_translation_timeout.py   (or python -m unittest discover -s tests)
@@ -84,10 +84,10 @@ class TranslateTextTimeLimitTest(BoundedAsyncTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    async def test_the_limit_is_seven_seconds_per_request(self) -> None:
-        self.assertEqual(server.TRANSLATION_TIMEOUT_S, 7.0)
+    async def test_the_limit_is_thirty_seconds_per_request(self) -> None:
+        self.assertEqual(server.TRANSLATION_TIMEOUT_S, 30.0)
         self.assertEqual(await server.translate_text("Merhaba.", self.session), "EN.")
-        self.assertEqual(self.requests[0].extensions["timeout"]["read"], 7.0)
+        self.assertEqual(self.requests[0].extensions["timeout"]["read"], 30.0)
 
     async def test_a_hang_ends_at_the_limit_without_a_second_request(self) -> None:
         self.limit(0.3)

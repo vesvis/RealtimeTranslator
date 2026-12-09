@@ -26,18 +26,31 @@ export const LANGUAGES = [
 
 const LANG_NAME_BY_CODE = Object.fromEntries(LANGUAGES.map((l) => [l.code, l.name]));
 
+// Same list, order and notes as server.py OPENAI_VOICES (the first is what a new session starts with).
 export const OPENAI_VOICES = [
-    { id: 'onyx', name: 'Onyx', description: 'Male - Deep, Authoritative' },
+    { id: 'onyx', name: 'Onyx', description: 'Male - Deep, Even' },
+    { id: 'cedar', name: 'Cedar', description: "Male - Natural, Lively, OpenAI's pick" },
     { id: 'echo', name: 'Echo', description: 'Male - Warm, Soft' },
+    { id: 'ash', name: 'Ash', description: 'Male - Clear, Slower' },
+    { id: 'verse', name: 'Verse', description: 'Male - Expressive, Slower' },
+    { id: 'ballad', name: 'Ballad', description: 'Male - Expressive, Slower' },
     { id: 'fable', name: 'Fable', description: 'Male - British, Expressive' },
     { id: 'alloy', name: 'Alloy', description: 'Neutral, Versatile' },
+    { id: 'marin', name: 'Marin', description: "Female - Natural, Lively, OpenAI's pick" },
     { id: 'nova', name: 'Nova', description: 'Female - Energetic' },
     { id: 'shimmer', name: 'Shimmer', description: 'Female - Clear' },
+    { id: 'coral', name: 'Coral', description: 'Female - Warm, Expressive, Slower' },
+    { id: 'sage', name: 'Sage', description: 'Female - Calm, Slower' },
 ];
+// tts-1 lacks four of them; on that model each speaks as a voice it has (same as server.py).
+export const OPENAI_TTS1_STAND_IN = Object.freeze({ cedar: 'echo', verse: 'ash', ballad: 'fable', marin: 'nova' });
 
-const OPENAI_VOICE_IDS = new Set([
-    'alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer', 'ash', 'sage', 'coral',
+// OpenAI's built-in voices (same lists as server.py): gpt-4o-mini-tts has all 13, tts-1 (the fallback
+// model, synthesizeOpenAI) only these nine.
+export const OPENAI_TTS1_VOICE_IDS = new Set([
+    'alloy', 'ash', 'coral', 'echo', 'fable', 'onyx', 'nova', 'sage', 'shimmer',
 ]);
+export const OPENAI_VOICE_IDS = new Set([...OPENAI_TTS1_VOICE_IDS, 'ballad', 'verse', 'marin', 'cedar']);
 
 export const DEEPGRAM_VOICES = [
     { id: 'aura-2-orion-en', name: 'Orion', description: 'Male - Strong, Confident' },
@@ -75,7 +88,8 @@ export const DEFAULT_TRANSLATION_MODEL = 'gpt-4o-mini';
 export const TTS_ITEM_DEADLINE_MS = 10000;
 // Wall-clock limit for one translation, its retry included (translateSegment; same as
 // server.py TRANSLATION_TIMEOUT_S): past it the segment counts as failed, so a hang can't hold the lane.
-export const TRANSLATION_TIMEOUT_MS = 7000;
+// A safety net for a request that never answers, not a cutoff for a slow one (see server.py).
+export const TRANSLATION_TIMEOUT_MS = 30000;
 
 export const DEFAULT_STYLE_INSTRUCTIONS = `- Preserve the speaker's meaning, tone, and intent accurately.
 - Favor natural, idiomatic phrasing in the target language over stiff word-for-word translation.
@@ -413,6 +427,15 @@ export function isValidVoiceForService(vid, service, targetLang = 'en') {
         return ELEVENLABS_VOICE_ID_RE.test(trimmed);
     }
     return false;
+}
+
+// The voice to send with model: on tts-1 (and tts-1-hd) a voice it lacks becomes its stand-in
+// (server.py openai_voice_for_model).
+export function openaiVoiceForModel(voiceId, model) {
+    if (String(model).startsWith('tts-1') && !OPENAI_TTS1_VOICE_IDS.has(voiceId)) {
+        return OPENAI_TTS1_STAND_IN[voiceId] || 'onyx';
+    }
+    return voiceId;
 }
 
 export function resolveVoiceForService(service, voiceId, targetLang = 'en') {
@@ -2151,7 +2174,7 @@ async function synthesizeOpenAI({
         const effectiveSpeed = chosenModel === 'gpt-4o-mini-tts' ? 1.0 : clampedSpeed;
         const body = {
             model: chosenModel,
-            voice: resolvedVoice,
+            voice: openaiVoiceForModel(resolvedVoice, chosenModel),
             input: cleanText,
             response_format: 'mp3',
             speed: effectiveSpeed,

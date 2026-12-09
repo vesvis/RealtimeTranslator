@@ -211,7 +211,7 @@ class MockOpenAIMixin:
     The SDK does part of its setup on a process's first request, not at import: it imports its chat
     resource and response types and builds their validators (0.3-0.5 s here, seconds on a cold disk).
     Classes run in name order, so in a test run that was PipelineTest's first test, inside its 3 s waits
-    and the server's 7 s translation limit; it failed once in a full run (fix 24). setUpClass pays that
+    (and, then, the server's 7 s translation limit); it failed once in a full run (fix 24). setUpClass pays that
     cost once, before any test's clock starts."""
 
     _sdk_warmed = False
@@ -446,6 +446,37 @@ class VoiceFallbackTest(MockOpenAIMixin, BoundedAsyncTestCase):
         self.assertEqual(other.host_ws.messages("warning"), [{"type": "warning", "message": notice}])
         self.assertEqual(len(session.host_ws.messages("warning")), 1)
 
+    async def test_a_voice_tts1_lacks_speaks_as_its_stand_in_on_the_fallback(self) -> None:
+        session = self.room("864202")
+        client = session.get_openai_client()
+        with self.assertLogs(server.logger, level="WARNING"):
+            for voice in ("cedar", "marin", "coral"):
+                self.assertEqual(await server.generate_openai_audio("Hello.", voice, client, session=session), FAKE_AUDIO)
+        sent = [(body["model"], body["voice"]) for body in self.sent("/v1/audio/speech")]
+        self.assertEqual(sent, [(self.primary, "cedar"), (self.fallback, "echo"),
+                                (self.fallback, "nova"), (self.fallback, "coral")])
+
+
+class OpenAIVoiceListTest(unittest.TestCase):
+    def test_every_listed_voice_is_accepted_and_every_accepted_voice_is_listed(self) -> None:
+        listed = [v[0] for v in server.OPENAI_VOICES]
+        self.assertEqual(len(listed), 13)
+        self.assertEqual(set(listed), server.OPENAI_VOICE_IDS)
+        self.assertEqual(listed[0], "onyx", "the default for a new host stays onyx until the owner picks one")
+        for voice in listed:
+            self.assertTrue(server._is_valid_voice_for_service(voice, "openai", "en"), voice)
+            self.assertFalse(server._is_valid_voice_for_service(voice, "elevenlabs", "en"), voice)
+
+    def test_each_voice_tts1_lacks_has_a_stand_in_it_has(self) -> None:
+        lacking = server.OPENAI_VOICE_IDS - server.OPENAI_TTS1_VOICE_IDS
+        self.assertEqual(lacking, {"ballad", "verse", "marin", "cedar"})
+        self.assertEqual(set(server.OPENAI_TTS1_STAND_IN), lacking)
+        self.assertLessEqual(set(server.OPENAI_TTS1_STAND_IN.values()), server.OPENAI_TTS1_VOICE_IDS)
+        for voice in server.OPENAI_VOICE_IDS:
+            for model in ("tts-1", "tts-1-hd"):
+                self.assertIn(server.openai_voice_for_model(voice, model), server.OPENAI_TTS1_VOICE_IDS)
+            self.assertEqual(server.openai_voice_for_model(voice, "gpt-4o-mini-tts"), voice)
+
 
 # ---------------------------------------------------------------------------------------------
 # The host pipeline with the real translate_text and SDK
@@ -626,6 +657,36 @@ const out = {
     out.voice = { first, second, first_speech: firstSpeech, second_speech: speech.slice(firstSpeech.length) };
 }
 
+{   // A voice tts-1 lacks speaks as its stand-in on the fallback; the voice lists, for the parity check.
+    clearCaches();
+    const sent = [];
+    for (const voiceId of ['cedar', 'marin', 'coral']) {
+        const session = new PersonalTranslatorSession({
+            keys: KEYS, translationModel: MODEL, ttsService: 'openai', voiceId,
+            fetchImpl: async (url, init) => {
+                const body = JSON.parse(init.body);
+                if (String(url).endsWith('/v1/audio/speech')) {
+                    sent.push([body.model, body.voice]);
+                    return body.model === 'gpt-4o-mini-tts' ? reply(404, input.bodies.tts_model_404) : audio();
+                }
+                return completion('EN.');
+            },
+        });
+        session._running = true;
+        session._enqueue({ content: 'Birinci cümle.', history: [], endsSentence: true, sourceSpanSec: 2 });
+        for (let i = 0; i < 400 && !session.isIdle(); i++) await pause(5);
+        await session.stop();
+    }
+    out.voice_stand_in = {
+        sent,
+        voices: mod.OPENAI_VOICES.map((v) => [v.id, v.name, v.description]),
+        ids: [...mod.OPENAI_VOICE_IDS].sort(),
+        tts1_ids: [...mod.OPENAI_TTS1_VOICE_IDS].sort(),
+        stand_in: mod.OPENAI_TTS1_STAND_IN,
+        listed: mod.OPENAI_VOICES.map((v) => mod.isValidVoiceForService(v.id, 'openai')),
+    };
+}
+
 {   // The word "Bearer" or "Token" alone is no key: nothing is sent (fix 24, as providers.test_key).
     const sent = [];
     const record = async (url, init) => { sent.push(init.headers.Authorization); return completion('EN.'); };
@@ -715,6 +776,18 @@ class JsProviderCallsTest(unittest.TestCase):
         self.assertEqual(voice["first_speech"], ["gpt-4o-mini-tts", "tts-1", "tts-1", "tts-1"])
         self.assertEqual(voice["second"], [notice], "a new session is told again")
         self.assertEqual(voice["second_speech"], ["tts-1"], "the refused model is still skipped for this key")
+
+    def test_a_voice_tts1_lacks_speaks_as_its_stand_in_on_the_fallback(self) -> None:
+        self.assertEqual(self.js["voice_stand_in"]["sent"],
+                         [["gpt-4o-mini-tts", "cedar"], ["tts-1", "echo"], ["tts-1", "nova"], ["tts-1", "coral"]])
+
+    def test_the_voice_lists_match_the_server(self) -> None:
+        run = self.js["voice_stand_in"]
+        self.assertEqual(run["voices"], [list(v) for v in server.OPENAI_VOICES], "same voices, names, notes, order")
+        self.assertEqual(run["ids"], sorted(server.OPENAI_VOICE_IDS))
+        self.assertEqual(run["tts1_ids"], sorted(server.OPENAI_TTS1_VOICE_IDS))
+        self.assertEqual(run["stand_in"], server.OPENAI_TTS1_STAND_IN)
+        self.assertEqual(run["listed"], [True] * len(server.OPENAI_VOICES))
 
 
 if __name__ == "__main__":
