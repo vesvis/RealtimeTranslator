@@ -1,0 +1,2990 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Compare Lab — Realtime Translator</title>
+    <meta name="theme-color" content="#13161b">
+    <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+    <link rel="manifest" href="/static/manifest.json">
+    <script src="/static/js/theme.js"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400&family=Fira+Code:wght@400;500&family=IBM+Plex+Mono:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/styles.css">
+    <style>
+        .compare-shell {
+            max-width: 1320px;
+            width: 100%;
+            margin: 0 auto;
+            padding: 18px calc(20px + var(--safe-right)) calc(44px + var(--safe-bottom)) calc(20px + var(--safe-left));
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+
+        .compare-head {
+            display: flex;
+            align-items: flex-end;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+
+        .compare-head h1 {
+            font-family: var(--font-display);
+            font-size: clamp(1.35rem, 2.5vw, 1.75rem);
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            line-height: 1.2;
+        }
+
+        .compare-head p {
+            color: var(--ink-secondary);
+            font-size: 0.92rem;
+            margin-top: 4px;
+        }
+
+        .compare-head-actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        /* Control Deck */
+        .control-deck {
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+
+        .control-top-row {
+            display: grid;
+            grid-template-columns: minmax(220px, 1.15fr) minmax(240px, 1fr) minmax(240px, 1fr);
+            gap: 14px;
+            align-items: end;
+        }
+
+        .lang-pair {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .lang-pair .form-select {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .seg-group {
+            display: inline-flex;
+            width: 100%;
+            padding: 3px;
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+            border-radius: var(--radius-md);
+            gap: 3px;
+        }
+
+        .seg-btn {
+            flex: 1;
+            min-height: 36px;
+            padding: 6px 10px;
+            border: 1px solid transparent;
+            border-radius: var(--radius-sm);
+            background: transparent;
+            color: var(--ink-secondary);
+            font-family: var(--font-body);
+            font-size: 0.84rem;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+        }
+
+        .seg-btn:hover {
+            color: var(--ink-primary);
+            background: var(--surface-hover);
+        }
+
+        .seg-btn[aria-pressed="true"] {
+            background: var(--surface-active);
+            border-color: var(--line-focus);
+            color: var(--ink-primary);
+        }
+
+        /* Input Source & Run Bar */
+        .input-action-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            padding-top: 12px;
+            border-top: 1px solid var(--line-subtle);
+        }
+
+        .input-source-area {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+            flex: 1;
+            min-width: 260px;
+        }
+
+        .mic-compact-wrap {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex: 1;
+            min-width: 240px;
+            flex-wrap: wrap;
+        }
+
+        .mic-compact-wrap .form-select {
+            max-width: 260px;
+            min-width: 170px;
+            flex: 1;
+        }
+
+        .system-audio-hint {
+            flex: 1;
+            min-width: 220px;
+            font-size: 0.82rem;
+            line-height: 1.4;
+            color: var(--ink-secondary);
+            padding: 7px 10px;
+            border-radius: var(--radius-sm);
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+        }
+
+        .vu-inline {
+            width: 140px;
+            flex-shrink: 0;
+        }
+
+        .vu-inline .vu-meter {
+            grid-template-columns: repeat(10, minmax(0, 1fr));
+            padding: 4px;
+        }
+
+        .vu-inline .vu-cell {
+            height: 8px;
+        }
+
+        .file-dropzone {
+            flex: 1;
+            min-width: 280px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
+            padding: 12px 14px;
+            background: var(--surface-canvas);
+            border: 1.5px dashed var(--line-control);
+            border-radius: var(--radius-md);
+            cursor: pointer;
+            transition: border-color 140ms ease, background-color 140ms ease;
+        }
+
+        .file-dropzone:hover,
+        .file-dropzone.is-dragover {
+            border-color: var(--line-focus);
+            background: var(--surface-active);
+        }
+
+        .file-dropzone-left {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 0;
+        }
+
+        .file-dropzone-title {
+            font-weight: 600;
+            font-size: 0.9rem;
+            color: var(--ink-primary);
+        }
+
+        .file-meta {
+            font-family: var(--font-mono);
+            font-size: 0.78rem;
+            color: var(--ink-muted);
+        }
+
+        .ab-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            padding: 12px 16px;
+            border-color: var(--line-focus);
+        }
+
+        .ab-bar.hidden {
+            display: none;
+        }
+
+        .ab-bar-info {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+
+        .ab-bar-title {
+            font-family: var(--font-display);
+            font-weight: 700;
+            font-size: 0.96rem;
+        }
+
+        .ab-bar-sub {
+            font-family: var(--font-mono);
+            font-size: 0.78rem;
+            color: var(--ink-secondary);
+        }
+
+        .ab-bar-actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .progress-track {
+            width: 100%;
+            height: 6px;
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+            border-radius: 99px;
+            overflow: hidden;
+        }
+
+        .stream-progress-wrap {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .stream-progress-wrap.hidden {
+            display: none;
+        }
+
+        .progress-fill {
+            height: 100%;
+            width: 0%;
+            background: var(--brand-fill);
+            transition: width 120ms linear;
+        }
+
+        .run-actions {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .run-primary-btn {
+            min-height: 44px;
+            padding: 0 20px;
+            font-size: 0.95rem;
+        }
+
+        /* Lab Settings Drawer */
+        .lab-settings-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 16px;
+        }
+
+        .lab-settings-col {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            padding: 14px;
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+            border-radius: var(--radius-md);
+        }
+
+        .lab-settings-col h3 {
+            font-family: var(--font-display);
+            font-size: 0.95rem;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        .inline-key-row {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+        }
+
+        .inline-key-wrap {
+            position: relative;
+            flex: 1;
+            min-width: 0;
+        }
+
+        .inline-key-wrap .form-input {
+            padding-right: 40px;
+        }
+
+        .inline-toggle-vis {
+            position: absolute;
+            right: 4px;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 34px;
+            height: 34px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            border: none;
+            background: transparent;
+            color: var(--ink-muted);
+            cursor: pointer;
+            border-radius: var(--radius-sm);
+        }
+
+        .inline-toggle-vis:hover {
+            color: var(--ink-primary);
+            background: var(--surface-hover);
+        }
+
+        .key-hint {
+            font-size: 0.82rem;
+            color: var(--ink-muted);
+        }
+
+        .key-hint.ok {
+            color: var(--status-ok-fg);
+        }
+
+        .key-hint.err {
+            color: var(--status-live-fg);
+        }
+
+        .two-col-mini {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 10px;
+        }
+
+        .checkbox-line {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.88rem;
+            color: var(--ink-secondary);
+            cursor: pointer;
+        }
+
+        .checkbox-line input[type="checkbox"] {
+            width: 16px;
+            height: 16px;
+            accent-color: var(--brand-fill);
+        }
+
+        .context-full {
+            grid-column: 1 / -1;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        /* Side-by-Side Comparison Grid */
+        .compare-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 16px;
+            align-items: stretch;
+        }
+
+        .compare-grid.single-col {
+            grid-template-columns: minmax(0, 860px);
+            justify-content: center;
+        }
+
+        .engine-pane {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            min-width: 0;
+        }
+
+        .engine-pane.is-monitored {
+            border-color: var(--line-focus);
+        }
+
+        .engine-head {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .engine-title-block h2 {
+            font-family: var(--font-display);
+            font-size: 1.08rem;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .engine-sub {
+            font-family: var(--font-mono);
+            font-size: 0.78rem;
+            color: var(--ink-muted);
+            margin-top: 3px;
+        }
+
+        /* Telemetry Strip */
+        .metrics-strip {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 8px;
+        }
+
+        .metric-box {
+            padding: 8px 10px;
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+            border-radius: var(--radius-sm);
+            min-width: 0;
+        }
+
+        .metric-label {
+            font-size: 0.72rem;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--ink-muted);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .metric-val {
+            font-family: var(--font-mono);
+            font-size: 0.96rem;
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+            color: var(--ink-primary);
+            margin-top: 2px;
+        }
+
+        /* Replay Bar */
+        .replay-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 8px;
+            padding: 8px 10px;
+            background: var(--surface-raised);
+            border: 1px solid var(--line-subtle);
+            border-radius: var(--radius-sm);
+        }
+
+        .replay-bar-left {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .replay-note {
+            font-family: var(--font-mono);
+            font-size: 0.78rem;
+            color: var(--ink-muted);
+        }
+
+        /* Live Stream Box */
+        .live-interim-box {
+            padding: 10px 12px;
+            background: var(--surface-canvas);
+            border: 1px dashed var(--line-control);
+            border-radius: var(--radius-sm);
+            font-size: 0.88rem;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            min-height: 58px;
+        }
+
+        .live-interim-label {
+            font-family: var(--font-mono);
+            font-size: 0.72rem;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--ink-muted);
+        }
+
+        .live-interim-src {
+            color: var(--ink-secondary);
+        }
+
+        .live-interim-tgt {
+            color: var(--ink-primary);
+            font-family: var(--font-speech);
+            font-weight: 500;
+        }
+
+        /* Transcript Feed */
+        .compare-feed {
+            height: clamp(280px, 44dvh, 500px);
+        }
+
+        .seg-card {
+            padding: 11px 12px;
+            background: var(--surface-raised);
+            border: 1px solid var(--line-subtle);
+            border-radius: var(--radius-sm);
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .seg-card.is-playing {
+            border-color: var(--line-focus);
+            background: var(--surface-active);
+        }
+
+        .seg-meta {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .seg-meta-left {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-family: var(--font-mono);
+            font-size: 0.75rem;
+            color: var(--ink-muted);
+        }
+
+        .seg-source {
+            font-size: 0.86rem;
+            color: var(--ink-secondary);
+            line-height: 1.45;
+        }
+
+        .seg-translation {
+            font-family: var(--font-speech);
+            font-size: 1.02rem;
+            color: var(--ink-primary);
+            line-height: 1.5;
+        }
+
+        .pane-error {
+            margin-top: 0;
+        }
+
+        @media (max-width: 1020px) {
+            .control-top-row {
+                grid-template-columns: 1fr;
+            }
+
+            .lab-settings-grid {
+                grid-template-columns: 1fr;
+            }
+
+            .compare-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 600px) {
+            .compare-shell {
+                padding: 12px calc(12px + var(--safe-right)) calc(32px + var(--safe-bottom)) calc(12px + var(--safe-left));
+            }
+
+            .metrics-strip {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <div class="app-shell">
+        <nav class="app-nav" aria-label="Primary">
+            <a href="/" class="nav-brand">
+                <span class="nav-brand-mark" data-rt-icon="wave" data-rt-size="16"></span>
+                <span>Realtime Translator</span>
+            </a>
+            <div class="nav-links">
+                <a href="/" class="nav-link"><span data-rt-icon="home" data-rt-size="15"></span><span>Home</span></a>
+                <a href="/host" class="nav-link"><span data-rt-icon="mic" data-rt-size="15"></span><span>Host</span></a>
+                <a href="/listen" class="nav-link"><span data-rt-icon="radio" data-rt-size="15"></span><span>Listener</span></a>
+                <a href="/personal" class="nav-link"><span data-rt-icon="headphones" data-rt-size="15"></span><span>Personal</span></a>
+                <a href="/compare" class="nav-link" aria-current="page"><span data-rt-icon="columns" data-rt-size="15"></span><span>Compare</span></a>
+                <a href="/settings" class="nav-link"><span data-rt-icon="settings" data-rt-size="15"></span><span>Settings</span></a>
+            </div>
+            <div class="nav-utils">
+                <button type="button" id="surfaceToggleBtn" class="nav-surface-btn"></button>
+            </div>
+        </nav>
+
+        <main class="app-main">
+            <div class="compare-shell">
+                <header class="compare-head">
+                    <div>
+                        <h1>Side-by-Side Comparison Lab</h1>
+                        <p>Stream the exact same 16 kHz audio to your cascade pipeline and Google Gemini 3.5 Live Translate to compare accuracy, voice quality, latency, and cost.</p>
+                    </div>
+                    <div class="compare-head-actions">
+                        <button type="button" id="toggleSettingsBtn" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="labSettingsPanel">
+                            <span data-rt-icon="sliders" data-rt-size="14"></span>
+                            <span>Lab settings &amp; keys</span>
+                        </button>
+                        <button type="button" id="clearResultsBtn" class="btn btn-secondary btn-sm">
+                            <span data-rt-icon="trash" data-rt-size="14"></span>
+                            <span>Clear run</span>
+                        </button>
+                    </div>
+                </header>
+
+                <div id="globalBanner" class="banner" role="alert">
+                    <span id="globalBannerText"></span>
+                    <div style="display: flex; gap: 8px;">
+                        <a href="/settings" class="btn btn-secondary btn-sm">Settings</a>
+                    </div>
+                </div>
+
+                <!-- Control Deck -->
+                <section class="panel control-deck" aria-label="Comparison controls">
+                    <div class="control-top-row">
+                        <div>
+                            <label class="form-label" for="sourceLang">Languages (Source → Target)</label>
+                            <div class="lang-pair">
+                                <select id="sourceLang" class="form-select" aria-label="Source language"></select>
+                                <button type="button" id="swapLangBtn" class="icon-btn" aria-label="Swap source and target languages" title="Swap languages">
+                                    <span data-rt-icon="swap" data-rt-size="16"></span>
+                                </button>
+                                <select id="targetLang" class="form-select" aria-label="Target language"></select>
+                            </div>
+                        </div>
+
+                        <div>
+                            <span class="form-label">Engines to run</span>
+                            <div class="seg-group" role="group" aria-label="Engines to run">
+                                <button type="button" class="seg-btn" data-engine-mode="both" aria-pressed="true">Both</button>
+                                <button type="button" class="seg-btn" data-engine-mode="gemini" aria-pressed="false">Gemini only</button>
+                                <button type="button" class="seg-btn" data-engine-mode="pipeline" aria-pressed="false">Pipeline only</button>
+                            </div>
+                        </div>
+
+                        <div>
+                            <span class="form-label" title="Choose which engine's translated voice plays out loud while the comparison is running (both still record audio for replay afterward)">Live audio monitor</span>
+                            <div class="seg-group" role="group" aria-label="Live audio monitor">
+                                <button type="button" class="seg-btn" data-monitor="mute" aria-pressed="true" title="Record both silently without live playback">
+                                    <span data-rt-icon="volume-x" data-rt-size="14"></span>
+                                    <span>Mute</span>
+                                </button>
+                                <button type="button" class="seg-btn" data-monitor="pipeline" aria-pressed="false" title="Hear My Pipeline live while running">Pipeline</button>
+                                <button type="button" class="seg-btn" data-monitor="gemini" aria-pressed="false" title="Hear Gemini Live while running">Gemini</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="input-action-row">
+                        <div class="input-source-area">
+                            <div class="seg-group" style="width: auto; min-width: 280px;" role="group" aria-label="Audio input source">
+                                <button type="button" class="seg-btn" data-input-mode="file" aria-pressed="true">
+                                    <span data-rt-icon="upload" data-rt-size="14"></span>
+                                    <span>Audio file</span>
+                                </button>
+                                <button type="button" class="seg-btn" data-input-mode="mic" aria-pressed="false">
+                                    <span data-rt-icon="mic" data-rt-size="14"></span>
+                                    <span>Live mic</span>
+                                </button>
+                                <button type="button" class="seg-btn" data-input-mode="system" id="systemInputBtn" aria-pressed="false">
+                                    <span data-rt-icon="volume" data-rt-size="14"></span>
+                                    <span>Tab / System</span>
+                                </button>
+                            </div>
+
+                            <!-- Audio File Dropzone (default) -->
+                            <div id="fileControls" class="file-dropzone" role="button" tabindex="0" aria-label="Upload an audio file to compare">
+                                <input type="file" id="audioFileInput" accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.flac" class="hidden">
+                                <div class="file-dropzone-left">
+                                    <span data-rt-icon="upload" data-rt-size="18" style="color: var(--brand-text); flex-shrink: 0;"></span>
+                                    <div>
+                                        <div id="fileTitle" class="file-dropzone-title">Drop an audio file here or click to upload</div>
+                                        <div id="fileMeta" class="file-meta">WAV, MP3, M4A, OGG, WebM, FLAC · Resampled locally to 16 kHz PCM</div>
+                                    </div>
+                                </div>
+                                <button type="button" id="pickFileBtn" class="btn btn-secondary btn-sm">
+                                    <span>Browse file</span>
+                                </button>
+                            </div>
+
+                            <!-- Live Mic / Tab-System Controls -->
+                            <div id="micControls" class="mic-compact-wrap hidden">
+                                <select id="micSelect" class="form-select" aria-label="Microphone">
+                                    <option value="">Default microphone</option>
+                                </select>
+                                <div id="systemAudioHint" class="system-audio-hint hidden">
+                                    Pick a browser tab (e.g. YouTube) with <strong>Share tab audio</strong> checked. Tip: keep Live audio monitor on <strong>Mute</strong> if sharing Entire Screen.
+                                </div>
+                                <div class="vu-inline">
+                                    <div id="vuMeter" class="vu-meter" role="meter" aria-label="Audio input level"
+                                        aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="run-actions">
+                            <button type="button" id="replayOriginalBtn" class="btn btn-secondary btn-sm hidden">
+                                <span data-rt-icon="play" data-rt-size="14"></span>
+                                <span>Play original</span>
+                            </button>
+                            <button type="button" id="downloadOriginalBtn" class="btn btn-secondary btn-sm hidden" title="Download the exact 16 kHz WAV audio sent to STT">
+                                <span data-rt-icon="download" data-rt-size="14"></span>
+                                <span>Original WAV</span>
+                            </button>
+                            <button type="button" id="rerunCapturedBtn" class="btn btn-secondary btn-sm hidden" title="Re-feed the last captured clip into both engines">
+                                <span data-rt-icon="refresh" data-rt-size="14"></span>
+                                <span>Re-run clip</span>
+                            </button>
+                            <button type="button" id="startStopBtn" class="btn btn-primary run-primary-btn" aria-pressed="false">
+                                <span id="startStopIcon" data-rt-icon="play" data-rt-size="16"></span>
+                                <span id="startStopLabel">Translate &amp; compare</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- File / Re-run streaming progress -->
+                    <div id="streamProgressWrap" class="stream-progress-wrap hidden">
+                        <div style="display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 0.78rem; color: var(--ink-muted);">
+                            <span id="streamProgressLabel">Streaming audio at 1x real-time...</span>
+                            <span id="streamProgressTime">00:00 / 00:00</span>
+                        </div>
+                        <div class="progress-track">
+                            <div id="streamProgressFill" class="progress-fill"></div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Collapsible Lab Settings Panel -->
+                <section id="labSettingsPanel" class="panel hidden" aria-label="Lab settings and API keys">
+                    <div class="lab-settings-grid">
+                        <!-- Gemini Live Settings -->
+                        <div class="lab-settings-col">
+                            <h3>
+                                <span>Google Gemini Live</span>
+                                <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="field-link" style="font-size: 0.8rem;">
+                                    <span>Get key</span>
+                                    <span data-rt-icon="external" data-rt-size="12"></span>
+                                </a>
+                            </h3>
+                            <div>
+                                <label class="form-label" for="geminiKeyInput">Gemini API Key (BYOK — saved locally)</label>
+                                <div class="inline-key-row">
+                                    <div class="inline-key-wrap">
+                                        <input type="password" id="geminiKeyInput" class="form-input" placeholder="AIza..." autocomplete="off" spellcheck="false">
+                                        <button type="button" id="toggleGeminiKeyBtn" class="inline-toggle-vis" aria-label="Show Gemini API key" aria-pressed="false">
+                                            <span data-rt-icon="eye" data-rt-size="15"></span>
+                                        </button>
+                                    </div>
+                                    <button type="button" id="saveTestGeminiKeyBtn" class="btn btn-secondary btn-sm">Save &amp; Test</button>
+                                </div>
+                                <div id="geminiKeyHint" class="key-hint" style="margin-top: 4px;" role="status" aria-live="polite">
+                                    gemini-3.8-live (~$0.023/min) or gemini-3.5-live-translate-preview (~$0.0368/min)
+                                </div>
+                            </div>
+                            <div>
+                                <label class="form-label" for="geminiModelSelect">Gemini Live model</label>
+                                <select id="geminiModelSelect" class="form-select">
+                                    <option value="gemini-3.8-live" selected>Gemini 3.8 Live — Pause-aware interpreter (~$0.023/min)</option>
+                                    <option value="gemini-3.5-live-translate-preview">Gemini 3.5 Live Translate — Continuous streaming (~$0.0368/min)</option>
+                                </select>
+                            </div>
+                            <div id="gemini38Options" class="two-col-mini">
+                                <div>
+                                    <label class="form-label" for="geminiVoiceSelect">Gemini voice</label>
+                                    <select id="geminiVoiceSelect" class="form-select"></select>
+                                </div>
+                                <div>
+                                    <label class="form-label" for="geminiVadSelect">Pause detection (VAD)</label>
+                                    <select id="geminiVadSelect" class="form-select">
+                                        <option value="450">450 ms (faster)</option>
+                                        <option value="650" selected>650 ms (balanced)</option>
+                                        <option value="900">900 ms (longer clauses)</option>
+                                        <option value="1200">1200 ms (lecture pauses)</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <label id="geminiEchoWrap" class="checkbox-line hidden">
+                                <input type="checkbox" id="echoTargetCheckbox">
+                                <span>Echo speech already in target language (<code>echoTargetLanguage</code>)</span>
+                            </label>
+                        </div>
+
+                        <!-- Current Pipeline Settings -->
+                        <div class="lab-settings-col">
+                            <h3>
+                                <span>My Current Pipeline</span>
+                                <a href="/settings#section-keys" class="field-link" style="font-size: 0.8rem;">Manage keys</a>
+                            </h3>
+                            <div class="two-col-mini">
+                                <div>
+                                    <label class="form-label" for="ttsServiceSelect">Voice engine (TTS)</label>
+                                    <select id="ttsServiceSelect" class="form-select">
+                                        <option value="openai" selected>OpenAI TTS</option>
+                                        <option value="elevenlabs">ElevenLabs</option>
+                                        <option value="deepgram">Deepgram Aura</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="form-label" for="voiceSelect">Voice</label>
+                                    <select id="voiceSelect" class="form-select">
+                                        <option value="">Default voice</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="two-col-mini">
+                                <div>
+                                    <label class="form-label" for="translationModelInput">OpenAI translation model</label>
+                                    <input type="text" id="translationModelInput" class="form-input" placeholder="gpt-4o-mini" autocomplete="off" spellcheck="false">
+                                </div>
+                                <div>
+                                    <label class="form-label" for="bufferTimeoutSelect">Buffer ceiling timeout</label>
+                                    <select id="bufferTimeoutSelect" class="form-select">
+                                        <option value="6000">6s (snappy A/B)</option>
+                                        <option value="8500">8.5s (balanced)</option>
+                                        <option value="11000">11s (longer context)</option>
+                                        <option value="13000" selected>13s (Host &amp; Personal default)</option>
+                                        <option value="15000">15s (legacy)</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Shared Context / Glossary -->
+                        <div class="context-full">
+                            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                                <label class="form-label" for="sharedContextInput" style="margin: 0;">Shared Context / Glossary (sent to BOTH OpenAI prompt and Gemini systemInstruction)</label>
+                                <span id="activeProfileChip" class="badge-chip hidden"></span>
+                            </div>
+                            <textarea id="sharedContextInput" class="form-textarea" rows="3"
+                                placeholder="Optional: domain terminology, proper names, formality (e.g. formal register, keep product names untranslated)..."></textarea>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- A/B Quick Listening Bar (shown once translations are generated) -->
+                <section id="abSummaryBar" class="panel ab-bar hidden" aria-label="Quick A/B audio comparison">
+                    <div class="ab-bar-info">
+                        <div class="ab-bar-title">Quick A/B Voice &amp; Translation Comparison</div>
+                        <div id="abSummarySub" class="ab-bar-sub">Flip between the original clip, your pipeline, and Gemini Live.</div>
+                    </div>
+                    <div class="ab-bar-actions">
+                        <button type="button" id="abPlayOriginalBtn" class="btn btn-secondary btn-sm" disabled>
+                            <span data-rt-icon="play" data-rt-size="14"></span>
+                            <span>Original</span>
+                        </button>
+                        <button type="button" id="abDownloadOriginalBtn" class="btn btn-secondary btn-sm hidden" disabled title="Download the exact 16 kHz WAV audio sent to STT">
+                            <span data-rt-icon="download" data-rt-size="14"></span>
+                            <span>Original WAV</span>
+                        </button>
+                        <button type="button" id="abPlayPipelineBtn" class="btn btn-secondary btn-sm hidden" disabled>
+                            <span data-rt-icon="play" data-rt-size="14"></span>
+                            <span>My Pipeline</span>
+                        </button>
+                        <button type="button" id="abPlayGeminiBtn" class="btn btn-secondary btn-sm hidden" disabled>
+                            <span data-rt-icon="play" data-rt-size="14"></span>
+                            <span>Gemini Live</span>
+                        </button>
+                        <button type="button" id="abExportJsonBtn" class="btn btn-secondary btn-sm" title="Download side-by-side transcripts and metrics as JSON">
+                            <span data-rt-icon="download" data-rt-size="14"></span>
+                            <span>Export report</span>
+                        </button>
+                    </div>
+                </section>
+
+                <!-- Side-by-Side Workspace -->
+                <div id="compareGrid" class="compare-grid">
+                    <!-- LEFT PANE: Current Cascade Pipeline -->
+                    <section id="pipelinePane" class="panel engine-pane" aria-label="My current pipeline">
+                        <div class="engine-head">
+                            <div class="engine-title-block">
+                                <h2>
+                                    <span>My Pipeline</span>
+                                    <span class="badge-chip">Cascade</span>
+                                    <span id="pipelineMonitorTag" class="badge-chip ok hidden">Live audio</span>
+                                </h2>
+                                <div id="pipelineStackSub" class="engine-sub">Deepgram Nova-3 → OpenAI → OpenAI TTS</div>
+                            </div>
+                            <div id="pipelineStatusPill" class="status-pill">
+                                <span class="status-dot" aria-hidden="true"></span>
+                                <span id="pipelineStatusText">Idle</span>
+                            </div>
+                        </div>
+
+                        <div id="pipelineError" class="banner banner-error pane-error" role="alert"></div>
+
+                        <div class="metrics-strip">
+                            <div class="metric-box">
+                                <div class="metric-label">1st Transcript</div>
+                                <div id="pMetricTtft" class="metric-val">—</div>
+                            </div>
+                            <div class="metric-box">
+                                <div class="metric-label">1st Audio</div>
+                                <div id="pMetricTtfa" class="metric-val">—</div>
+                            </div>
+                            <div class="metric-box">
+                                <div class="metric-label">Avg LLM+TTS</div>
+                                <div id="pMetricAvg" class="metric-val">—</div>
+                            </div>
+                            <div class="metric-box">
+                                <div class="metric-label">Est. Cost</div>
+                                <div id="pMetricCost" class="metric-val">$0.000</div>
+                            </div>
+                        </div>
+
+                        <div class="replay-bar">
+                            <div class="replay-bar-left">
+                                <button type="button" id="pipelineReplayAllBtn" class="btn btn-secondary btn-sm" disabled>
+                                    <span data-rt-icon="play" data-rt-size="14"></span>
+                                    <span>Replay all segments</span>
+                                </button>
+                                <button type="button" id="pipelineDownloadBtn" class="btn btn-secondary btn-sm" disabled>
+                                    <span data-rt-icon="download" data-rt-size="14"></span>
+                                    <span>MP3</span>
+                                </button>
+                                <button type="button" id="pipelineCopyBtn" class="btn btn-secondary btn-sm" disabled>
+                                    <span data-rt-icon="copy" data-rt-size="14"></span>
+                                    <span>Copy text</span>
+                                </button>
+                            </div>
+                            <span id="pipelineAudioCount" class="replay-note">0 audio clips</span>
+                        </div>
+
+                        <div class="live-interim-box" aria-live="polite">
+                            <span class="live-interim-label">Live STT / Buffer</span>
+                            <div id="pipelineInterim" class="live-interim-src">Waiting for audio...</div>
+                        </div>
+
+                        <div id="pipelineFeed" class="transcript-feed compare-feed" role="log" aria-live="polite">
+                            <p class="transcript-empty" id="pipelineEmpty">Translated segments and per-clip replay controls appear here.</p>
+                        </div>
+                    </section>
+
+                    <!-- RIGHT PANE: Gemini Live -->
+                    <section id="geminiPane" class="panel engine-pane" aria-label="Google Gemini Live">
+                        <div class="engine-head">
+                            <div class="engine-title-block">
+                                <h2>
+                                    <span id="geminiPaneTitle">Gemini 3.8 Live</span>
+                                    <span class="badge-chip accent">End-to-End</span>
+                                    <span id="geminiMonitorTag" class="badge-chip ok hidden">Live audio</span>
+                                </h2>
+                                <div id="geminiStackSub" class="engine-sub">gemini-3.8-live · Charon · 650ms VAD · 24kHz PCM</div>
+                            </div>
+                            <div id="geminiStatusPill" class="status-pill">
+                                <span class="status-dot" aria-hidden="true"></span>
+                                <span id="geminiStatusText">Idle</span>
+                            </div>
+                        </div>
+
+                        <div id="geminiError" class="banner banner-error pane-error" role="alert"></div>
+
+                        <div class="metrics-strip">
+                            <div class="metric-box">
+                                <div class="metric-label">1st Transcript</div>
+                                <div id="gMetricTtft" class="metric-val">—</div>
+                            </div>
+                            <div class="metric-box">
+                                <div class="metric-label">1st Audio</div>
+                                <div id="gMetricTtfa" class="metric-val">—</div>
+                            </div>
+                            <div class="metric-box">
+                                <div class="metric-label">Out Audio</div>
+                                <div id="gMetricOutDur" class="metric-val">0.0s</div>
+                            </div>
+                            <div class="metric-box">
+                                <div class="metric-label">Est. Cost</div>
+                                <div id="gMetricCost" class="metric-val">$0.000</div>
+                            </div>
+                        </div>
+
+                        <div class="replay-bar">
+                            <div class="replay-bar-left">
+                                <button type="button" id="geminiReplayAllBtn" class="btn btn-secondary btn-sm" disabled>
+                                    <span data-rt-icon="play" data-rt-size="14"></span>
+                                    <span>Replay full track</span>
+                                </button>
+                                <button type="button" id="geminiDownloadBtn" class="btn btn-secondary btn-sm" disabled>
+                                    <span data-rt-icon="download" data-rt-size="14"></span>
+                                    <span>WAV</span>
+                                </button>
+                                <button type="button" id="geminiCopyBtn" class="btn btn-secondary btn-sm" disabled>
+                                    <span data-rt-icon="copy" data-rt-size="14"></span>
+                                    <span>Copy text</span>
+                                </button>
+                            </div>
+                            <span id="geminiUsageNote" class="replay-note">Voice replication · 24 kHz</span>
+                        </div>
+
+                        <div class="live-interim-box" aria-live="polite">
+                            <span class="live-interim-label">Live Stream (Input → Translation)</span>
+                            <div id="geminiInterimSrc" class="live-interim-src">Waiting for audio...</div>
+                            <div id="geminiInterimTgt" class="live-interim-tgt"></div>
+                        </div>
+
+                        <div id="geminiFeed" class="transcript-feed compare-feed" role="log" aria-live="polite">
+                            <p class="transcript-empty" id="geminiEmpty">Gemini live transcripts and replayable translated audio turns appear here.</p>
+                        </div>
+                    </section>
+                </div>
+            </div>
+        </main>
+
+        <audio id="pipelineLiveAudio" playsinline preload="auto"></audio>
+        <audio id="replayAudio" playsinline preload="auto"></audio>
+    </div>
+
+    <script src="/static/js/audio-utils.js"></script>
+    <script type="module">
+        import {
+            getApiKeys,
+            saveApiKeys,
+            getContextProfiles,
+            getUiTheme,
+            waitForAuthReady,
+            syncActiveContextToLocalStorage,
+            getActiveContextConfig
+        } from '/static/js/auth.js';
+        import {
+            LANGUAGES,
+            PersonalTranslatorSession,
+            fetchVoices,
+            DEFAULT_TRANSLATION_MODEL,
+            DEFAULT_BUFFER_CEILING_MS,
+            computeTargetDelaySec,
+        } from '/static/js/personal-engine.js';
+        import {
+            GEMINI_LIVE_TRANSLATE_MODEL,
+            GEMINI_LIVE_38_MODEL,
+            GEMINI_LIVE_VOICES,
+            GEMINI_INPUT_SAMPLE_RATE,
+            GEMINI_OUTPUT_SAMPLE_RATE,
+            isLiveTranslateModel,
+            GeminiLiveTranslateSession,
+            PcmStreamPlayer,
+            downsampleFloat32ToPcm16,
+            decodeAudioBufferTo16kPcm,
+            pcm16ToWavBlob,
+            concatUint8Arrays,
+        } from '/static/js/gemini-live-translate.js';
+
+        const VU_CELLS = 10;
+        const CHUNK_MS = 100;
+        const CHUNK_BYTES_16K = (GEMINI_INPUT_SAMPLE_RATE * 2 * CHUNK_MS) / 1000; // 3200 bytes
+
+        const el = {
+            toast: document.getElementById('toast'),
+            globalBanner: document.getElementById('globalBanner'),
+            globalBannerText: document.getElementById('globalBannerText'),
+            toggleSettingsBtn: document.getElementById('toggleSettingsBtn'),
+            labSettingsPanel: document.getElementById('labSettingsPanel'),
+            clearResultsBtn: document.getElementById('clearResultsBtn'),
+            sourceLang: document.getElementById('sourceLang'),
+            targetLang: document.getElementById('targetLang'),
+            swapLangBtn: document.getElementById('swapLangBtn'),
+            micControls: document.getElementById('micControls'),
+            fileControls: document.getElementById('fileControls'),
+            micSelect: document.getElementById('micSelect'),
+            vuMeter: document.getElementById('vuMeter'),
+            systemInputBtn: document.getElementById('systemInputBtn'),
+            systemAudioHint: document.getElementById('systemAudioHint'),
+            audioFileInput: document.getElementById('audioFileInput'),
+            pickFileBtn: document.getElementById('pickFileBtn'),
+            fileTitle: document.getElementById('fileTitle'),
+            fileMeta: document.getElementById('fileMeta'),
+            replayOriginalBtn: document.getElementById('replayOriginalBtn'),
+            downloadOriginalBtn: document.getElementById('downloadOriginalBtn'),
+            rerunCapturedBtn: document.getElementById('rerunCapturedBtn'),
+            startStopBtn: document.getElementById('startStopBtn'),
+            startStopIcon: document.getElementById('startStopIcon'),
+            startStopLabel: document.getElementById('startStopLabel'),
+            streamProgressWrap: document.getElementById('streamProgressWrap'),
+            streamProgressLabel: document.getElementById('streamProgressLabel'),
+            streamProgressTime: document.getElementById('streamProgressTime'),
+            streamProgressFill: document.getElementById('streamProgressFill'),
+
+            abSummaryBar: document.getElementById('abSummaryBar'),
+            abSummarySub: document.getElementById('abSummarySub'),
+            abPlayOriginalBtn: document.getElementById('abPlayOriginalBtn'),
+            abDownloadOriginalBtn: document.getElementById('abDownloadOriginalBtn'),
+            abPlayPipelineBtn: document.getElementById('abPlayPipelineBtn'),
+            abPlayGeminiBtn: document.getElementById('abPlayGeminiBtn'),
+            abExportJsonBtn: document.getElementById('abExportJsonBtn'),
+
+            geminiKeyInput: document.getElementById('geminiKeyInput'),
+            toggleGeminiKeyBtn: document.getElementById('toggleGeminiKeyBtn'),
+            saveTestGeminiKeyBtn: document.getElementById('saveTestGeminiKeyBtn'),
+            geminiKeyHint: document.getElementById('geminiKeyHint'),
+            geminiModelSelect: document.getElementById('geminiModelSelect'),
+            gemini38Options: document.getElementById('gemini38Options'),
+            geminiVoiceSelect: document.getElementById('geminiVoiceSelect'),
+            geminiVadSelect: document.getElementById('geminiVadSelect'),
+            geminiEchoWrap: document.getElementById('geminiEchoWrap'),
+            echoTargetCheckbox: document.getElementById('echoTargetCheckbox'),
+            geminiPaneTitle: document.getElementById('geminiPaneTitle'),
+            geminiStackSub: document.getElementById('geminiStackSub'),
+            ttsServiceSelect: document.getElementById('ttsServiceSelect'),
+            voiceSelect: document.getElementById('voiceSelect'),
+            translationModelInput: document.getElementById('translationModelInput'),
+            bufferTimeoutSelect: document.getElementById('bufferTimeoutSelect'),
+            sharedContextInput: document.getElementById('sharedContextInput'),
+            activeProfileChip: document.getElementById('activeProfileChip'),
+
+            compareGrid: document.getElementById('compareGrid'),
+            pipelinePane: document.getElementById('pipelinePane'),
+            geminiPane: document.getElementById('geminiPane'),
+            pipelineMonitorTag: document.getElementById('pipelineMonitorTag'),
+            geminiMonitorTag: document.getElementById('geminiMonitorTag'),
+            pipelineStackSub: document.getElementById('pipelineStackSub'),
+            pipelineStatusPill: document.getElementById('pipelineStatusPill'),
+            pipelineStatusText: document.getElementById('pipelineStatusText'),
+            pipelineError: document.getElementById('pipelineError'),
+            pMetricTtft: document.getElementById('pMetricTtft'),
+            pMetricTtfa: document.getElementById('pMetricTtfa'),
+            pMetricAvg: document.getElementById('pMetricAvg'),
+            pMetricCost: document.getElementById('pMetricCost'),
+            pipelineReplayAllBtn: document.getElementById('pipelineReplayAllBtn'),
+            pipelineDownloadBtn: document.getElementById('pipelineDownloadBtn'),
+            pipelineCopyBtn: document.getElementById('pipelineCopyBtn'),
+            pipelineAudioCount: document.getElementById('pipelineAudioCount'),
+            pipelineInterim: document.getElementById('pipelineInterim'),
+            pipelineFeed: document.getElementById('pipelineFeed'),
+            pipelineEmpty: document.getElementById('pipelineEmpty'),
+
+            geminiStatusPill: document.getElementById('geminiStatusPill'),
+            geminiStatusText: document.getElementById('geminiStatusText'),
+            geminiError: document.getElementById('geminiError'),
+            gMetricTtft: document.getElementById('gMetricTtft'),
+            gMetricTtfa: document.getElementById('gMetricTtfa'),
+            gMetricOutDur: document.getElementById('gMetricOutDur'),
+            gMetricCost: document.getElementById('gMetricCost'),
+            geminiReplayAllBtn: document.getElementById('geminiReplayAllBtn'),
+            geminiDownloadBtn: document.getElementById('geminiDownloadBtn'),
+            geminiCopyBtn: document.getElementById('geminiCopyBtn'),
+            geminiUsageNote: document.getElementById('geminiUsageNote'),
+            geminiInterimSrc: document.getElementById('geminiInterimSrc'),
+            geminiInterimTgt: document.getElementById('geminiInterimTgt'),
+            geminiFeed: document.getElementById('geminiFeed'),
+            geminiEmpty: document.getElementById('geminiEmpty'),
+
+            pipelineLiveAudio: document.getElementById('pipelineLiveAudio'),
+            replayAudio: document.getElementById('replayAudio'),
+        };
+
+        const state = {
+            user: null,
+            serverConfig: null,
+            keys: {},
+            engineMode: 'both',      // 'both' | 'gemini' | 'pipeline'
+            monitorMode: 'mute',     // 'mute' | 'pipeline' | 'gemini'
+            inputMode: 'file',       // 'file' | 'mic' | 'system'
+            lastCaptureSource: 'mic',
+            lastRunSourceLabel: '',
+            lastRunDurationSec: 0,
+            isRunning: false,
+            runStartedAt: 0,
+            geminiLastActivityAt: 0,
+
+            // Loaded file or last live capture (16 kHz mono PCM16)
+            loadedFileName: '',
+            loadedFilePcm: null,
+            loadedFileDurationSec: 0,
+            capturedMicChunks: [],
+            sourceWavBlob: null,
+
+            // Active sessions & audio pipeline
+            pipelineSession: null,
+            geminiSession: null,
+            geminiPlayer: new PcmStreamPlayer({ sampleRate: GEMINI_OUTPUT_SAMPLE_RATE, muted: true }),
+            pipelineLivePlayer: null,
+            pipelineReplayPlayer: null,
+            audioCapture: null,
+            micStream: null,
+            micAudioCtx: null,
+            micSourceNode: null,
+            micProcessorNode: null,
+            micAnalyser: null,
+            vuFrame: null,
+            pcmAccumulator: new Uint8Array(0),
+            fileStreamAbort: null,
+            drainTimer: null,
+
+            // Recorded run results for replay & metrics
+            pipelineSegments: [], // [{ blob, cardEl, playBtn, endsSentence, translateMs, ttsMs, totalMs, chars }]
+            geminiTurns: [],      // [{ blob, cardEl, playBtn, durationMs, latencyMs }]
+            geminiFullWavBlob: null,
+            pFirstAudioSentAt: null,
+            pFirstTranscriptAt: null,
+            pFirstAudioAt: null,
+            pInputBytesSent: 0,
+            pOutputChars: 0,
+            pTotalLatencies: [],
+
+            // Shared replay controller
+            replayActive: false,
+            replayQueue: [],
+            replayIndex: 0,
+            replayCurrentUrl: null,
+            replaySourceTag: '',
+            replayButtonEl: null,
+            replayCardEl: null,
+
+            toastTimer: null,
+        };
+
+        // ---------- Helpers ----------
+        function showToast(msg, ms = 2600) {
+            clearTimeout(state.toastTimer);
+            el.toast.textContent = msg;
+            el.toast.classList.add('show');
+            state.toastTimer = setTimeout(() => el.toast.classList.remove('show'), ms);
+        }
+
+        function showGlobalBanner(kind, message) {
+            el.globalBanner.className = `banner banner-${kind} show`;
+            el.globalBannerText.textContent = message;
+        }
+
+        function hideGlobalBanner() {
+            el.globalBanner.classList.remove('show');
+        }
+
+        function setPaneError(errEl, msg) {
+            if (!msg) {
+                errEl.classList.remove('show');
+                errEl.textContent = '';
+                return;
+            }
+            errEl.textContent = msg;
+            errEl.classList.add('show');
+        }
+
+        function setPill(pillEl, textEl, statusClass, label) {
+            pillEl.className = statusClass ? `status-pill ${statusClass}` : 'status-pill';
+            textEl.textContent = label;
+        }
+
+        function fmtMs(ms) {
+            if (ms === null || ms === undefined || !Number.isFinite(ms)) return '—';
+            if (ms < 1000) return `${Math.round(ms)}ms`;
+            return `${(ms / 1000).toFixed(2)}s`;
+        }
+
+        function fmtClock(sec) {
+            const s = Math.max(0, Math.floor(sec || 0));
+            const mm = String(Math.floor(s / 60)).padStart(2, '0');
+            const ss = String(s % 60).padStart(2, '0');
+            return `${mm}:${ss}`;
+        }
+
+        function fmtUsd(usd) {
+            if (!Number.isFinite(usd) || usd <= 0) return '$0.000';
+            if (usd < 0.01) return `$${usd.toFixed(4)}`;
+            return `$${usd.toFixed(3)}`;
+        }
+
+        function readLocalKeys() {
+            try { return JSON.parse(localStorage.getItem('rt_api_keys') || '{}'); } catch { return {}; }
+        }
+
+        function buildVuMeter() {
+            el.vuMeter.textContent = '';
+            for (let i = 0; i < VU_CELLS; i++) {
+                const cell = document.createElement('div');
+                cell.className = 'vu-cell';
+                el.vuMeter.appendChild(cell);
+            }
+        }
+
+        function renderVu(level) {
+            const cells = el.vuMeter.children;
+            const lit = Math.round((Math.max(0, Math.min(100, level)) / 100) * cells.length);
+            for (let i = 0; i < cells.length; i++) {
+                cells[i].classList.remove('lit-ok', 'lit-warn', 'lit-peak');
+                if (i < lit) {
+                    if (i >= cells.length - 2) cells[i].classList.add('lit-peak');
+                    else if (i >= cells.length - 4) cells[i].classList.add('lit-warn');
+                    else cells[i].classList.add('lit-ok');
+                }
+            }
+            el.vuMeter.setAttribute('aria-valuenow', String(Math.round(level)));
+        }
+
+        // ---------- Engine & Monitor Mode Switching ----------
+        function applyEngineMode(mode) {
+            state.engineMode = mode;
+            document.querySelectorAll('[data-engine-mode]').forEach((btn) => {
+                btn.setAttribute('aria-pressed', String(btn.dataset.engineMode === mode));
+            });
+            const showPipeline = mode === 'both' || mode === 'pipeline';
+            const showGemini = mode === 'both' || mode === 'gemini';
+            el.pipelinePane.classList.toggle('hidden', !showPipeline);
+            el.geminiPane.classList.toggle('hidden', !showGemini);
+            el.compareGrid.classList.toggle('single-col', mode !== 'both');
+
+            const pipeMonBtn = document.querySelector('[data-monitor="pipeline"]');
+            const gemMonBtn = document.querySelector('[data-monitor="gemini"]');
+            if (pipeMonBtn) pipeMonBtn.disabled = !showPipeline;
+            if (gemMonBtn) gemMonBtn.disabled = !showGemini;
+
+            if (mode === 'gemini' && state.monitorMode === 'pipeline') {
+                applyMonitorMode('gemini');
+            } else if (mode === 'pipeline' && state.monitorMode === 'gemini') {
+                applyMonitorMode('pipeline');
+            }
+        }
+
+        function applyMonitorMode(mode) {
+            state.monitorMode = mode;
+            document.querySelectorAll('[data-monitor]').forEach((btn) => {
+                btn.setAttribute('aria-pressed', String(btn.dataset.monitor === mode));
+            });
+            el.pipelinePane.classList.toggle('is-monitored', mode === 'pipeline');
+            el.geminiPane.classList.toggle('is-monitored', mode === 'gemini');
+            el.pipelineMonitorTag.classList.toggle('hidden', mode !== 'pipeline');
+            el.geminiMonitorTag.classList.toggle('hidden', mode !== 'gemini');
+
+            // Apply live mute states immediately
+            state.geminiPlayer.setMuted(mode !== 'gemini');
+            if (mode === 'pipeline') {
+                const lp = ensurePipelineLivePlayer();
+                lp.setVolume(1.0, false);
+                lp.unlock().catch(() => {});
+            } else {
+                stopPipelineLiveAudio();
+            }
+        }
+
+        function applyInputMode(mode) {
+            if (mode === 'system' && !window.AudioUtils.supportsSystemAudioCapture()) {
+                showToast('Tab / System audio capture requires Chrome or Edge on desktop.');
+                return;
+            }
+            state.inputMode = mode;
+            document.querySelectorAll('[data-input-mode]').forEach((btn) => {
+                btn.setAttribute('aria-pressed', String(btn.dataset.inputMode === mode));
+            });
+            const isLiveInput = mode === 'mic' || mode === 'system';
+            el.micControls.classList.toggle('hidden', !isLiveInput);
+            el.micSelect.classList.toggle('hidden', mode !== 'mic');
+            el.systemAudioHint.classList.toggle('hidden', mode !== 'system');
+            el.fileControls.classList.toggle('hidden', mode !== 'file');
+            if (!state.isRunning) {
+                el.startStopLabel.textContent = mode === 'file'
+                    ? 'Translate & compare'
+                    : (mode === 'system' ? 'Share tab & compare' : 'Start live comparison');
+            }
+        }
+
+        function updatePipelineStackLabel() {
+            const model = (el.translationModelInput.value || DEFAULT_TRANSLATION_MODEL).trim();
+            const openaiTtsLabel = state.serverConfig?.openai_tts_model || 'gpt-4o-mini-tts';
+            const ttsLabels = { elevenlabs: 'ElevenLabs', openai: `OpenAI (${openaiTtsLabel})`, deepgram: 'Deepgram Aura' };
+            const tts = ttsLabels[el.ttsServiceSelect.value] || el.ttsServiceSelect.value;
+            el.pipelineStackSub.textContent = `Deepgram Nova-3 → ${model} → ${tts}`;
+        }
+
+        function updateGeminiStackUi() {
+            const model = el.geminiModelSelect.value || GEMINI_LIVE_38_MODEL;
+            const isTranslate = isLiveTranslateModel(model);
+            el.gemini38Options.classList.toggle('hidden', isTranslate);
+            el.geminiEchoWrap.classList.toggle('hidden', !isTranslate);
+            if (isTranslate) {
+                el.geminiPaneTitle.textContent = 'Gemini 3.5 Live Translate';
+                el.geminiStackSub.textContent = `${model} · Voice replication · ~$0.0368/min`;
+                if (!state.geminiSession) {
+                    el.geminiUsageNote.textContent = 'Voice replication · 24 kHz';
+                }
+            } else {
+                const voice = el.geminiVoiceSelect.value || 'Charon';
+                const vadMs = el.geminiVadSelect.value || '650';
+                el.geminiPaneTitle.textContent = 'Gemini 3.8 Live';
+                el.geminiStackSub.textContent = `${model} · ${voice} · Queued VAD (${vadMs}ms) · ~$0.023/min`;
+                if (!state.geminiSession) {
+                    el.geminiUsageNote.textContent = `Voice: ${voice} · 24 kHz`;
+                }
+            }
+        }
+
+        // ---------- Replay Audio Controller ----------
+        function ensurePipelineReplayPlayer() {
+            if (state.pipelineReplayPlayer) return state.pipelineReplayPlayer;
+            state.pipelineReplayPlayer = new window.AudioUtils.AdaptiveAudioPlayer({
+                primaryAudioEl: el.replayAudio,
+                maxQueueSize: 100,
+                minChunksBeforeStart: 1,
+                initialBufferSec: 0,
+                maxStartupHoldMs: 0,
+                targetDelaySec: 0,
+                minPlaybackRate: 1.0,
+                maxPlaybackRate: 1.0,
+                maxExtraSentenceBreathMs: 0,
+                rebufferIdleMs: 600000,
+                onItemStart: (item) => {
+                    if (state.replayCardEl) {
+                        state.replayCardEl.classList.remove('is-playing');
+                        state.replayCardEl = null;
+                    }
+                    if (item && item.cardEl) {
+                        item.cardEl.classList.add('is-playing');
+                        state.replayCardEl = item.cardEl;
+                        item.cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    }
+                },
+                onItemEnd: (_item, { dropped }) => {
+                    if (dropped || !state.replayActive) return;
+                    if (state.pipelineReplayPlayer && state.pipelineReplayPlayer.getQueueCount() === 0) {
+                        stopReplay();
+                        state.geminiPlayer.setMuted(state.monitorMode !== 'gemini');
+                    }
+                },
+            });
+            return state.pipelineReplayPlayer;
+        }
+
+        function stopReplay() {
+            state.replayActive = false;
+            state.replayQueue = [];
+            state.replayIndex = 0;
+            if (state.pipelineReplayPlayer) {
+                state.pipelineReplayPlayer.stop({ resetCushion: false });
+            }
+            if (state.replayCardEl) {
+                state.replayCardEl.classList.remove('is-playing');
+                state.replayCardEl = null;
+            }
+            if (state.replayButtonEl) {
+                const origLabel = state.replayButtonEl.dataset.idleLabel || 'Play';
+                state.replayButtonEl.innerHTML = `${window.RTTheme.svg('play', 14)}<span>${origLabel}</span>`;
+                state.replayButtonEl = null;
+            }
+            el.replayAudio.pause();
+            el.replayAudio.removeAttribute('src');
+            el.replayAudio.load();
+            if (state.replayCurrentUrl) {
+                URL.revokeObjectURL(state.replayCurrentUrl);
+                state.replayCurrentUrl = null;
+            }
+            state.replaySourceTag = '';
+        }
+
+        function playReplayItems(items, sourceTag, buttonEl, idleLabel) {
+            const wasSame = state.replayActive && state.replaySourceTag === sourceTag;
+            stopReplay();
+            if (wasSame) return;
+
+            const playable = items.filter((it) => it && it.blob);
+            if (playable.length === 0) {
+                showToast('No recorded audio available yet.');
+                return;
+            }
+
+            // Pause live monitor audio so replay isn't talked over
+            stopPipelineLiveAudio();
+            state.geminiPlayer.setMuted(true);
+
+            state.replayActive = true;
+            state.replayQueue = playable;
+            state.replayIndex = 0;
+            state.replaySourceTag = sourceTag;
+            state.replayButtonEl = buttonEl;
+            if (buttonEl) {
+                buttonEl.dataset.idleLabel = idleLabel;
+                buttonEl.innerHTML = `${window.RTTheme.svg('stop', 14)}<span>Stop</span>`;
+            }
+
+            // Multi-segment pipeline replay: use AdaptiveAudioPlayer for trimmed, gapless playback matching Host & Personal
+            if (playable.length > 1 && (sourceTag === 'pipeline-all' || sourceTag === 'ab-pipe')) {
+                const rp = ensurePipelineReplayPlayer();
+                rp.setVolume(1.0, false);
+                rp.unlock().catch(() => {});
+                playable.forEach((it) => {
+                    rp.enqueue(it.blob, {
+                        cardEl: it.cardEl || null,
+                        endsSentence: it.endsSentence !== undefined ? Boolean(it.endsSentence) : true,
+                    });
+                });
+                return;
+            }
+
+            playNextReplayItem();
+        }
+
+        function playNextReplayItem() {
+            if (!state.replayActive || state.replayIndex >= state.replayQueue.length) {
+                stopReplay();
+                // Restore Gemini monitor mute state
+                state.geminiPlayer.setMuted(state.monitorMode !== 'gemini');
+                return;
+            }
+
+            if (state.replayCardEl) {
+                state.replayCardEl.classList.remove('is-playing');
+                state.replayCardEl = null;
+            }
+            if (state.replayCurrentUrl) {
+                URL.revokeObjectURL(state.replayCurrentUrl);
+                state.replayCurrentUrl = null;
+            }
+
+            const item = state.replayQueue[state.replayIndex++];
+            if (item.cardEl) {
+                item.cardEl.classList.add('is-playing');
+                state.replayCardEl = item.cardEl;
+                item.cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+
+            const url = URL.createObjectURL(item.blob);
+            state.replayCurrentUrl = url;
+            el.replayAudio.src = url;
+            el.replayAudio.play().catch(() => {
+                playNextReplayItem();
+            });
+        }
+
+        el.replayAudio.addEventListener('ended', () => {
+            if (state.replaySourceTag === 'pipeline-all' || state.replaySourceTag === 'ab-pipe') return;
+            playNextReplayItem();
+        });
+        el.replayAudio.addEventListener('error', () => {
+            if (state.replaySourceTag === 'pipeline-all' || state.replaySourceTag === 'ab-pipe') return;
+            playNextReplayItem();
+        });
+
+        // ---------- Live Playback Queue for My Pipeline (AdaptiveAudioPlayer matching Host & Personal) ----------
+        function ensurePipelineLivePlayer() {
+            if (state.pipelineLivePlayer) return state.pipelineLivePlayer;
+            const initialCeilingMs = Number(el.bufferTimeoutSelect?.value) || DEFAULT_BUFFER_CEILING_MS;
+            // The catch-up rates and the queue's limits are the player's defaults, as on the listener page
+            // (AudioUtils.PLAYBACK_LIMITS in audio-utils.js). Its clips carry no captions (the pane shows
+            // them as segments arrive), so a clip dropped over the queue's limit loses no text.
+            state.pipelineLivePlayer = new window.AudioUtils.AdaptiveAudioPlayer({
+                primaryAudioEl: el.pipelineLiveAudio,
+                minChunksBeforeStart: 2,
+                initialBufferSec: 10.5,
+                maxStartupHoldMs: 12000,
+                targetDelaySec: computeTargetDelaySec(initialCeilingMs),
+                maxExtraSentenceBreathMs: 500,
+            });
+            return state.pipelineLivePlayer;
+        }
+
+        function stopPipelineLiveAudio() {
+            if (state.pipelineLivePlayer) {
+                state.pipelineLivePlayer.stop({ resetCushion: true });
+            } else {
+                el.pipelineLiveAudio.pause();
+                el.pipelineLiveAudio.removeAttribute('src');
+                el.pipelineLiveAudio.load();
+            }
+        }
+
+        function enqueuePipelineLiveBlob(blob, endsSentence = true, timing = {}) {
+            if (!blob || !state.isRunning || state.monitorMode !== 'pipeline' || state.replayActive) return;
+            const lp = ensurePipelineLivePlayer();
+            lp.setVolume(1.0, false);
+            lp.enqueue(blob, {
+                endsSentence: Boolean(endsSentence),
+                srcStartSec: timing.srcStartSec,
+                srcEndSec: timing.srcEndSec,
+                speakerGapSec: timing.speakerGapSec,
+                localSpokenAtMs: timing.localSpokenAtMs,
+            });
+        }
+
+        // ---------- Run Reset & Metric Updates ----------
+        function clearRunResults() {
+            stopReplay();
+            stopPipelineLiveAudio();
+
+            state.pipelineSegments = [];
+            state.geminiTurns = [];
+            state.geminiFullWavBlob = null;
+            state.geminiLastActivityAt = 0;
+            state.pFirstAudioSentAt = null;
+            state.pFirstTranscriptAt = null;
+            state.pFirstAudioAt = null;
+            state.pInputBytesSent = 0;
+            state.pOutputChars = 0;
+            state.pTotalLatencies = [];
+
+            el.abSummaryBar.classList.add('hidden');
+            setPaneError(el.pipelineError, '');
+            setPaneError(el.geminiError, '');
+
+            el.pMetricTtft.textContent = '—';
+            el.pMetricTtfa.textContent = '—';
+            el.pMetricAvg.textContent = '—';
+            el.pMetricCost.textContent = '$0.000';
+            el.pipelineInterim.textContent = 'Waiting for audio...';
+            el.pipelineFeed.textContent = '';
+            const pEmpty = document.createElement('p');
+            pEmpty.className = 'transcript-empty';
+            pEmpty.id = 'pipelineEmpty';
+            pEmpty.textContent = 'Translated segments and per-clip replay controls appear here.';
+            el.pipelineFeed.appendChild(pEmpty);
+            el.pipelineEmpty = pEmpty;
+            el.pipelineReplayAllBtn.disabled = true;
+            el.pipelineDownloadBtn.disabled = true;
+            el.pipelineCopyBtn.disabled = true;
+            el.pipelineAudioCount.textContent = '0 audio clips';
+
+            el.gMetricTtft.textContent = '—';
+            el.gMetricTtfa.textContent = '—';
+            el.gMetricOutDur.textContent = '0.0s';
+            el.gMetricCost.textContent = '$0.000';
+            el.geminiInterimSrc.textContent = 'Waiting for audio...';
+            el.geminiInterimTgt.textContent = '';
+            el.geminiFeed.textContent = '';
+            const gEmpty = document.createElement('p');
+            gEmpty.className = 'transcript-empty';
+            gEmpty.id = 'geminiEmpty';
+            gEmpty.textContent = 'Gemini live transcripts and replayable translated audio turns appear here.';
+            el.geminiFeed.appendChild(gEmpty);
+            el.geminiEmpty = gEmpty;
+            el.geminiReplayAllBtn.disabled = true;
+            el.geminiDownloadBtn.disabled = true;
+            el.geminiCopyBtn.disabled = true;
+            updateGeminiStackUi();
+
+            setPill(el.pipelineStatusPill, el.pipelineStatusText, '', 'Idle');
+            setPill(el.geminiStatusPill, el.geminiStatusText, '', 'Idle');
+        }
+
+        function updatePipelineMetrics() {
+            if (state.pFirstAudioSentAt !== null && state.pFirstTranscriptAt !== null) {
+                el.pMetricTtft.textContent = fmtMs(state.pFirstTranscriptAt - state.pFirstAudioSentAt);
+            }
+            if (state.pFirstAudioSentAt !== null && state.pFirstAudioAt !== null) {
+                el.pMetricTtfa.textContent = fmtMs(state.pFirstAudioAt - state.pFirstAudioSentAt);
+            }
+            if (state.pTotalLatencies.length > 0) {
+                const avg = state.pTotalLatencies.reduce((a, b) => a + b, 0) / state.pTotalLatencies.length;
+                el.pMetricAvg.textContent = fmtMs(avg);
+            }
+
+            // Approximate cascade cost:
+            // Deepgram Nova-3 ~$0.0077/min + OpenAI mini ~$0.0002/seg + TTS (ElevenLabs ~$0.0001/char, OpenAI/DG ~$0.000015/char)
+            const inputMin = state.pInputBytesSent / (GEMINI_INPUT_SAMPLE_RATE * 2 * 60);
+            const sttCost = inputMin * 0.0077;
+            const ttsSvc = el.ttsServiceSelect.value;
+            const ttsPerChar = ttsSvc === 'elevenlabs' ? 0.0001 : 0.000015;
+            const ttsCost = state.pOutputChars * ttsPerChar;
+            const llmCost = state.pipelineSegments.length * 0.0002;
+            el.pMetricCost.textContent = fmtUsd(sttCost + ttsCost + llmCost);
+
+            const clipCount = state.pipelineSegments.filter((s) => s.blob).length;
+            el.pipelineAudioCount.textContent = `${clipCount} audio clip${clipCount === 1 ? '' : 's'}`;
+            el.pipelineReplayAllBtn.disabled = clipCount === 0;
+            el.pipelineDownloadBtn.disabled = clipCount === 0;
+            el.pipelineCopyBtn.disabled = state.pipelineSegments.length === 0;
+        }
+
+        function updateGeminiMetrics() {
+            if (!state.geminiSession) return;
+            const stats = state.geminiSession.getStats();
+            if (stats.ttftMs !== null) el.gMetricTtft.textContent = fmtMs(stats.ttftMs);
+            if (stats.ttfaMs !== null) el.gMetricTtfa.textContent = fmtMs(stats.ttfaMs);
+            el.gMetricOutDur.textContent = `${stats.outputAudioSec.toFixed(1)}s`;
+            el.gMetricCost.textContent = fmtUsd(stats.estimatedCostUsd);
+            if (stats.usage) {
+                el.geminiUsageNote.textContent = `Tokens: ${stats.usage.promptTokenCount} in / ${stats.usage.responseTokenCount} out`;
+            }
+            if (stats.outputAudioSec > 0) {
+                el.geminiReplayAllBtn.disabled = false;
+                el.geminiDownloadBtn.disabled = false;
+            }
+            if (state.geminiTurns.some((t) => t.outputText)) {
+                el.geminiCopyBtn.disabled = false;
+            }
+        }
+
+        function refreshAbSummaryBar() {
+            const hasOrig = Boolean(state.sourceWavBlob);
+            const hasPipe = state.pipelineSegments.some((s) => s.blob);
+            const hasGem = Boolean(state.geminiFullWavBlob || state.geminiSession?.getFullAudioBlob());
+            if (!hasPipe && !hasGem) {
+                el.abSummaryBar.classList.add('hidden');
+                return;
+            }
+            el.abPlayOriginalBtn.disabled = !hasOrig;
+            el.abPlayOriginalBtn.classList.toggle('hidden', !hasOrig);
+            el.abDownloadOriginalBtn.disabled = !hasOrig;
+            el.abDownloadOriginalBtn.classList.toggle('hidden', !hasOrig);
+            el.abPlayPipelineBtn.disabled = !hasPipe;
+            el.abPlayPipelineBtn.classList.toggle('hidden', !hasPipe);
+            el.abPlayGeminiBtn.disabled = !hasGem;
+            el.abPlayGeminiBtn.classList.toggle('hidden', !hasGem);
+            const summaryBits = [];
+            if (state.pipelineSegments.length > 0) {
+                summaryBits.push(`My Pipeline: ${state.pipelineSegments.length} seg · 1st audio ${el.pMetricTtfa.textContent} · ${el.pMetricCost.textContent}`);
+            }
+            if (hasGem || state.geminiTurns.length > 0) {
+                summaryBits.push(`Gemini Live: ${el.gMetricOutDur.textContent} audio · 1st audio ${el.gMetricTtfa.textContent} · ${el.gMetricCost.textContent}`);
+            }
+            el.abSummarySub.textContent = summaryBits.join('   |   ') || 'Flip between the original clip, your pipeline, and Gemini Live.';
+            el.abSummaryBar.classList.remove('hidden');
+        }
+
+        function appendSegmentCard({ feedEl, emptyEl, index, sourceText, targetText, badgeText, blob, tagPrefix }) {
+            if (emptyEl && emptyEl.parentNode === feedEl) {
+                emptyEl.remove();
+            }
+            const card = document.createElement('article');
+            card.className = 'seg-card';
+
+            const meta = document.createElement('div');
+            meta.className = 'seg-meta';
+
+            const metaLeft = document.createElement('div');
+            metaLeft.className = 'seg-meta-left';
+            const idxSpan = document.createElement('span');
+            idxSpan.textContent = `#${index}`;
+            metaLeft.appendChild(idxSpan);
+
+            if (badgeText) {
+                const badge = document.createElement('span');
+                badge.className = 'badge-chip';
+                badge.textContent = badgeText;
+                metaLeft.appendChild(badge);
+            }
+            meta.appendChild(metaLeft);
+
+            let playBtn = null;
+            if (blob) {
+                playBtn = document.createElement('button');
+                playBtn.type = 'button';
+                playBtn.className = 'btn btn-secondary btn-sm';
+                playBtn.innerHTML = `${window.RTTheme.svg('play', 14)}<span>Play</span>`;
+                playBtn.addEventListener('click', () => {
+                    playReplayItems([{ blob, cardEl: card }], `${tagPrefix}-${index}`, playBtn, 'Play');
+                });
+                meta.appendChild(playBtn);
+            }
+            card.appendChild(meta);
+
+            if (sourceText) {
+                const srcEl = document.createElement('div');
+                srcEl.className = 'seg-source';
+                srcEl.textContent = sourceText;
+                card.appendChild(srcEl);
+            }
+
+            if (targetText) {
+                const tgtEl = document.createElement('div');
+                tgtEl.className = 'seg-translation';
+                tgtEl.textContent = targetText;
+                card.appendChild(tgtEl);
+            }
+
+            feedEl.appendChild(card);
+            feedEl.scrollTop = feedEl.scrollHeight;
+            return { card, playBtn };
+        }
+
+        // ---------- Audio Chunk Dispatch (exact same 16kHz PCM16 to both!) ----------
+        function dispatchPcmChunk(chunkBytes) {
+            if (!state.isRunning || !chunkBytes || chunkBytes.byteLength === 0) return;
+
+            if (state.pipelineSession) {
+                if (state.pFirstAudioSentAt === null) {
+                    state.pFirstAudioSentAt = performance.now();
+                }
+                state.pInputBytesSent += chunkBytes.byteLength;
+                state.pipelineSession.sendAudio(chunkBytes.buffer.slice(chunkBytes.byteOffset, chunkBytes.byteOffset + chunkBytes.byteLength));
+                updatePipelineMetrics();
+            }
+
+            if (state.geminiSession) {
+                state.geminiSession.sendAudio(chunkBytes);
+                updateGeminiMetrics();
+            }
+        }
+
+        // ---------- Live Microphone / Tab-System Capture (16kHz mono PCM16, 100ms chunks) ----------
+        async function startLiveAudioCapture(preCaptured = null) {
+            const sourceKind = preCaptured ? preCaptured.source : (state.inputMode === 'system' ? 'system' : 'mic');
+            const capture = preCaptured || await window.AudioUtils.captureAudioStream({
+                source: sourceKind,
+                deviceId: sourceKind === 'mic' ? (el.micSelect.value || '') : '',
+                onEnded: () => {
+                    if (state.isRunning) {
+                        showToast('Shared audio stopped — finalizing comparison.');
+                        stopComparison();
+                    }
+                },
+            });
+            state.audioCapture = capture;
+            state.lastCaptureSource = sourceKind;
+            const stream = capture.audioStream;
+            state.micStream = stream;
+
+            const ctx = window.AudioUtils.createAudioContext();
+            state.micAudioCtx = ctx;
+            const source = ctx.createMediaStreamSource(stream);
+            state.micSourceNode = source;
+
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 512;
+            source.connect(analyser);
+            state.micAnalyser = analyser;
+
+            // Capture PCM via ScriptProcessorNode (2 inputs mixed to mono so stereo YouTube/system audio never drops a channel)
+            const processor = ctx.createScriptProcessor(4096, 2, 1);
+            state.micProcessorNode = processor;
+            state.pcmAccumulator = new Uint8Array(0);
+            state.capturedMicChunks = [];
+
+            processor.onaudioprocess = (ev) => {
+                if (!state.isRunning) return;
+                const chCount = ev.inputBuffer.numberOfChannels;
+                const ch0 = ev.inputBuffer.getChannelData(0);
+                let inputFloat = ch0;
+                if (chCount >= 2) {
+                    const ch1 = ev.inputBuffer.getChannelData(1);
+                    const mixed = new Float32Array(ch0.length);
+                    for (let i = 0; i < ch0.length; i++) {
+                        mixed[i] = (ch0[i] + ch1[i]) * 0.5;
+                    }
+                    inputFloat = mixed;
+                }
+                const pcm16 = downsampleFloat32ToPcm16(inputFloat, ctx.sampleRate, GEMINI_INPUT_SAMPLE_RATE);
+                if (pcm16.byteLength === 0) return;
+
+                const combined = concatUint8Arrays([state.pcmAccumulator, pcm16]);
+                let offset = 0;
+                while (offset + CHUNK_BYTES_16K <= combined.byteLength) {
+                    const frame = combined.subarray(offset, offset + CHUNK_BYTES_16K);
+                    const copy = new Uint8Array(frame);
+                    state.capturedMicChunks.push(copy);
+                    dispatchPcmChunk(copy);
+                    offset += CHUNK_BYTES_16K;
+                }
+                state.pcmAccumulator = combined.subarray(offset);
+            };
+
+            // Connect through zero-gain node so processor runs without echoing audio to speakers
+            const silentGain = ctx.createGain();
+            silentGain.gain.value = 0;
+            source.connect(processor);
+            processor.connect(silentGain);
+            silentGain.connect(ctx.destination);
+
+            const vuBuf = new Float32Array(analyser.fftSize);
+            const tickVu = () => {
+                if (!state.isRunning || !state.micAnalyser) {
+                    renderVu(0);
+                    return;
+                }
+                const { level } = window.AudioUtils.computeRmsLevel(state.micAnalyser, vuBuf);
+                renderVu(level);
+                state.vuFrame = requestAnimationFrame(tickVu);
+            };
+            state.vuFrame = requestAnimationFrame(tickVu);
+        }
+
+        function stopMicCapture() {
+            if (state.vuFrame) {
+                cancelAnimationFrame(state.vuFrame);
+                state.vuFrame = null;
+            }
+            renderVu(0);
+
+            if (state.pcmAccumulator && state.pcmAccumulator.byteLength >= 2 && state.isRunning) {
+                const leftover = new Uint8Array(state.pcmAccumulator);
+                state.capturedMicChunks.push(leftover);
+                dispatchPcmChunk(leftover);
+            }
+            state.pcmAccumulator = new Uint8Array(0);
+
+            if (state.micProcessorNode) {
+                state.micProcessorNode.onaudioprocess = null;
+                try { state.micProcessorNode.disconnect(); } catch {}
+                state.micProcessorNode = null;
+            }
+            if (state.micSourceNode) {
+                try { state.micSourceNode.disconnect(); } catch {}
+                state.micSourceNode = null;
+            }
+            state.micAnalyser = null;
+            if (state.micAudioCtx) {
+                state.micAudioCtx.close().catch(() => {});
+                state.micAudioCtx = null;
+            }
+            if (state.audioCapture) {
+                const cap = state.audioCapture;
+                state.audioCapture = null;
+                cap.stop();
+            }
+            if (state.micStream) {
+                state.micStream.getTracks().forEach((t) => t.stop());
+                state.micStream = null;
+            }
+
+            if (state.capturedMicChunks.length > 0) {
+                const fullMicPcm = concatUint8Arrays(state.capturedMicChunks);
+                state.sourceWavBlob = pcm16ToWavBlob(fullMicPcm, GEMINI_INPUT_SAMPLE_RATE);
+                state.lastRunDurationSec = fullMicPcm.byteLength / (GEMINI_INPUT_SAMPLE_RATE * 2);
+                el.replayOriginalBtn.classList.remove('hidden');
+                el.downloadOriginalBtn.classList.remove('hidden');
+                el.rerunCapturedBtn.classList.remove('hidden');
+            }
+        }
+
+        // ---------- Real-Time 1x PCM File / Clip Streamer ----------
+        async function streamPcmAtRealtime(pcmBytes, labelText) {
+            const abortCtrl = new AbortController();
+            state.fileStreamAbort = abortCtrl;
+            const totalBytes = pcmBytes.byteLength;
+            const totalSec = totalBytes / (GEMINI_INPUT_SAMPLE_RATE * 2);
+
+            el.streamProgressWrap.classList.remove('hidden');
+            el.streamProgressLabel.textContent = labelText;
+            el.streamProgressTime.textContent = `00:00 / ${fmtClock(totalSec)}`;
+            el.streamProgressFill.style.width = '0%';
+
+            const t0 = performance.now();
+            let offset = 0;
+            let chunkIndex = 0;
+
+            while (offset < totalBytes && !abortCtrl.signal.aborted && state.isRunning) {
+                const end = Math.min(offset + CHUNK_BYTES_16K, totalBytes);
+                const slice = pcmBytes.subarray(offset, end);
+                dispatchPcmChunk(slice);
+                offset = end;
+                chunkIndex += 1;
+
+                const pct = Math.min(100, (offset / totalBytes) * 100);
+                const elapsedSec = offset / (GEMINI_INPUT_SAMPLE_RATE * 2);
+                el.streamProgressFill.style.width = `${pct.toFixed(1)}%`;
+                el.streamProgressTime.textContent = `${fmtClock(elapsedSec)} / ${fmtClock(totalSec)}`;
+
+                const targetTime = t0 + chunkIndex * CHUNK_MS;
+                const delay = targetTime - performance.now();
+                if (delay > 2) {
+                    await new Promise((resolve) => {
+                        const tid = setTimeout(resolve, delay);
+                        abortCtrl.signal.addEventListener('abort', () => {
+                            clearTimeout(tid);
+                            resolve();
+                        }, { once: true });
+                    });
+                }
+            }
+
+            if (abortCtrl.signal.aborted || !state.isRunning) return;
+
+            // EOF reached: send 0.8s trailing silence so VAD/endpointing closes cleanly
+            const silenceFrame = new Uint8Array(CHUNK_BYTES_16K);
+            for (let i = 0; i < 8 && !abortCtrl.signal.aborted && state.isRunning; i++) {
+                dispatchPcmChunk(silenceFrame);
+                await new Promise((resolve) => {
+                    const tid = setTimeout(resolve, CHUNK_MS);
+                    abortCtrl.signal.addEventListener('abort', () => { clearTimeout(tid); resolve(); }, { once: true });
+                });
+            }
+            if (abortCtrl.signal.aborted || !state.isRunning) return;
+
+            el.streamProgressLabel.textContent = 'Audio finished — finalizing & draining translations...';
+            state.pipelineSession?.finalizeStt?.();
+            state.geminiSession?.endAudioStream?.();
+
+            // Give Deepgram ~900ms to return its final transcript before forcing buffer flush
+            await new Promise((resolve) => {
+                const tid = setTimeout(resolve, 900);
+                abortCtrl.signal.addEventListener('abort', () => { clearTimeout(tid); resolve(); }, { once: true });
+            });
+            if (abortCtrl.signal.aborted || !state.isRunning) return;
+
+            state.pipelineSession?.flushBuffer?.();
+
+            // Wait until both pipelines finish draining (or 45s safety ceiling for long queued runs)
+            const drainStart = performance.now();
+            const MAX_DRAIN_MS = 45000;
+            const GEMINI_QUIET_MS = 2500;
+            while (!abortCtrl.signal.aborted && state.isRunning && (performance.now() - drainStart) < MAX_DRAIN_MS) {
+                const pipeDone = !state.pipelineSession || state.pipelineSession.isIdle();
+                const lastGem = state.geminiLastActivityAt || drainStart;
+                const gemIdle = !state.geminiSession || (
+                    state.geminiSession.isIdle() && (performance.now() - lastGem) >= GEMINI_QUIET_MS
+                );
+                if (pipeDone && gemIdle) break;
+                await new Promise((resolve) => {
+                    state.drainTimer = setTimeout(resolve, 250);
+                    abortCtrl.signal.addEventListener('abort', () => {
+                        clearTimeout(state.drainTimer);
+                        resolve();
+                    }, { once: true });
+                });
+            }
+
+            if (state.isRunning && !abortCtrl.signal.aborted) {
+                await stopComparison();
+                showToast('Translation complete! Use the Quick A/B bar to compare voices.');
+            }
+        }
+
+        // ---------- Start & Stop Comparison ----------
+        function buildGeminiInstruction(model, baseContext, sourceLangName, targetLangName) {
+            if (isLiveTranslateModel(model)) {
+                const parts = [
+                    `Translate spoken ${sourceLangName} accurately and naturally into ${targetLangName}.`,
+                ];
+                if (baseContext) parts.push(baseContext);
+                return parts.join('\n\n');
+            }
+
+            // Strict simultaneous interpreter instructions for gemini-3.8-live
+            const parts = [
+                `You are a simultaneous speech-to-speech interpreter translating spoken ${sourceLangName} into natural, grammatically complete ${targetLangName}.`,
+                `CRITICAL RULES:\n` +
+                `1. Speak ONLY the ${targetLangName} translation of what the speaker just said.\n` +
+                `2. NEVER answer questions, NEVER comment, NEVER converse, and NEVER add filler like "Sure", "Okay", or "Here is the translation".\n` +
+                `3. Listen to the entire clause (especially sentence-final verbs, negations, and plural/singular subjects) and render fluent, idiomatic ${targetLangName}.\n` +
+                `4. Preserve the speaker's tone, register, and theological or technical precision.\n` +
+                `5. If you hear only silence or background noise with no speech, remain completely silent.`,
+            ];
+            if (baseContext) {
+                parts.push(`DOMAIN CONTEXT & GLOSSARY:\n${baseContext}`);
+            }
+            return parts.join('\n\n');
+        }
+
+        async function startComparison({ overridePcm = null, overrideLabel = '' } = {}) {
+            if (state.isRunning) return;
+            hideGlobalBanner();
+            stopReplay();
+
+            state.keys = readLocalKeys();
+            const runPipeline = state.engineMode === 'both' || state.engineMode === 'pipeline';
+            const runGemini = state.engineMode === 'both' || state.engineMode === 'gemini';
+
+            // Validate required keys upfront
+            const missing = [];
+            if (runPipeline && (!state.keys.deepgram || !state.keys.openai)) {
+                missing.push('Deepgram & OpenAI (for My Pipeline)');
+            }
+            if (runPipeline && el.ttsServiceSelect.value === 'elevenlabs' && !state.keys.elevenlabs) {
+                missing.push('ElevenLabs (for the chosen voice engine)');
+            }
+            if (runGemini && !state.keys.gemini) {
+                missing.push('Google Gemini (for Gemini 3.5 Live Translate)');
+            }
+            if (missing.length > 0) {
+                showGlobalBanner('warning', `Missing API keys: ${missing.join(' and ')}. Add them in Lab Settings below or on the Settings page.`);
+                el.labSettingsPanel.classList.remove('hidden');
+                el.toggleSettingsBtn.setAttribute('aria-expanded', 'true');
+                if (runGemini && !state.keys.gemini) {
+                    el.geminiKeyInput.focus();
+                }
+                return;
+            }
+
+            if (!overridePcm && state.inputMode === 'file' && !state.loadedFilePcm) {
+                showGlobalBanner('warning', 'Choose an audio file first (WAV, MP3, M4A, OGG, or WebM).');
+                el.pickFileBtn.focus();
+                return;
+            }
+
+            // Acquire Tab/System audio immediately inside the user click gesture (before async WebSocket connects)
+            let preCapturedSystem = null;
+            if (!overridePcm && state.inputMode === 'system') {
+                try {
+                    preCapturedSystem = await window.AudioUtils.captureAudioStream({
+                        source: 'system',
+                        onEnded: () => {
+                            if (state.isRunning) {
+                                showToast('Shared audio stopped — finalizing comparison.');
+                                stopComparison();
+                            }
+                        },
+                    });
+                } catch (err) {
+                    if (err?.code === 'NO_SYSTEM_AUDIO' || err?.code === 'UNSUPPORTED_SYSTEM_AUDIO') {
+                        showGlobalBanner('warning', err.message);
+                    } else if (err?.name === 'NotAllowedError' || err?.name === 'AbortError') {
+                        showGlobalBanner('warning', 'Tab/system audio share was cancelled. Pick a tab (e.g. YouTube) and check "Share tab audio".');
+                    } else {
+                        showGlobalBanner('error', err?.message || 'Could not capture tab/system audio.');
+                    }
+                    return;
+                }
+
+                // Prevent Entire Screen capture from recording our own live TTS output into Original & STT
+                if (preCapturedSystem.displaySurface === 'monitor' && state.monitorMode !== 'mute') {
+                    applyMonitorMode('mute');
+                    showToast('Entire Screen shared — Live audio monitor auto-muted so translated audio is not recorded into Original.', 5000);
+                }
+            }
+
+            clearRunResults();
+            state.audioCapture = preCapturedSystem;
+            state.lastRunSourceLabel = overridePcm
+                ? (state.lastCaptureSource === 'system' ? 'tab-system-audio' : 'live-microphone')
+                : (state.inputMode === 'file'
+                    ? (state.loadedFileName || 'audio-file')
+                    : (state.inputMode === 'system' ? 'tab-system-audio' : 'live-microphone'));
+            state.lastRunDurationSec = overridePcm
+                ? (overridePcm.byteLength / (GEMINI_INPUT_SAMPLE_RATE * 2))
+                : (state.inputMode === 'file' ? (state.loadedFileDurationSec || 0) : 0);
+            state.isRunning = true;
+            state.runStartedAt = performance.now();
+
+            // Unlock audio playback inside user gesture
+            state.geminiPlayer.unlock();
+            state.geminiPlayer.setMuted(state.monitorMode !== 'gemini');
+            ensurePipelineLivePlayer().unlock().catch(() => {});
+
+            setStartButtonRunning(true);
+
+            const sourceLang = el.sourceLang.value;
+            const targetLang = el.targetLang.value;
+            const srcName = LANGUAGES.find((l) => l.code === sourceLang)?.name || sourceLang;
+            const tgtName = LANGUAGES.find((l) => l.code === targetLang)?.name || targetLang;
+            const sharedContext = el.sharedContextInput.value.trim();
+
+            const startPromises = [];
+
+            if (runPipeline) {
+                setPill(el.pipelineStatusPill, el.pipelineStatusText, 'warn', 'Connecting...');
+                const model = (el.translationModelInput.value || DEFAULT_TRANSLATION_MODEL).trim();
+                const bufferTimeoutMs = Number(el.bufferTimeoutSelect.value) || DEFAULT_BUFFER_CEILING_MS;
+                ensurePipelineLivePlayer().setTargetDelaySec(computeTargetDelaySec(bufferTimeoutMs));
+                const ttsService = el.ttsServiceSelect.value || 'openai';
+                const voiceId = el.voiceSelect.value || '';
+
+                const pSess = new PersonalTranslatorSession({
+                    keys: state.keys,
+                    sourceLang,
+                    targetLang,
+                    ttsService,
+                    voiceId,
+                    context: sharedContext,
+                    sttKeywords: getActiveContextConfig().keywords,
+                    muted: state.monitorMode !== 'pipeline',
+                    alwaysSynthesize: true,
+                    encoding: 'linear16',
+                    sampleRate: GEMINI_INPUT_SAMPLE_RATE,
+                    channels: 1,
+                    translationModel: model,
+                    openaiTtsModel: state.serverConfig?.openai_tts_model || undefined,
+                    bufferTimeoutMs,
+                    onReady: () => {
+                        setPill(el.pipelineStatusPill, el.pipelineStatusText, 'live', 'Live');
+                        el.pipelineInterim.textContent = 'Listening...';
+                    },
+                    onInterimTranscript: ({ text }) => {
+                        if (state.pFirstTranscriptAt === null) {
+                            state.pFirstTranscriptAt = performance.now();
+                        }
+                        el.pipelineInterim.textContent = text || 'Listening...';
+                        updatePipelineMetrics();
+                    },
+                    onResult: ({ original, translation, audioBlob, endsSentence, srcStartSec, srcEndSec, speakerGapSec, spokenAtMs, metrics }) => {
+                        if (state.pFirstTranscriptAt === null) {
+                            state.pFirstTranscriptAt = performance.now();
+                        }
+                        if (audioBlob && state.pFirstAudioAt === null) {
+                            state.pFirstAudioAt = performance.now();
+                        }
+                        if (metrics?.totalMs !== undefined) {
+                            state.pTotalLatencies.push(metrics.totalMs);
+                        }
+                        state.pOutputChars += (translation || '').length;
+
+                        const idx = state.pipelineSegments.length + 1;
+                        const badgeText = metrics
+                            ? `LLM ${fmtMs(metrics.translateMs)} · TTS ${fmtMs(metrics.ttsMs)}`
+                            : '';
+
+                        const { card, playBtn } = appendSegmentCard({
+                            feedEl: el.pipelineFeed,
+                            emptyEl: el.pipelineEmpty,
+                            index: idx,
+                            sourceText: original,
+                            targetText: translation,
+                            badgeText,
+                            blob: audioBlob,
+                            tagPrefix: 'pipe',
+                        });
+
+                        state.pipelineSegments.push({
+                            original,
+                            translation,
+                            blob: audioBlob,
+                            endsSentence: endsSentence !== undefined ? Boolean(endsSentence) : true,
+                            cardEl: card,
+                            playBtn,
+                            ...metrics,
+                        });
+                        el.pipelineInterim.textContent = 'Listening...';
+                        updatePipelineMetrics();
+                        enqueuePipelineLiveBlob(audioBlob, endsSentence, {
+                            srcStartSec,
+                            srcEndSec,
+                            speakerGapSec,
+                            localSpokenAtMs: spokenAtMs,
+                        });
+                    },
+                    onWarning: (msg) => {
+                        showToast(`Pipeline: ${msg}`);
+                    },
+                    onError: (msg) => {
+                        setPaneError(el.pipelineError, msg);
+                        setPill(el.pipelineStatusPill, el.pipelineStatusText, 'warn', 'Error');
+                    },
+                    onClose: () => {
+                        if (state.isRunning) {
+                            setPill(el.pipelineStatusPill, el.pipelineStatusText, '', 'Closed');
+                        }
+                    },
+                });
+                state.pipelineSession = pSess;
+                startPromises.push(pSess.start());
+            }
+
+            if (runGemini) {
+                setPill(el.geminiStatusPill, el.geminiStatusText, 'warn', 'Connecting...');
+                const selectedGeminiModel = el.geminiModelSelect.value || GEMINI_LIVE_38_MODEL;
+                const selectedGeminiVoice = el.geminiVoiceSelect.value || 'Charon';
+                const selectedGeminiVad = Number(el.geminiVadSelect.value) || 650;
+
+                const gSess = new GeminiLiveTranslateSession({
+                    apiKey: state.keys.gemini,
+                    model: selectedGeminiModel,
+                    targetLang,
+                    echoTargetLanguage: el.echoTargetCheckbox.checked,
+                    voiceName: selectedGeminiVoice,
+                    silenceDurationMs: selectedGeminiVad,
+                    systemInstruction: buildGeminiInstruction(selectedGeminiModel, sharedContext, srcName, tgtName),
+                    onReady: () => {
+                        setPill(el.geminiStatusPill, el.geminiStatusText, 'live', 'Live');
+                        el.geminiInterimSrc.textContent = 'Listening...';
+                        el.geminiInterimTgt.textContent = '';
+                    },
+                    onInputTranscript: ({ text }) => {
+                        state.geminiLastActivityAt = performance.now();
+                        el.geminiInterimSrc.textContent = text || 'Listening...';
+                        updateGeminiMetrics();
+                    },
+                    onOutputTranscript: ({ text }) => {
+                        state.geminiLastActivityAt = performance.now();
+                        el.geminiInterimTgt.textContent = text || '';
+                        updateGeminiMetrics();
+                    },
+                    onAudioChunk: ({ pcmBytes }) => {
+                        state.geminiLastActivityAt = performance.now();
+                        state.geminiPlayer.enqueuePcm16(pcmBytes);
+                        updateGeminiMetrics();
+                    },
+                    onTurnComplete: ({ inputText, outputText, audioBlob, audioDurationMs, latencyMs }) => {
+                        state.geminiLastActivityAt = performance.now();
+                        const idx = state.geminiTurns.length + 1;
+                        const parts = [];
+                        if (latencyMs !== null) parts.push(`First out ${fmtMs(latencyMs)}`);
+                        if (audioDurationMs > 0) parts.push(`${(audioDurationMs / 1000).toFixed(1)}s audio`);
+
+                        const { card, playBtn } = appendSegmentCard({
+                            feedEl: el.geminiFeed,
+                            emptyEl: el.geminiEmpty,
+                            index: idx,
+                            sourceText: inputText,
+                            targetText: outputText,
+                            badgeText: parts.join(' · '),
+                            blob: audioBlob,
+                            tagPrefix: 'gem',
+                        });
+
+                        state.geminiTurns.push({
+                            inputText,
+                            outputText,
+                            blob: audioBlob,
+                            cardEl: card,
+                            playBtn,
+                            audioDurationMs,
+                            latencyMs,
+                        });
+                        el.geminiInterimSrc.textContent = state.isRunning ? 'Listening...' : 'Stopped';
+                        el.geminiInterimTgt.textContent = '';
+                        updateGeminiMetrics();
+                    },
+                    onUsage: () => {
+                        updateGeminiMetrics();
+                    },
+                    onError: (msg) => {
+                        setPaneError(el.geminiError, msg);
+                        setPill(el.geminiStatusPill, el.geminiStatusText, 'warn', 'Error');
+                    },
+                    onClose: () => {
+                        if (state.isRunning) {
+                            setPill(el.geminiStatusPill, el.geminiStatusText, '', 'Closed');
+                        }
+                    },
+                });
+                state.geminiSession = gSess;
+                startPromises.push(gSess.start());
+            }
+
+            const results = await Promise.all(startPromises);
+            const anyConnected = results.some(Boolean);
+            if (!anyConnected) {
+                await stopComparison();
+                return;
+            }
+
+            try {
+                if (overridePcm) {
+                    await streamPcmAtRealtime(overridePcm, overrideLabel || 'Re-running captured clip at 1x...');
+                } else if (state.inputMode === 'file') {
+                    await streamPcmAtRealtime(state.loadedFilePcm, `Streaming ${state.loadedFileName} at 1x real-time...`);
+                } else {
+                    await startLiveAudioCapture(preCapturedSystem);
+                }
+            } catch (err) {
+                showGlobalBanner('error', err?.message || 'Could not start audio input. Check audio permissions.');
+                await stopComparison();
+            }
+        }
+
+        async function stopComparison() {
+            const wasRunning = state.isRunning;
+            state.isRunning = false;
+
+            if (state.fileStreamAbort) {
+                state.fileStreamAbort.abort();
+                state.fileStreamAbort = null;
+            }
+            if (state.drainTimer) {
+                clearTimeout(state.drainTimer);
+                state.drainTimer = null;
+            }
+            el.streamProgressWrap.classList.add('hidden');
+
+            stopMicCapture();
+            stopPipelineLiveAudio();
+            state.geminiPlayer.stop();
+
+            const pSess = state.pipelineSession;
+            state.pipelineSession = null;
+            if (pSess) {
+                await pSess.stop();
+                setPill(el.pipelineStatusPill, el.pipelineStatusText, 'ok', 'Done');
+            }
+
+            const gSess = state.geminiSession;
+            if (gSess) {
+                await gSess.stop();
+                state.geminiFullWavBlob = gSess.getFullAudioBlob();
+                updateGeminiMetrics();
+                if (state.geminiFullWavBlob) {
+                    el.geminiReplayAllBtn.disabled = false;
+                    el.geminiDownloadBtn.disabled = false;
+                }
+                setPill(el.geminiStatusPill, el.geminiStatusText, 'ok', 'Done');
+            }
+            state.geminiSession = null;
+
+            if (wasRunning) {
+                el.pipelineInterim.textContent = 'Session complete.';
+                el.geminiInterimSrc.textContent = 'Session complete.';
+                refreshAbSummaryBar();
+            }
+            setStartButtonRunning(false);
+        }
+
+        function setStartButtonRunning(running) {
+            el.startStopBtn.setAttribute('aria-pressed', String(running));
+            el.startStopBtn.className = running ? 'btn btn-danger run-primary-btn' : 'btn btn-primary run-primary-btn';
+            el.startStopIcon.innerHTML = window.RTTheme.svg(running ? 'stop' : 'play', 16);
+            el.startStopLabel.textContent = running
+                ? 'Stop comparison'
+                : (state.inputMode === 'file'
+                    ? 'Translate & compare'
+                    : (state.inputMode === 'system' ? 'Share tab & compare' : 'Start live comparison'));
+
+            el.sourceLang.disabled = running;
+            el.targetLang.disabled = running;
+            el.swapLangBtn.disabled = running;
+            el.pickFileBtn.disabled = running;
+            el.micSelect.disabled = running;
+            el.rerunCapturedBtn.disabled = running;
+            document.querySelectorAll('[data-engine-mode], [data-input-mode]').forEach((b) => {
+                if (b.dataset.inputMode === 'system' && !window.AudioUtils.supportsSystemAudioCapture()) {
+                    b.disabled = true;
+                } else {
+                    b.disabled = running;
+                }
+            });
+        }
+
+        // ---------- Voices & Microphones ----------
+        async function loadVoicesForService() {
+            const service = el.ttsServiceSelect.value;
+            el.voiceSelect.textContent = '';
+            const opt = document.createElement('option');
+            opt.value = '';
+            opt.textContent = 'Loading voices...';
+            el.voiceSelect.appendChild(opt);
+
+            const res = await fetchVoices(service, state.keys);
+            el.voiceSelect.textContent = '';
+            const voices = res.voices || [];
+            if (voices.length === 0) {
+                const def = document.createElement('option');
+                def.value = '';
+                def.textContent = res.error ? `Default (${res.error})` : 'Default voice';
+                el.voiceSelect.appendChild(def);
+                return;
+            }
+            voices.forEach((v) => {
+                const o = document.createElement('option');
+                o.value = v.id;
+                o.textContent = v.description ? `${v.name} — ${v.description}` : v.name;
+                el.voiceSelect.appendChild(o);
+            });
+            const saved = localStorage.getItem(`rt_compare_voice_${service}`);
+            if (saved && Array.from(el.voiceSelect.options).some((o) => o.value === saved)) {
+                el.voiceSelect.value = saved;
+            }
+        }
+
+        async function populateMicrophones() {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+            try {
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                const inputs = devices.filter((d) => d.kind === 'audioinput');
+                const current = el.micSelect.value;
+                el.micSelect.textContent = '';
+                const def = document.createElement('option');
+                def.value = '';
+                def.textContent = 'Default microphone';
+                el.micSelect.appendChild(def);
+                inputs.forEach((d, i) => {
+                    const o = document.createElement('option');
+                    o.value = d.deviceId;
+                    o.textContent = d.label || `Microphone ${i + 1}`;
+                    el.micSelect.appendChild(o);
+                });
+                if (current) el.micSelect.value = current;
+            } catch {
+                // Ignore permission errors before first mic request
+            }
+        }
+
+        // ---------- Event Listeners ----------
+        document.querySelectorAll('[data-engine-mode]').forEach((btn) => {
+            btn.addEventListener('click', () => applyEngineMode(btn.dataset.engineMode));
+        });
+
+        document.querySelectorAll('[data-monitor]').forEach((btn) => {
+            btn.addEventListener('click', () => applyMonitorMode(btn.dataset.monitor));
+        });
+
+        document.querySelectorAll('[data-input-mode]').forEach((btn) => {
+            btn.addEventListener('click', () => applyInputMode(btn.dataset.inputMode));
+        });
+
+        el.toggleSettingsBtn.addEventListener('click', () => {
+            const willShow = el.labSettingsPanel.classList.contains('hidden');
+            el.labSettingsPanel.classList.toggle('hidden', !willShow);
+            el.toggleSettingsBtn.setAttribute('aria-expanded', String(willShow));
+        });
+
+        el.clearResultsBtn.addEventListener('click', () => {
+            if (state.isRunning) {
+                showToast('Stop the active comparison before clearing.');
+                return;
+            }
+            clearRunResults();
+            showToast('Cleared comparison results.');
+        });
+
+        el.swapLangBtn.addEventListener('click', () => {
+            const tmp = el.sourceLang.value;
+            el.sourceLang.value = el.targetLang.value;
+            el.targetLang.value = tmp;
+            localStorage.setItem('rt_compare_src_lang', el.sourceLang.value);
+            localStorage.setItem('rt_compare_tgt_lang', el.targetLang.value);
+        });
+
+        el.sourceLang.addEventListener('change', () => {
+            localStorage.setItem('rt_compare_src_lang', el.sourceLang.value);
+        });
+        el.targetLang.addEventListener('change', () => {
+            localStorage.setItem('rt_compare_tgt_lang', el.targetLang.value);
+        });
+
+        el.ttsServiceSelect.addEventListener('change', () => {
+            localStorage.setItem('rt_compare_tts', el.ttsServiceSelect.value);
+            updatePipelineStackLabel();
+            loadVoicesForService();
+        });
+
+        el.voiceSelect.addEventListener('change', () => {
+            localStorage.setItem(`rt_compare_voice_${el.ttsServiceSelect.value}`, el.voiceSelect.value);
+        });
+
+        el.translationModelInput.addEventListener('change', () => {
+            localStorage.setItem('rt_compare_model', el.translationModelInput.value.trim());
+            updatePipelineStackLabel();
+        });
+
+        el.geminiModelSelect.addEventListener('change', () => {
+            localStorage.setItem('rt_compare_gemini_model', el.geminiModelSelect.value);
+            updateGeminiStackUi();
+        });
+        el.geminiVoiceSelect.addEventListener('change', () => {
+            localStorage.setItem('rt_compare_gemini_voice', el.geminiVoiceSelect.value);
+            updateGeminiStackUi();
+        });
+        el.geminiVadSelect.addEventListener('change', () => {
+            localStorage.setItem('rt_compare_gemini_vad', el.geminiVadSelect.value);
+            updateGeminiStackUi();
+        });
+        el.sharedContextInput.addEventListener('input', () => {
+            localStorage.setItem('rt_compare_shared_context', el.sharedContextInput.value);
+        });
+
+        el.toggleGeminiKeyBtn.addEventListener('click', () => {
+            const showing = el.geminiKeyInput.type === 'text';
+            el.geminiKeyInput.type = showing ? 'password' : 'text';
+            el.toggleGeminiKeyBtn.setAttribute('aria-pressed', String(!showing));
+            el.toggleGeminiKeyBtn.innerHTML = window.RTTheme.svg(showing ? 'eye' : 'eye-off', 15);
+        });
+
+        el.saveTestGeminiKeyBtn.addEventListener('click', async () => {
+            const key = el.geminiKeyInput.value.trim();
+            if (!key) {
+                el.geminiKeyHint.className = 'key-hint err';
+                el.geminiKeyHint.textContent = 'Paste your Google Gemini API key first.';
+                el.geminiKeyInput.focus();
+                return;
+            }
+
+            const existing = readLocalKeys();
+            const updated = { ...existing, gemini: key };
+            state.keys = updated;
+            localStorage.setItem('rt_api_keys', JSON.stringify(updated));
+            if (state.user) {
+                saveApiKeys(updated).catch(() => {});
+            }
+
+            el.saveTestGeminiKeyBtn.disabled = true;
+            el.saveTestGeminiKeyBtn.textContent = 'Testing...';
+            el.geminiKeyHint.className = 'key-hint';
+            el.geminiKeyHint.textContent = 'Checking key and gemini-3.5-live-translate-preview access...';
+
+            const t0 = performance.now();
+            try {
+                const res = await fetch('/api/keys/test?service=gemini', {
+                    method: 'POST',
+                    headers: { 'X-API-Key': key },
+                });
+                const ms = Math.round(performance.now() - t0);
+                const data = (res.headers.get('content-type') || '').includes('application/json')
+                    ? await res.json()
+                    : { ok: false, message: `HTTP ${res.status}` };
+                if (res.ok && data.ok) {
+                    el.geminiKeyHint.className = 'key-hint ok';
+                    el.geminiKeyHint.textContent = `${data.message} (${ms} ms) — saved!`;
+                    hideGlobalBanner();
+                } else {
+                    el.geminiKeyHint.className = 'key-hint err';
+                    el.geminiKeyHint.textContent = data.message || data.detail || 'Key verification failed.';
+                }
+            } catch {
+                el.geminiKeyHint.className = 'key-hint err';
+                el.geminiKeyHint.textContent = 'Saved locally, but could not reach server to test key.';
+            } finally {
+                el.saveTestGeminiKeyBtn.disabled = false;
+                el.saveTestGeminiKeyBtn.textContent = 'Save & Test';
+            }
+        });
+
+        // Audio File Upload (Click, Keyboard, or Drag & Drop)
+        async function loadSelectedAudioFile(file) {
+            if (!file) return;
+            el.fileTitle.textContent = `Decoding ${file.name}...`;
+            el.fileMeta.textContent = 'Resampling audio to 16 kHz mono PCM...';
+            try {
+                const ab = await file.arrayBuffer();
+                const { pcmBytes, durationSec } = await decodeAudioBufferTo16kPcm(ab);
+                state.loadedFileName = file.name;
+                state.loadedFilePcm = pcmBytes;
+                state.loadedFileDurationSec = durationSec;
+                state.sourceWavBlob = pcm16ToWavBlob(pcmBytes, GEMINI_INPUT_SAMPLE_RATE);
+                el.fileTitle.textContent = file.name;
+                el.fileMeta.textContent = `${durationSec.toFixed(1)}s · 16 kHz PCM ready — click Translate & compare`;
+                el.replayOriginalBtn.classList.remove('hidden');
+                el.downloadOriginalBtn.classList.remove('hidden');
+                hideGlobalBanner();
+                showToast(`Loaded ${file.name} (${durationSec.toFixed(1)}s)`);
+            } catch (err) {
+                state.loadedFilePcm = null;
+                el.fileTitle.textContent = 'Drop an audio file here or click to upload';
+                el.fileMeta.textContent = 'Could not decode that audio file. Try WAV, MP3, or M4A.';
+                showGlobalBanner('error', err?.message || 'Failed to decode audio file.');
+            }
+        }
+
+        el.pickFileBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            el.audioFileInput.click();
+        });
+        el.fileControls.addEventListener('click', () => {
+            if (!state.isRunning) el.audioFileInput.click();
+        });
+        el.fileControls.addEventListener('keydown', (e) => {
+            if (!state.isRunning && (e.key === 'Enter' || e.key === ' ')) {
+                e.preventDefault();
+                el.audioFileInput.click();
+            }
+        });
+        el.fileControls.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            if (!state.isRunning) el.fileControls.classList.add('is-dragover');
+        });
+        el.fileControls.addEventListener('dragleave', () => {
+            el.fileControls.classList.remove('is-dragover');
+        });
+        el.fileControls.addEventListener('drop', (e) => {
+            e.preventDefault();
+            el.fileControls.classList.remove('is-dragover');
+            if (state.isRunning) return;
+            const file = e.dataTransfer?.files?.[0];
+            if (file) loadSelectedAudioFile(file);
+        });
+        el.audioFileInput.addEventListener('change', () => {
+            const file = el.audioFileInput.files?.[0];
+            if (file) loadSelectedAudioFile(file);
+        });
+
+        // Start / Stop & Replay buttons
+        el.startStopBtn.addEventListener('click', () => {
+            if (state.isRunning) {
+                stopComparison();
+            } else {
+                startComparison();
+            }
+        });
+
+        function downloadOriginalAudio() {
+            if (!state.sourceWavBlob) {
+                showToast('No original audio available to download yet.');
+                return;
+            }
+            const url = URL.createObjectURL(state.sourceWavBlob);
+            const a = document.createElement('a');
+            const base = (state.lastRunSourceLabel || state.loadedFileName || (state.lastCaptureSource === 'system' ? 'tab-system-audio' : 'live-mic'))
+                .replace(/\.[^.]+$/, '')
+                .replace(/[^a-zA-Z0-9_-]+/g, '_');
+            a.href = url;
+            a.download = `original-${base}-${el.sourceLang.value}-16khz.wav`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            showToast('Downloaded original 16 kHz WAV audio.');
+        }
+
+        el.replayOriginalBtn.addEventListener('click', () => {
+            if (!state.sourceWavBlob) return;
+            playReplayItems([{ blob: state.sourceWavBlob }], 'original', el.replayOriginalBtn, 'Play original');
+        });
+
+        el.downloadOriginalBtn.addEventListener('click', downloadOriginalAudio);
+        el.abDownloadOriginalBtn.addEventListener('click', downloadOriginalAudio);
+
+        el.abPlayOriginalBtn.addEventListener('click', () => {
+            if (!state.sourceWavBlob) return;
+            playReplayItems([{ blob: state.sourceWavBlob }], 'ab-orig', el.abPlayOriginalBtn, 'Original');
+        });
+
+        el.abPlayPipelineBtn.addEventListener('click', () => {
+            playReplayItems(state.pipelineSegments, 'ab-pipe', el.abPlayPipelineBtn, 'My Pipeline');
+        });
+
+        el.abPlayGeminiBtn.addEventListener('click', () => {
+            const blob = state.geminiFullWavBlob || state.geminiSession?.getFullAudioBlob();
+            if (!blob) return;
+            playReplayItems([{ blob }], 'ab-gem', el.abPlayGeminiBtn, 'Gemini Live');
+        });
+
+        el.abExportJsonBtn.addEventListener('click', () => {
+            const report = {
+                exportedAt: new Date().toISOString(),
+                inputFile: state.lastRunSourceLabel || state.loadedFileName || (state.lastCaptureSource === 'system' ? 'tab-system-audio' : 'live-microphone'),
+                inputDurationSec: Number((state.lastRunDurationSec || state.loadedFileDurationSec || 0).toFixed(1)),
+                sourceLang: el.sourceLang.value,
+                targetLang: el.targetLang.value,
+                sharedContext: el.sharedContextInput.value.trim(),
+                pipeline: {
+                    stack: el.pipelineStackSub.textContent,
+                    firstTranscript: el.pMetricTtft.textContent,
+                    firstAudio: el.pMetricTtfa.textContent,
+                    avgSegment: el.pMetricAvg.textContent,
+                    estCost: el.pMetricCost.textContent,
+                    fullSourceText: state.pipelineSegments.map((s) => s.original).filter(Boolean).join('\n'),
+                    fullTranslationText: state.pipelineSegments.map((s) => s.translation).filter(Boolean).join('\n'),
+                    segments: state.pipelineSegments.map((s, i) => ({
+                        index: i + 1,
+                        original: s.original || '',
+                        translation: s.translation || '',
+                        translateMs: s.translateMs ?? null,
+                        ttsMs: s.ttsMs ?? null,
+                        totalMs: s.totalMs ?? null,
+                    })),
+                },
+                gemini: {
+                    model: el.geminiModelSelect.value,
+                    stack: el.geminiStackSub.textContent,
+                    firstTranscript: el.gMetricTtft.textContent,
+                    firstAudio: el.gMetricTtfa.textContent,
+                    outputAudioDuration: el.gMetricOutDur.textContent,
+                    estCost: el.gMetricCost.textContent,
+                    fullInputTranscript: state.geminiTurns.map((t) => t.inputText).filter(Boolean).join('\n'),
+                    fullTranslationText: state.geminiTurns.map((t) => t.outputText).filter(Boolean).join('\n'),
+                    turns: state.geminiTurns.map((t, i) => ({
+                        index: i + 1,
+                        inputText: t.inputText || '',
+                        outputText: t.outputText || '',
+                        audioDurationMs: t.audioDurationMs ?? 0,
+                        latencyMs: t.latencyMs ?? null,
+                    })),
+                },
+            };
+            const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            const stem = (state.loadedFileName || 'compare').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_');
+            a.href = url;
+            a.download = `compare_report_${stem}_${el.geminiModelSelect.value}.json`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            showToast('Exported comparison report JSON.');
+        });
+
+        el.rerunCapturedBtn.addEventListener('click', () => {
+            if (state.isRunning || state.capturedMicChunks.length === 0) return;
+            const fullMicPcm = concatUint8Arrays(state.capturedMicChunks);
+            const label = state.lastCaptureSource === 'system'
+                ? 'Re-running last captured tab/system clip at 1x...'
+                : 'Re-running last mic recording at 1x...';
+            startComparison({ overridePcm: fullMicPcm, overrideLabel: label });
+        });
+
+        el.pipelineReplayAllBtn.addEventListener('click', () => {
+            playReplayItems(state.pipelineSegments, 'pipeline-all', el.pipelineReplayAllBtn, 'Replay all segments');
+        });
+
+        el.pipelineDownloadBtn.addEventListener('click', () => {
+            const blobs = state.pipelineSegments.map((s) => s.blob).filter(Boolean);
+            if (blobs.length === 0) return;
+            const combined = new Blob(blobs, { type: 'audio/mpeg' });
+            const url = URL.createObjectURL(combined);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `my-pipeline-${el.sourceLang.value}-to-${el.targetLang.value}.mp3`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        });
+
+        el.pipelineCopyBtn.addEventListener('click', async () => {
+            const text = state.pipelineSegments.map((s) => s.translation).filter(Boolean).join('\n');
+            if (!text) return;
+            try {
+                await navigator.clipboard.writeText(text);
+                showToast('Copied My Pipeline translation to clipboard.');
+            } catch {
+                showToast('Could not copy to clipboard.');
+            }
+        });
+
+        el.geminiReplayAllBtn.addEventListener('click', () => {
+            const blob = state.geminiFullWavBlob || state.geminiSession?.getFullAudioBlob();
+            if (!blob) return;
+            playReplayItems([{ blob }], 'gemini-all', el.geminiReplayAllBtn, 'Replay full track');
+        });
+
+        el.geminiCopyBtn.addEventListener('click', async () => {
+            const text = state.geminiTurns.map((t) => t.outputText).filter(Boolean).join('\n');
+            if (!text) return;
+            try {
+                await navigator.clipboard.writeText(text);
+                showToast('Copied Gemini Live translation to clipboard.');
+            } catch {
+                showToast('Could not copy to clipboard.');
+            }
+        });
+
+        el.geminiDownloadBtn.addEventListener('click', () => {
+            const blob = state.geminiFullWavBlob || state.geminiSession?.getFullAudioBlob();
+            if (!blob) return;
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `gemini-live-translate-${el.sourceLang.value}-to-${el.targetLang.value}.wav`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        });
+
+        window.addEventListener('beforeunload', () => {
+            if (state.isRunning) {
+                stopComparison();
+            }
+        });
+
+        // ---------- Init ----------
+        async function init() {
+            buildVuMeter();
+
+            // Populate language selectors
+            LANGUAGES.forEach((lang) => {
+                const o1 = document.createElement('option');
+                o1.value = lang.code;
+                o1.textContent = lang.name;
+                el.sourceLang.appendChild(o1);
+
+                const o2 = document.createElement('option');
+                o2.value = lang.code;
+                o2.textContent = lang.name;
+                el.targetLang.appendChild(o2);
+            });
+            el.sourceLang.value = localStorage.getItem('rt_compare_src_lang') || 'tr';
+            el.targetLang.value = localStorage.getItem('rt_compare_tgt_lang') || 'en';
+
+            const [cfg, user] = await Promise.all([
+                fetch('/api/config').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+                waitForAuthReady().catch(() => null),
+            ]);
+
+            state.serverConfig = cfg;
+            state.user = user;
+            state.keys = readLocalKeys();
+            let activeProfileName = localStorage.getItem('rt_active_profile') || '';
+            let activeContext = localStorage.getItem('rt_context') || '';
+
+            if (user) {
+                const [cloudKeys, cloudCtx, cloudTheme] = await Promise.all([
+                    getApiKeys().catch(() => null),
+                    getContextProfiles().catch(() => null),
+                    getUiTheme().catch(() => null),
+                ]);
+                if (cloudKeys) {
+                    state.keys = { ...state.keys, ...cloudKeys };
+                    localStorage.setItem('rt_api_keys', JSON.stringify(state.keys));
+                }
+                if (cloudCtx && cloudCtx.profiles) {
+                    const norm = syncActiveContextToLocalStorage(cloudCtx.profiles, cloudCtx.activeProfile || '');
+                    if (cloudCtx.activeProfile) {
+                        activeProfileName = cloudCtx.activeProfile;
+                        activeContext = norm.context || activeContext;
+                    }
+                }
+                if (cloudTheme) window.RTTheme.set(cloudTheme);
+            }
+
+            el.geminiKeyInput.value = state.keys.gemini || '';
+            const savedLabContext = localStorage.getItem('rt_compare_shared_context');
+            el.sharedContextInput.value = savedLabContext !== null ? savedLabContext : activeContext;
+            if (activeProfileName) {
+                el.activeProfileChip.textContent = `Profile: ${activeProfileName}`;
+                el.activeProfileChip.classList.remove('hidden');
+            }
+
+            // Populate Gemini 3.8 Live voice options
+            el.geminiVoiceSelect.textContent = '';
+            GEMINI_LIVE_VOICES.forEach((v) => {
+                const o = document.createElement('option');
+                o.value = v.id;
+                o.textContent = `${v.name} — ${v.description}`;
+                el.geminiVoiceSelect.appendChild(o);
+            });
+            const savedGemModel = localStorage.getItem('rt_compare_gemini_model');
+            if (savedGemModel && Array.from(el.geminiModelSelect.options).some((o) => o.value === savedGemModel)) {
+                el.geminiModelSelect.value = savedGemModel;
+            } else {
+                el.geminiModelSelect.value = GEMINI_LIVE_38_MODEL;
+            }
+            const savedGemVoice = localStorage.getItem('rt_compare_gemini_voice');
+            if (savedGemVoice && Array.from(el.geminiVoiceSelect.options).some((o) => o.value === savedGemVoice)) {
+                el.geminiVoiceSelect.value = savedGemVoice;
+            }
+            const savedGemVad = localStorage.getItem('rt_compare_gemini_vad');
+            if (savedGemVad && Array.from(el.geminiVadSelect.options).some((o) => o.value === savedGemVad)) {
+                el.geminiVadSelect.value = savedGemVad;
+            }
+            updateGeminiStackUi();
+
+            const savedModel = localStorage.getItem('rt_compare_model');
+            el.translationModelInput.value = savedModel || cfg?.translation_model || DEFAULT_TRANSLATION_MODEL;
+
+            const savedTts = localStorage.getItem('rt_compare_tts');
+            if (savedTts && ['openai', 'elevenlabs', 'deepgram'].includes(savedTts)) {
+                el.ttsServiceSelect.value = savedTts;
+            } else {
+                el.ttsServiceSelect.value = 'openai';
+            }
+            updatePipelineStackLabel();
+
+            // Auto-open Lab Settings drawer if Gemini key isn't entered yet so the user sees it right away
+            if (!state.keys.gemini) {
+                el.labSettingsPanel.classList.remove('hidden');
+                el.toggleSettingsBtn.setAttribute('aria-expanded', 'true');
+            }
+
+            if (!window.AudioUtils.supportsSystemAudioCapture() && el.systemInputBtn) {
+                el.systemInputBtn.disabled = true;
+                el.systemInputBtn.title = 'Tab / System audio capture requires Chrome or Edge on desktop';
+            }
+
+            applyEngineMode('both');
+            applyMonitorMode('mute');
+            applyInputMode('file');
+
+            await Promise.all([loadVoicesForService(), populateMicrophones()]);
+        }
+
+        init();
+    </script>
+</body>
+
+</html>

@@ -3,140 +3,453 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Live Translation - Realtime Translator</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Listen — Realtime Translator</title>
+    <meta name="theme-color" content="#13161b">
+    <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+    <link rel="manifest" href="/static/manifest.json">
+    <script src="/static/js/theme.js"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400&family=Fira+Code:wght@400;500&family=IBM+Plex+Mono:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/css/styles.css">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <style>
-        /* Mobile audio unlock overlay */
-        .audio-unlock-overlay {
+        .listener-shell {
+            max-width: 840px;
+            width: 100%;
+            margin: 0 auto;
+            padding: 18px calc(18px + var(--safe-right)) calc(104px + var(--safe-bottom)) calc(18px + var(--safe-left));
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+
+        :root[data-direction="editorial"] .listener-shell {
+            max-width: 680px;
+        }
+
+        .listener-meta-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
+            padding: 12px 16px;
+        }
+
+        .room-identity {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .room-title-text {
+            font-family: var(--font-display);
+            font-size: 1.05rem;
+            font-weight: 700;
+            color: var(--ink-primary);
+        }
+
+        .room-code-text {
+            font-family: var(--font-mono);
+            font-size: 1rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            font-variant-numeric: tabular-nums;
+            color: var(--brand-text);
+            padding: 2px 8px;
+            border-radius: var(--radius-sm);
+            background: var(--surface-active);
+            border: 1px solid var(--line-focus);
+        }
+
+        .lang-pair-label {
+            font-size: 0.9rem;
+            color: var(--ink-secondary);
+        }
+
+        .audio-unlock-banner {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 14px 16px;
+            background: var(--surface-active);
+            border: 1.5px solid var(--line-focus);
+            border-radius: var(--radius-md);
+        }
+
+        .audio-unlock-copy strong {
+            display: block;
+            font-size: 0.98rem;
+            color: var(--ink-primary);
+        }
+
+        .audio-unlock-copy span {
+            font-size: 0.86rem;
+            color: var(--ink-secondary);
+        }
+
+        .audio-unlock-actions {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        /* Studio Pinned Live Stage Teleprompter Deck (shown in Studio, hidden in Precision/Editorial) */
+        .teleprompter-deck {
+            display: none;
+            padding: 18px 20px;
+            background: var(--surface-raised);
+            border: 1.5px solid var(--line-control);
+            border-radius: var(--radius-md);
+        }
+
+        :root[data-direction="studio"] .teleprompter-deck {
+            display: block;
+        }
+
+        .teleprompter-kicker {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: var(--brand-text);
+            margin-bottom: 8px;
+        }
+
+        .teleprompter-text {
+            font-family: var(--font-display);
+            font-size: clamp(1.35rem, 3vw, 1.7rem);
+            line-height: 1.38;
+            font-weight: 600;
+            color: var(--ink-primary);
+        }
+
+        .teleprompter-source {
+            margin-top: 8px;
+            font-size: 0.92rem;
+            color: var(--ink-secondary);
+            line-height: 1.45;
+        }
+
+        /* Transcript Stream — Editorial is unboxed calm folio; Precision is hairline framed */
+        .listener-transcript-feed {
+            height: clamp(280px, 48dvh, 520px);
+            font-size: var(--caption-size, 1.125rem);
+        }
+
+        :root[data-direction="editorial"] .listener-transcript-feed {
+            background: var(--surface-primary);
+            border: none;
+            border-top: 1px solid var(--line-subtle);
+            border-bottom: 1px solid var(--line-subtle);
+            border-radius: 0;
+        }
+
+        .listener-transcript-feed .transcript-translated-text {
+            font-size: 1em;
+            line-height: 1.55;
+        }
+
+        .listener-transcript-feed .transcript-source-text {
+            font-size: 0.82em;
+        }
+
+        /* Sticky Bottom Listener Transport Dock */
+        .listener-dock {
             position: fixed;
-            top: 0;
             left: 0;
             right: 0;
             bottom: 0;
-            background: rgba(0, 0, 0, 0.9);
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            z-index: 1000;
-            color: white;
-            text-align: center;
-            padding: 2rem;
+            z-index: 35;
+            background: var(--surface-primary);
+            border-top: 1px solid var(--line-subtle);
+            padding: 10px calc(16px + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(16px + var(--safe-left));
         }
 
-        .audio-unlock-overlay.hidden {
+        :root[data-direction="studio"] .listener-dock {
+            left: 0;
+        }
+
+        @media (min-width: 960px) {
+            :root[data-direction="studio"] .listener-dock {
+                left: 240px;
+            }
+        }
+
+        .dock-inner {
+            max-width: 840px;
+            margin: 0 auto;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .volume-group {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex: 1;
+            min-width: 190px;
+        }
+
+        .volume-value {
+            font-family: var(--font-mono);
+            font-variant-numeric: tabular-nums;
+            font-size: 0.84rem;
+            color: var(--ink-secondary);
+            min-width: 44px;
+            text-align: right;
+        }
+
+        .dock-actions {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+
+        /* Touch devices: hardware volume buttons replace the slider; only Mute remains */
+        .listener-dock.hw-volume .volume-slider,
+        .listener-dock.hw-volume .volume-value {
             display: none;
         }
 
-        .audio-unlock-btn {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            border: none;
-            color: white;
-            padding: 1.5rem 3rem;
-            font-size: 1.25rem;
-            border-radius: 50px;
-            cursor: pointer;
-            margin-top: 1.5rem;
-            box-shadow: 0 4px 15px rgba(102, 126, 234, 0.4);
-            transition: transform 0.2s, box-shadow 0.2s;
+        .listener-dock.hw-volume .volume-group {
+            flex: none;
+            min-width: 0;
         }
 
-        .audio-unlock-btn:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 6px 20px rgba(102, 126, 234, 0.6);
+        .join-card-box {
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
         }
 
-        .audio-unlock-btn:active {
-            transform: translateY(0);
+        .join-row {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
         }
 
-        .audio-unlock-icon {
-            font-size: 4rem;
-            margin-bottom: 1rem;
-        }
-
-        .audio-unlock-title {
-            font-size: 1.5rem;
+        .join-row .form-input {
+            flex: 1;
+            min-width: 180px;
+            font-family: var(--font-mono);
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
             font-weight: 600;
-            margin-bottom: 0.5rem;
         }
 
-        .audio-unlock-subtitle {
-            font-size: 1rem;
-            opacity: 0.8;
+        @media (max-width: 600px) {
+            .listener-shell {
+                padding: 12px calc(12px + var(--safe-right)) calc(136px + var(--safe-bottom)) calc(12px + var(--safe-left));
+            }
+
+            .dock-inner {
+                gap: 8px;
+            }
+
+            .volume-group {
+                width: 100%;
+            }
+
+            .dock-actions {
+                width: 100%;
+                justify-content: space-between;
+            }
+
+            .dock-actions .btn {
+                flex: 1;
+                padding: 6px 8px;
+                font-size: 0.82rem;
+            }
+
+            /* Mute shares the caption-controls row instead of taking a row of its own */
+            .listener-dock.hw-volume .dock-inner {
+                flex-wrap: nowrap;
+            }
+
+            .listener-dock.hw-volume .volume-group {
+                width: auto;
+            }
+
+            .listener-dock.hw-volume .dock-actions {
+                width: auto;
+                flex: 1;
+                min-width: 0;
+            }
+
+            .listener-dock.hw-volume .dock-actions .btn {
+                white-space: nowrap;
+            }
+
+            .listener-dock.hw-volume #fontSmallerBtn,
+            .listener-dock.hw-volume #fontLargerBtn {
+                flex: none;
+            }
+        }
+
+        /* Narrowest phones (360px class): keep Mute and all caption controls on one row */
+        @media (max-width: 380px) {
+            .listener-dock.hw-volume #captionsOnlyBtn > [data-rt-icon] {
+                display: none;
+            }
+
+            .listener-dock.hw-volume .dock-actions .btn {
+                padding: 6px 7px;
+            }
         }
     </style>
 </head>
 
 <body>
-    <!-- Audio Unlock Overlay for Mobile -->
-    <div id="audioUnlockOverlay" class="audio-unlock-overlay">
-        <div class="audio-unlock-icon">🔊</div>
-        <div class="audio-unlock-title">Enable Audio</div>
-        <div class="audio-unlock-subtitle">Tap the button below to enable live translation audio</div>
-        <button id="audioUnlockBtn" class="audio-unlock-btn">
-            🎧 Enable Audio
-        </button>
-    </div>
-
-    <div class="listener-container">
-        <div class="bg-gradient"></div>
-
-        <!-- Main Card -->
-        <div class="listener-card card">
-            <!-- Connection Status -->
-            <div id="connectionStatus" class="listener-status connecting">
-                <span class="status-dot"></span>
-                <span id="statusText">Connecting...</span>
+    <div class="app-shell">
+        <nav class="app-nav" aria-label="Primary">
+            <a href="/" class="nav-brand">
+                <span class="nav-brand-mark" data-rt-icon="wave" data-rt-size="16"></span>
+                <span>Realtime Translator</span>
+            </a>
+            <div class="nav-links">
+                <a href="/" class="nav-link"><span data-rt-icon="home" data-rt-size="15"></span><span>Home</span></a>
+                <a href="/host" class="nav-link"><span data-rt-icon="mic" data-rt-size="15"></span><span>Host</span></a>
+                <a href="/listen" class="nav-link" aria-current="page"><span data-rt-icon="radio" data-rt-size="15"></span><span>Listener</span></a>
+                <a href="/personal" class="nav-link"><span data-rt-icon="headphones" data-rt-size="15"></span><span>Personal</span></a>
+                <a href="/settings" class="nav-link"><span data-rt-icon="settings" data-rt-size="15"></span><span>Settings</span></a>
             </div>
-
-            <!-- Session Info -->
-            <h1 id="sessionName" class="mb-sm">Translation Session</h1>
-            <p id="sessionDetails" class="text-muted mb-lg">
-                Session: <span id="sessionCodeDisplay">---</span>
-            </p>
-
-            <!-- Audio Visualizer -->
-            <div id="audioVisualizer" class="audio-visualizer">
-                <div class="bar"></div>
-                <div class="bar"></div>
-                <div class="bar"></div>
-                <div class="bar"></div>
-                <div class="bar"></div>
-                <div class="bar"></div>
-                <div class="bar"></div>
-                <div class="bar"></div>
-                <div class="bar"></div>
+            <div class="nav-utils">
+                <button type="button" id="surfaceToggleBtn" class="nav-surface-btn"></button>
             </div>
+        </nav>
 
-            <!-- Volume Control -->
-            <div class="volume-control">
-                <span class="volume-icon">🔊</span>
-                <input type="range" id="volumeSlider" class="volume-slider" min="0" max="100" value="80">
-                <span id="volumeValue">80%</span>
-            </div>
+        <main class="app-main">
+            <div class="listener-shell">
+                <!-- Room-code Join Panel (shown on /listen or invalid code) -->
+                <section id="joinPanel" class="panel join-card-box hidden" aria-labelledby="joinPanelHeading">
+                    <h1 id="joinPanelHeading" style="font-family: var(--font-display); font-size: 1.4rem;">Join a translation session</h1>
+                    <p style="color: var(--ink-secondary);">Enter the 6-digit room code shared by your speaker (or scan their QR code) to listen and follow live captions.</p>
+                    <form id="joinForm" class="join-row" novalidate>
+                        <label for="joinCodeInput" class="sr-only">6-digit room code</label>
+                        <input type="text" id="joinCodeInput" class="form-input" placeholder="e.g. 482 917"
+                            inputmode="numeric" autocomplete="one-time-code" spellcheck="false" maxlength="9">
+                        <button type="submit" class="btn btn-primary">Join session</button>
+                    </form>
+                    <div id="joinError" class="banner banner-error"></div>
+                </section>
 
-            <!-- Live Transcript -->
-            <div class="live-transcript">
-                <div class="live-transcript-label">Live Translation</div>
-                <div id="liveTranscriptText" class="live-transcript-text">
-                    Waiting for translation...
+                <!-- Active Listener Session -->
+                <div id="sessionPanel" class="hidden" style="display: flex; flex-direction: column; gap: 14px;">
+                    <header class="panel listener-meta-bar">
+                        <div class="room-identity">
+                            <span class="room-title-text hidden" id="sessionNameDisplay"></span>
+                            <span class="room-code-text" id="sessionCodeDisplay">--- ---</span>
+                            <span class="lang-pair-label" id="languagePairDisplay">Connecting...</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <span id="audioPlayingChip" class="badge-chip accent hidden">Speaking</span>
+                            <div id="connectionStatus" class="status-pill connecting" role="status" aria-live="polite">
+                                <span class="status-dot" aria-hidden="true"></span>
+                                <span id="statusText">Connecting...</span>
+                            </div>
+                        </div>
+                    </header>
+
+                    <!-- Non-blocking Audio Enable Prompt -->
+                    <section id="audioUnlockBanner" class="audio-unlock-banner" aria-label="Enable live audio">
+                        <div class="audio-unlock-copy">
+                            <strong>Enable live audio</strong>
+                            <span>Tap once to allow spoken translation on this device. Captions appear below either way.</span>
+                        </div>
+                        <div class="audio-unlock-actions">
+                            <button type="button" id="audioUnlockBtn" class="btn btn-primary">Enable audio</button>
+                            <button type="button" id="useCaptionsOnlyBtn" class="btn btn-secondary">Captions only</button>
+                        </div>
+                    </section>
+
+                    <!-- Info / Error Banners (screen readers hear them through the sr* regions below) -->
+                    <!-- Translation or voice stopped on the server while the room stays live -->
+                    <div id="serviceNotice" class="banner banner-warning"></div>
+                    <div id="infoMessage" class="banner banner-warning"></div>
+                    <div id="errorMessage" class="banner banner-error">
+                        <span id="errorText"></span>
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                            <button type="button" id="retryBtn" class="btn btn-secondary btn-sm">Retry</button>
+                            <button type="button" id="changeCodeBtn" class="btn btn-secondary btn-sm">Enter another code</button>
+                        </div>
+                    </div>
+
+                    <!-- Studio Pinned Stage Teleprompter -->
+                    <section id="pinnedTeleprompter" class="teleprompter-deck" aria-live="polite" aria-label="Now speaking">
+                        <div class="teleprompter-kicker">
+                            <span id="teleprompterSpeaker">Live stage caption</span>
+                        </div>
+                        <div id="teleprompterText" class="teleprompter-text">Waiting for speaker translation...</div>
+                        <div id="teleprompterSource" class="teleprompter-source hidden"></div>
+                    </section>
+
+                    <!-- Scrollable Caption History -->
+                    <div class="transcript-wrap">
+                        <div id="transcriptFeed" class="transcript-feed listener-transcript-feed" role="log" aria-live="polite"
+                            aria-relevant="additions">
+                            <p class="transcript-empty" id="transcriptEmpty">Waiting for speaker translation...</p>
+                        </div>
+                        <button type="button" id="scrollLatestBtn" class="jump-latest-btn hidden">
+                            <span data-rt-icon="arrow-down" data-rt-size="14"></span>
+                            <span>Latest</span>
+                        </button>
+                    </div>
                 </div>
             </div>
+        </main>
 
-            <!-- Language Info -->
-            <div class="mt-lg text-center text-muted" style="font-size: 0.875rem;">
-                Listening in: <strong id="targetLanguage">English</strong>
-            </div>
+        <!-- Sticky Bottom Transport Dock -->
+        <div id="listenerDock" class="listener-dock hidden" role="region" aria-label="Playback and caption controls">
+            <div class="dock-inner">
+                <div class="volume-group">
+                    <button type="button" id="muteBtn" class="icon-btn" aria-label="Mute audio" aria-pressed="false" title="Mute / Unmute">
+                        <span id="muteIcon" data-rt-icon="volume" data-rt-size="16"></span>
+                    </button>
+                    <input type="range" id="volumeSlider" class="volume-slider" min="0" max="100" value="100" aria-label="Audio volume">
+                    <span id="volumeValue" class="volume-value">100%</span>
+                </div>
 
-            <!-- Error message -->
-            <div id="errorMessage" class="mt-lg text-center hidden" style="color: var(--error);">
-                Session not found. Please check the link and try again.
+                <div class="dock-actions">
+                    <button type="button" id="captionsOnlyBtn" class="btn btn-secondary btn-sm" aria-pressed="false">
+                        <span data-rt-icon="captions" data-rt-size="15"></span>
+                        <span>Captions only</span>
+                    </button>
+
+                    <button type="button" id="bilingualBtn" class="btn btn-secondary btn-sm" aria-pressed="false">
+                        <span>Bilingual</span>
+                    </button>
+
+                    <button type="button" id="jumpLiveBtn" class="btn btn-primary btn-sm hidden">
+                        <span data-rt-icon="skip-forward" data-rt-size="14"></span>
+                        <span>Live (<span id="queueCount" class="tabular">0</span>)</span>
+                    </button>
+
+                    <button type="button" id="fontSmallerBtn" class="btn btn-secondary btn-sm" aria-label="Decrease caption size">A-</button>
+                    <button type="button" id="fontLargerBtn" class="btn btn-secondary btn-sm" aria-label="Increase caption size">A+</button>
+                </div>
             </div>
         </div>
+
+        <audio id="audioPlayer" playsinline preload="auto"></audio>
     </div>
+
+    <!-- Screen-reader announcements: the banners above are display:none until shown, and a live
+         region inside them often isn't announced. These stay rendered (visually hidden) and get the
+         banners' text from listener.js: polite for notices, assertive only for errors. -->
+    <div id="srNotice" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="srInfo" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="srError" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
 
     <script src="/static/js/audio-utils.js"></script>
     <script src="/static/js/listener.js"></script>

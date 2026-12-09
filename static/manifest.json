@@ -1,0 +1,17 @@
+{
+  "name": "Realtime Translator",
+  "short_name": "Translator",
+  "description": "Live AI speech-to-speech translation for audiences and 1-on-1 conversations.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#13161b",
+  "theme_color": "#13161b",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

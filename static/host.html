@@ -3,669 +3,800 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Host Mode - Realtime Translator</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Host Broadcast — Realtime Translator</title>
+    <meta name="theme-color" content="#13161b">
+    <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
     <link rel="manifest" href="/static/manifest.json">
-    <meta name="theme-color" content="#6366f1">
-
+    <script src="/static/js/theme.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400&family=Fira+Code:wght@400;500&family=IBM+Plex+Mono:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/styles.css">
     <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        :root {
-            --bg-primary: #0a0a12;
-            --bg-secondary: #12121f;
-            --bg-card: rgba(25, 25, 45, 0.8);
-            --accent-purple: #6366f1;
-            --accent-violet: #8b5cf6;
-            --accent-green: #22c55e;
-            --accent-red: #ef4444;
-            --text-primary: #f3f4f6;
-            --text-secondary: #9ca3af;
-            --text-muted: #6b7280;
-            --border-subtle: rgba(99, 102, 241, 0.2);
-        }
-
-        body {
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-            background: linear-gradient(135deg, var(--bg-primary) 0%, var(--bg-secondary) 100%);
-            color: var(--text-primary);
-            min-height: 100vh;
-        }
-
-        /* Header */
-        .header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 16px 20px;
-            background: var(--bg-card);
-            backdrop-filter: blur(20px);
-            border-bottom: 1px solid var(--border-subtle);
-        }
-
-        .header-left {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-
-        .back-btn {
-            width: 40px;
-            height: 40px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            background: rgba(99, 102, 241, 0.1);
-            border: 1px solid var(--border-subtle);
-            border-radius: 10px;
-            color: var(--text-primary);
-            text-decoration: none;
-        }
-
-        .header-title {
-            font-size: 1.2rem;
-            font-weight: 700;
-        }
-
-        .settings-btn {
-            color: var(--text-muted);
-            text-decoration: none;
-            font-size: 1.3rem;
-        }
-
-        /* Main */
-        .main {
-            padding: 20px;
-            max-width: 800px;
+        .host-shell-body {
+            max-width: 1400px;
             margin: 0 auto;
-        }
-
-        /* Status card */
-        .status-card {
-            background: var(--bg-card);
-            backdrop-filter: blur(20px);
-            border: 1px solid var(--border-subtle);
-            border-radius: 20px;
-            padding: 24px;
-            margin-bottom: 20px;
-            text-align: center;
-        }
-
-        .status-indicator {
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            padding: 8px 16px;
-            background: rgba(239, 68, 68, 0.1);
-            border: 1px solid rgba(239, 68, 68, 0.3);
-            border-radius: 20px;
-            color: var(--accent-red);
-            font-weight: 600;
-            font-size: 0.9rem;
-            margin-bottom: 16px;
-        }
-
-        .status-indicator.live {
-            background: rgba(34, 197, 94, 0.1);
-            border-color: rgba(34, 197, 94, 0.3);
-            color: var(--accent-green);
-            animation: pulse-green 2s infinite;
-        }
-
-        @keyframes pulse-green {
-
-            0%,
-            100% {
-                box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.4);
-            }
-
-            50% {
-                box-shadow: 0 0 0 8px rgba(34, 197, 94, 0);
-            }
-        }
-
-        .listener-count {
-            font-size: 3rem;
-            font-weight: 800;
-            color: var(--accent-purple);
-        }
-
-        .listener-label {
-            color: var(--text-muted);
-            font-size: 0.9rem;
-        }
-
-        /* Share URL */
-        .share-section {
-            margin-top: 20px;
-            padding-top: 20px;
-            border-top: 1px solid var(--border-subtle);
-        }
-
-        .share-label {
-            font-size: 0.85rem;
-            color: var(--text-muted);
-            margin-bottom: 8px;
-        }
-
-        .share-url-box {
+            padding: 16px calc(20px + var(--safe-right)) calc(36px + var(--safe-bottom)) calc(20px + var(--safe-left));
             display: flex;
-            gap: 8px;
-        }
-
-        .share-url {
-            flex: 1;
-            padding: 12px;
-            background: rgba(35, 35, 55, 0.9);
-            border: 1px solid var(--border-subtle);
-            border-radius: 10px;
-            color: var(--accent-purple);
-            font-size: 0.9rem;
-            font-family: 'Consolas', monospace;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-
-        .copy-btn {
-            padding: 12px 16px;
-            background: rgba(99, 102, 241, 0.2);
-            border: 1px solid var(--border-subtle);
-            border-radius: 10px;
-            color: var(--text-primary);
-            cursor: pointer;
-            font-size: 1rem;
-        }
-
-        .copy-btn:hover {
-            background: rgba(99, 102, 241, 0.3);
-        }
-
-        /* Config card */
-        .config-card {
-            background: var(--bg-card);
-            backdrop-filter: blur(20px);
-            border: 1px solid var(--border-subtle);
-            border-radius: 20px;
-            padding: 24px;
-            margin-bottom: 20px;
-        }
-
-        .config-title {
-            font-size: 1rem;
-            font-weight: 600;
-            margin-bottom: 20px;
-        }
-
-        .config-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            flex-direction: column;
             gap: 16px;
         }
 
-        .config-group {
+        /* Podium Tally Bar (Dominant top operational strip) */
+        .tally-bar {
             display: flex;
-            flex-direction: column;
-            gap: 6px;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 14px 18px;
         }
 
-        .config-label {
-            font-size: 0.8rem;
-            color: var(--text-muted);
+        .tally-left {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
         }
 
-        .config-select {
-            padding: 12px;
-            background: rgba(35, 35, 55, 0.9);
-            border: 1px solid var(--border-subtle);
-            border-radius: 10px;
-            color: var(--text-primary);
-            font-size: 0.95rem;
-            font-family: inherit;
-        }
-
-        .config-input {
-            padding: 12px;
-            background: rgba(35, 35, 55, 0.9);
-            border: 1px solid var(--border-subtle);
-            border-radius: 10px;
-            color: var(--text-primary);
-            font-size: 0.95rem;
-        }
-
-        /* Audio level */
-        .audio-section {
-            margin-top: 20px;
-            padding-top: 20px;
-            border-top: 1px solid var(--border-subtle);
-        }
-
-        .audio-label {
-            font-size: 0.85rem;
-            color: var(--text-muted);
-            margin-bottom: 8px;
-        }
-
-        .audio-level {
-            height: 8px;
-            background: rgba(99, 102, 241, 0.2);
-            border-radius: 4px;
-            overflow: hidden;
-        }
-
-        .audio-level-bar {
-            height: 100%;
-            width: 0%;
-            background: linear-gradient(90deg, var(--accent-purple), var(--accent-green));
-            transition: width 0.1s ease;
-        }
-
-        /* Start button */
-        .start-btn {
-            width: 100%;
-            padding: 18px;
-            background: linear-gradient(135deg, var(--accent-purple), var(--accent-violet));
-            border: none;
-            border-radius: 14px;
-            color: white;
-            font-size: 1.1rem;
-            font-weight: 700;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            margin-bottom: 20px;
-        }
-
-        .start-btn:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 8px 20px rgba(99, 102, 241, 0.4);
-        }
-
-        .start-btn.active {
-            background: linear-gradient(135deg, var(--accent-red), #dc2626);
-        }
-
-        /* Transcript */
-        .transcript-card {
-            background: var(--bg-card);
-            backdrop-filter: blur(20px);
-            border: 1px solid var(--border-subtle);
-            border-radius: 20px;
-            padding: 24px;
-        }
-
-        .transcript-title {
-            font-size: 1rem;
+        .tally-timer {
+            font-family: var(--font-mono);
+            font-size: 1.05rem;
             font-weight: 600;
-            margin-bottom: 16px;
+            font-variant-numeric: tabular-nums;
+            color: var(--ink-primary);
+            padding: 4px 10px;
+            border-radius: var(--radius-sm);
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+        }
+
+        .listener-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            padding: 5px 12px;
+            border-radius: var(--radius-md);
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+            font-size: 0.9rem;
+            color: var(--ink-secondary);
+        }
+
+        .listener-chip strong {
+            font-family: var(--font-mono);
+            font-variant-numeric: tabular-nums;
+            color: var(--ink-primary);
+        }
+
+        .tally-share {
             display: flex;
             align-items: center;
             gap: 8px;
+            flex: 1;
+            min-width: min(260px, 100%);
+            max-width: 480px;
         }
 
-        .transcript-content {
-            max-height: 300px;
-            overflow-y: auto;
-            font-size: 0.95rem;
-            line-height: 1.6;
-            color: var(--text-secondary);
+        .tally-code-chip {
+            display: inline-flex;
+            align-items: center;
+            padding: 6px 12px;
+            border-radius: var(--radius-md);
+            background: var(--surface-active);
+            border: 1px solid var(--line-focus);
+            font-family: var(--font-mono);
+            font-size: 0.96rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            font-variant-numeric: tabular-nums;
+            color: var(--brand-text);
+            white-space: nowrap;
+            flex-shrink: 0;
         }
 
-        .transcript-line {
-            padding: 8px 0;
-            border-bottom: 1px solid var(--border-subtle);
+        .tally-share .form-input {
+            font-family: var(--font-mono);
+            font-size: 0.85rem;
+            color: var(--ink-secondary);
+            min-width: 0;
         }
 
-        .transcript-line:last-child {
-            border-bottom: none;
-        }
-
-        .transcript-speaker {
-            font-weight: 600;
-            color: var(--accent-purple);
-        }
-
-        /* Error */
-        .error-message {
+        /* Shown only on phones (see max-width: 767px), where it replaces the link field + copy button */
+        .tally-share .tally-share-btn {
             display: none;
-            padding: 16px;
-            background: rgba(239, 68, 68, 0.1);
-            border: 1px solid rgba(239, 68, 68, 0.3);
-            border-radius: 12px;
-            color: #fca5a5;
-            margin-bottom: 20px;
         }
 
-        .error-message.show {
-            display: block;
+        .tally-actions {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        /* Own full-width row under the Start/Stop control (shown only while live on touch devices) */
+        .keep-awake-note {
+            flex-basis: 100%;
+        }
+
+        /* Direction-Aware Workspace Grid */
+        .host-workspace {
+            position: relative;
+            display: grid;
+            grid-template-columns: 360px minmax(0, 1fr);
+            gap: 16px;
+            align-items: start;
+        }
+
+        /* Editorial & Studio stack Config bar cleanly over full-width stream */
+        :root[data-direction="editorial"] .host-workspace,
+        :root[data-direction="studio"] .host-workspace {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        .config-panel {
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+
+        .config-summary-strip {
+            display: none;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
+            padding: 10px 14px;
+            background: var(--surface-raised);
+            border: 1px solid var(--line-subtle);
+            border-radius: var(--radius-md);
+            font-size: 0.9rem;
+        }
+
+        /* Condense Patchbay when live in Precision, or toggleable in Editorial/Studio */
+        .config-panel.is-condensed .config-body {
+            display: none;
+        }
+
+        .config-panel.is-condensed .config-summary-strip {
+            display: flex;
+        }
+
+        /* Editorial zero-shift anchored setup drawer on Desktop */
+        @media (min-width: 960px) {
+            :root[data-direction="editorial"] .config-panel {
+                position: relative;
+            }
+
+            :root[data-direction="editorial"] .config-panel:not(.is-condensed) .config-body {
+                display: grid;
+                grid-template-columns: repeat(4, minmax(0, 1fr));
+                gap: 14px;
+                align-items: end;
+            }
+
+            :root[data-direction="editorial"] .config-panel:not(.is-condensed) .speakers-block,
+            :root[data-direction="editorial"] .config-panel:not(.is-condensed) .audio-block {
+                grid-column: 1 / -1;
+            }
+
+            :root[data-direction="studio"] .config-panel:not(.is-condensed) .config-body {
+                display: grid;
+                grid-template-columns: repeat(4, minmax(0, 1fr));
+                gap: 14px;
+                align-items: end;
+            }
+
+            :root[data-direction="studio"] .config-panel:not(.is-condensed) .speakers-block,
+            :root[data-direction="studio"] .config-panel:not(.is-condensed) .audio-block {
+                grid-column: 1 / -1;
+            }
+        }
+
+        .config-fields {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 14px;
+        }
+
+        .session-id-row {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+        }
+
+        .session-id-row .form-input {
+            font-family: var(--font-mono);
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            letter-spacing: 0.1em;
+            color: var(--brand-text);
+            cursor: default;
+        }
+
+        .qr-session-name {
+            font-family: var(--font-display);
+            font-size: 1.05rem;
+            font-weight: 600;
+            color: var(--ink-primary);
+        }
+
+        .speakers-block {
+            padding-top: 14px;
+            border-top: 1px solid var(--line-subtle);
+        }
+
+        .speakers-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+
+        .speakers-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .speaker-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+            padding: 8px 10px;
+            border-radius: var(--radius-md);
+        }
+
+        .speaker-badge {
+            min-width: 28px;
+            height: 28px;
+            border-radius: var(--radius-sm);
+            background: var(--surface-active);
+            border: 1px solid var(--line-focus);
+            color: var(--brand-text);
+            font-family: var(--font-mono);
+            font-size: 0.82rem;
+            font-weight: 700;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+
+        .speaker-select-wrap {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .speaker-select-wrap .form-label {
+            margin-bottom: 4px;
+            font-size: 0.78rem;
+        }
+
+        .audio-block {
+            padding-top: 14px;
+            border-top: 1px solid var(--line-subtle);
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .mic-row {
+            display: flex;
+            align-items: flex-end;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .mic-picker-wrap {
+            flex: 1;
+            min-width: 180px;
+        }
+
+        .audio-source-hint {
+            font-size: 0.82rem;
+            line-height: 1.45;
+            color: var(--ink-secondary);
+            padding: 8px 10px;
+            border-radius: var(--radius-sm);
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+        }
+
+        .meter-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            font-size: 0.85rem;
+            color: var(--ink-secondary);
+        }
+
+        .meter-status {
+            font-family: var(--font-mono);
+            font-size: 0.8rem;
+            font-variant-numeric: tabular-nums;
+            color: var(--ink-muted);
+        }
+
+        .meter-status.clipping {
+            color: var(--status-live-fg);
+            font-weight: 600;
+        }
+
+        /* Live Transcript Monitor */
+        .host-transcript-feed {
+            height: clamp(320px, 54dvh, 620px);
+        }
+
+        /* Editorial Side-by-Side Bilingual Folio Columns */
+        :root[data-direction="editorial"] .host-entry-grid {
+            display: grid;
+            grid-template-columns: 118px minmax(0, 1fr) minmax(0, 1fr);
+            gap: 0;
+            align-items: start;
+        }
+
+        :root[data-direction="editorial"] .host-entry-margin {
+            padding-right: 14px;
+            font-size: 0.8rem;
+            color: var(--ink-muted);
+        }
+
+        :root[data-direction="editorial"] .host-entry-source {
+            padding: 0 16px;
+            border-left: 1px solid var(--line-subtle);
+            border-right: 1px solid var(--line-subtle);
+            color: var(--ink-secondary);
+            font-size: 0.94rem;
+            line-height: 1.55;
+        }
+
+        :root[data-direction="editorial"] .host-entry-target {
+            padding-left: 16px;
+            font-family: var(--font-speech);
+            color: var(--ink-primary);
+            font-size: 1.08rem;
+            line-height: 1.6;
+        }
+
+        .qr-box {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 14px;
+            text-align: center;
+        }
+
+        .qr-frame {
+            background: #ffffff;
+            padding: 12px;
+            border-radius: var(--radius-md);
+            border: 1px solid var(--line-control);
+            display: inline-flex;
+        }
+
+        .qr-code-big {
+            font-family: var(--font-mono);
+            font-size: 1.65rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            color: var(--ink-primary);
+        }
+
+        .qr-url {
+            font-family: var(--font-mono);
+            font-size: 0.85rem;
+            color: var(--brand-text);
+            word-break: break-all;
+        }
+
+        @media (max-width: 1024px) {
+            .host-workspace {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 768px) {
+            .host-shell-body {
+                padding: 12px calc(12px + var(--safe-right)) calc(28px + var(--safe-bottom)) calc(12px + var(--safe-left));
+            }
+
+            .tally-share {
+                max-width: 100%;
+                width: 100%;
+            }
+
+            .tally-actions {
+                width: 100%;
+            }
+
+            .tally-actions .btn {
+                flex: 1;
+            }
+
+            :root[data-direction="editorial"] .host-entry-grid {
+                grid-template-columns: 1fr;
+                gap: 6px;
+            }
+
+            :root[data-direction="editorial"] .host-entry-margin,
+            :root[data-direction="editorial"] .host-entry-source,
+            :root[data-direction="editorial"] .host-entry-target {
+                padding: 0;
+                border: none;
+            }
+        }
+
+        /* Phones: a truncated URL is useless here, so the share row becomes
+           [large room code] [Share] [QR], and the tally keeps each control on one line. */
+        @media (max-width: 767px) {
+            .tally-left {
+                gap: 8px;
+            }
+
+            .tally-left .status-pill,
+            .tally-left .listener-chip {
+                padding-left: 10px;
+                padding-right: 10px;
+            }
+
+            /* The code is what hosts read aloud: give it the free width and a larger face */
+            .tally-code-chip {
+                flex: 1 1 auto;
+                justify-content: center;
+                min-height: 44px;
+                padding-top: 0;
+                padding-bottom: 0;
+                font-size: 1.35rem;
+                letter-spacing: 0.1em;
+            }
+
+            .tally-share .form-input,
+            .tally-share #copyBtn {
+                display: none;
+            }
+
+            .tally-share .tally-share-btn {
+                display: inline-flex;
+                flex-shrink: 0;
+            }
+
+            /* Size by label so "Unmute audio" + "Stop" share one row without wrapping */
+            .tally-actions .btn {
+                flex: 1 1 auto;
+                white-space: nowrap;
+            }
+
+            /* "Stop broadcast" shows as "Stop"; the full label stays for screen readers */
+            .tally-label-long {
+                position: absolute;
+                width: 1px;
+                height: 1px;
+                padding: 0;
+                margin: -1px;
+                overflow: hidden;
+                clip: rect(0, 0, 0, 0);
+                white-space: nowrap;
+                border: 0;
+            }
+        }
+
+        body.auth-checking .host-shell-body {
+            visibility: hidden;
         }
     </style>
 </head>
 
-<body>
-    <!-- Header -->
-    <header class="header">
-        <div class="header-left">
-            <a href="/" class="back-btn">←</a>
-            <h1 class="header-title">🎙️ Host Mode</h1>
+<body class="auth-checking">
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <div class="app-shell">
+        <nav class="app-nav" aria-label="Primary">
+            <a href="/" class="nav-brand">
+                <span class="nav-brand-mark" data-rt-icon="wave" data-rt-size="16"></span>
+                <span>Realtime Translator</span>
+            </a>
+            <div class="nav-links">
+                <a href="/" class="nav-link"><span data-rt-icon="home" data-rt-size="15"></span><span>Home</span></a>
+                <a href="/host" class="nav-link" aria-current="page"><span data-rt-icon="mic" data-rt-size="15"></span><span>Host</span></a>
+                <a href="/listen" class="nav-link"><span data-rt-icon="radio" data-rt-size="15"></span><span>Listener</span></a>
+                <a href="/personal" class="nav-link"><span data-rt-icon="headphones" data-rt-size="15"></span><span>Personal</span></a>
+                <a href="/settings" class="nav-link"><span data-rt-icon="settings" data-rt-size="15"></span><span>Settings</span></a>
+            </div>
+            <div class="nav-utils">
+                <button type="button" id="surfaceToggleBtn" class="nav-surface-btn"></button>
+            </div>
+        </nav>
+
+        <main class="app-main">
+            <div class="host-shell-body">
+                <!-- Error / Disconnect Banner (screen readers hear the banners through the sr* regions below) -->
+                <div id="errorBanner" class="banner banner-error">
+                    <span id="errorText"></span>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" id="reconnectBtn" class="btn btn-primary btn-sm hidden">Reconnect</button>
+                        <a href="/setup" id="errorSetupLink" class="btn btn-secondary btn-sm hidden">Guided setup</a>
+                        <a href="/settings" id="errorSettingsLink" class="btn btn-secondary btn-sm hidden">Settings</a>
+                    </div>
+                </div>
+
+                <!-- Shown while the page reconnects by itself after a drop; the mic stays open -->
+                <div id="reconnectBanner" class="banner banner-warning">
+                    <span id="reconnectText">Reconnecting — listeners can't hear you.</span>
+                </div>
+
+                <!-- The server auto-paused the room after a stretch without speech (speech recognition closed): Resume reopens it -->
+                <div id="pauseBanner" class="banner banner-warning">
+                    <span id="pauseText"></span>
+                    <button type="button" id="resumeBtn" class="btn btn-primary btn-sm">Resume</button>
+                </div>
+
+                <!-- Translation / voice stopped (no credit, key rejected): stays until the server reports it works again -->
+                <div id="serviceBanner" class="banner banner-warning">
+                    <span id="serviceText"></span>
+                    <a href="/settings" class="btn btn-secondary btn-sm">Settings</a>
+                </div>
+
+                <!-- Podium Tally & Broadcast Bar -->
+                <section class="panel tally-bar" aria-label="Broadcast status and share link">
+                    <div class="tally-left">
+                        <div id="statusIndicator" class="status-pill" role="status" aria-live="polite">
+                            <span class="status-dot" aria-hidden="true"></span>
+                            <span id="statusText">Standby</span>
+                        </div>
+                        <span id="elapsedTimer" class="tally-timer" aria-label="Broadcast duration">00:00</span>
+                        <div class="listener-chip" role="status" aria-live="polite">
+                            <span data-rt-icon="user" data-rt-size="14"></span>
+                            <span><strong id="listenerCount">0</strong> listeners</span>
+                        </div>
+                        <span id="contextBadge" class="badge-chip ok hidden" title="Active translation context profile"></span>
+                    </div>
+
+                    <div class="tally-share">
+                        <span id="tallyCodeBadge" class="tally-code-chip" aria-label="Room join code" title="6-digit room join code">--- ---</span>
+                        <label for="shareUrl" class="sr-only">Listener share link</label>
+                        <input type="text" id="shareUrl" class="form-input" readonly placeholder="Generating room link...">
+                        <button type="button" id="copyBtn" class="icon-btn" aria-label="Copy listener link" title="Copy link" disabled>
+                            <span id="copyIcon" data-rt-icon="copy" data-rt-size="16"></span>
+                        </button>
+                        <!-- Phones only (< 768px): replaces the link field + copy button with the native share sheet -->
+                        <button type="button" id="shareBtn" class="btn btn-secondary tally-share-btn" aria-label="Share listener link" title="Share listener link" disabled>
+                            <span data-rt-icon="share" data-rt-size="16"></span>
+                            <span>Share</span>
+                        </button>
+                        <button type="button" id="qrBtn" class="icon-btn" aria-label="Show audience QR code" title="Show QR code" disabled>
+                            <span data-rt-icon="qr" data-rt-size="16"></span>
+                        </button>
+                    </div>
+
+                    <div class="tally-actions">
+                        <button type="button" id="muteMicBtn" class="btn btn-secondary hidden" aria-pressed="false">
+                            <span id="muteMicIcon" data-rt-icon="mic-off" data-rt-size="16"></span>
+                            <span id="muteMicLabel">Mute mic</span>
+                        </button>
+                        <button type="button" id="startBtn" class="btn btn-primary">
+                            <span id="startIcon" data-rt-icon="mic" data-rt-size="16"></span>
+                            <span id="startLabel">Start broadcast</span>
+                        </button>
+                    </div>
+
+                    <p id="keepAwakeNote" class="audio-source-hint keep-awake-note hidden" role="note">
+                        Keep this screen open — locking the phone or switching apps stops the broadcast.
+                    </p>
+                </section>
+
+                <div class="host-workspace">
+                    <!-- Session Patchbay & Audio Console -->
+                    <section class="panel config-panel" id="configPanel" aria-labelledby="configHeading">
+                        <div class="panel-head" style="margin-bottom: 0; padding-bottom: 10px;">
+                            <h2 class="panel-title" id="configHeading">
+                                <span data-rt-icon="sliders" data-rt-size="16"></span>
+                                <span>Session setup</span>
+                            </h2>
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <span id="configLockHint" class="badge-chip warn hidden">Locked (Live)</span>
+                                <button type="button" id="toggleSetupBtn" class="btn btn-secondary btn-sm">Hide</button>
+                            </div>
+                        </div>
+
+                        <div class="config-summary-strip" id="configSummaryStrip">
+                            <span id="configSummaryText">Turkish to English</span>
+                            <span class="badge-chip" id="configServiceSummary">OpenAI TTS</span>
+                        </div>
+
+                        <div class="config-body">
+                            <div class="config-fields">
+                                <div>
+                                    <label class="form-label" for="sessionId">Room code (auto-generated)</label>
+                                    <div class="session-id-row">
+                                        <input type="text" id="sessionId" class="form-input" value="" placeholder="Generating..."
+                                            readonly aria-readonly="true" autocomplete="off" spellcheck="false">
+                                        <button type="button" id="randomSessionBtn" class="icon-btn" aria-label="Generate new room code"
+                                            title="Generate new 6-digit room code">
+                                            <span data-rt-icon="shuffle" data-rt-size="16"></span>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label class="form-label" for="sessionName">Session name (optional)</label>
+                                    <input type="text" id="sessionName" class="form-input" value="" placeholder="e.g. Friday Lecture"
+                                        maxlength="80" autocomplete="off">
+                                </div>
+
+                                <div>
+                                    <label class="form-label" for="sourceLang">Source language</label>
+                                    <select id="sourceLang" class="form-select"></select>
+                                </div>
+
+                                <div>
+                                    <label class="form-label" for="targetLang">Target language</label>
+                                    <select id="targetLang" class="form-select"></select>
+                                </div>
+
+                                <div>
+                                    <label class="form-label" for="ttsService">Voice engine</label>
+                                    <select id="ttsService" class="form-select">
+                                        <option value="openai" selected>OpenAI TTS</option>
+                                        <option value="elevenlabs">ElevenLabs</option>
+                                        <option value="deepgram">Deepgram</option>
+                                        <option value="inworld">Inworld (Budget)</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <!-- Speaker Management -->
+                            <div class="speakers-block">
+                                <div class="speakers-header">
+                                    <span class="form-label" style="margin-bottom: 0;">Speakers and voices</span>
+                                    <button type="button" id="addSpeakerBtn" class="btn btn-secondary btn-sm">
+                                        <span data-rt-icon="plus" data-rt-size="14"></span>
+                                        <span>Add speaker</span>
+                                    </button>
+                                </div>
+                                <div id="speakersList" class="speakers-list"></div>
+                            </div>
+
+                            <!-- Audio Source, Microphone Picker & Calibrated 20-Cell VU Meter -->
+                            <div class="audio-block">
+                                <div>
+                                    <label class="form-label" for="audioSource">Audio source</label>
+                                    <select id="audioSource" class="form-select">
+                                        <option value="mic">Microphone</option>
+                                        <option value="system">Tab / System audio (YouTube, Zoom, etc.)</option>
+                                    </select>
+                                </div>
+
+                                <div class="mic-row">
+                                    <div class="mic-picker-wrap" id="micPickerWrap">
+                                        <label class="form-label" for="micSelect">Microphone input</label>
+                                        <select id="micSelect" class="form-select">
+                                            <option value="">Default microphone</option>
+                                        </select>
+                                    </div>
+                                    <button type="button" id="testMicBtn" class="btn btn-secondary btn-sm" aria-pressed="false">
+                                        <span data-rt-icon="mic" data-rt-size="14"></span>
+                                        <span id="testMicLabel">Test mic</span>
+                                    </button>
+                                </div>
+
+                                <p id="systemAudioHint" class="audio-source-hint hidden">
+                                    Pick a browser tab (e.g. YouTube) or Entire Screen when prompted and check <strong>Share audio</strong>. Works best in Chrome or Edge on desktop.
+                                </p>
+
+                                <div class="meter-header">
+                                    <span>Input level</span>
+                                    <span id="meterStatus" class="meter-status">Idle</span>
+                                </div>
+                                <div id="vuMeter" class="vu-meter" role="meter" aria-label="Microphone input level"
+                                    aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
+                                <div class="vu-scale" aria-hidden="true">
+                                    <span>-36</span><span>-24</span><span>-12</span><span>-6</span><span>0 dB</span>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Live Transcript Monitor -->
+                    <section class="panel" aria-labelledby="transcriptHeading">
+                        <div class="panel-head">
+                            <h2 class="panel-title" id="transcriptHeading">
+                                <span data-rt-icon="captions" data-rt-size="16"></span>
+                                <span>Live transcript</span>
+                            </h2>
+                            <button type="button" id="clearTranscriptBtn" class="btn btn-secondary btn-sm">Clear</button>
+                        </div>
+                        <div class="transcript-wrap">
+                            <div id="transcriptFeed" class="transcript-feed host-transcript-feed" role="log" aria-live="polite"
+                                aria-relevant="additions">
+                                <p class="transcript-empty" id="transcriptEmpty">Transcript will appear here when broadcasting starts.</p>
+                            </div>
+                            <button type="button" id="scrollLatestBtn" class="jump-latest-btn hidden">
+                                <span data-rt-icon="arrow-down" data-rt-size="14"></span>
+                                <span>Latest</span>
+                            </button>
+                        </div>
+                    </section>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <!-- QR Code Modal -->
+    <div id="qrModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qrModalTitle">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h2 class="modal-title" id="qrModalTitle">Audience room code</h2>
+                <button type="button" id="closeQrBtn" class="icon-btn" aria-label="Close QR code modal">
+                    <span data-rt-icon="x" data-rt-size="16"></span>
+                </button>
+            </div>
+            <div class="modal-body qr-box">
+                <p>Listeners scan this QR code or enter the 6-digit code below to hear live translation.</p>
+                <div id="qrSessionName" class="qr-session-name hidden"></div>
+                <div id="qrSvgMount" class="qr-frame"></div>
+                <div id="qrCodeText" class="qr-code-big"></div>
+                <div id="qrUrlText" class="qr-url"></div>
+            </div>
+            <div class="modal-actions">
+                <button type="button" id="qrCopyBtn" class="btn btn-secondary">Copy link</button>
+                <button type="button" id="qrDoneBtn" class="btn btn-primary">Done</button>
+            </div>
         </div>
-        <a href="/settings" class="settings-btn">⚙️</a>
-    </header>
+    </div>
 
-    <main class="main">
-        <!-- Error message -->
-        <div class="error-message" id="errorMessage"></div>
-
-        <!-- Status card -->
-        <div class="status-card">
-            <div class="status-indicator" id="statusIndicator">
-                <span>●</span> Offline
+    <!-- Stop Broadcast Confirmation Modal -->
+    <div id="stopModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="stopModalTitle">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h2 class="modal-title" id="stopModalTitle">End live broadcast?</h2>
+                <button type="button" id="closeStopModalBtn" class="icon-btn" aria-label="Cancel">
+                    <span data-rt-icon="x" data-rt-size="16"></span>
+                </button>
             </div>
-            <div class="listener-count" id="listenerCount">0</div>
-            <div class="listener-label">Listeners Connected</div>
-
-            <div class="share-section">
-                <div class="share-label">Share this link with your audience:</div>
-                <div class="share-url-box">
-                    <input type="text" class="share-url" id="shareUrl" readonly>
-                    <button class="copy-btn" onclick="copyUrl()">📋</button>
-                </div>
+            <div class="modal-body">
+                <p id="stopModalBody">Listeners are currently connected. Ending the broadcast will stop live audio for everyone in this room.</p>
+            </div>
+            <div class="modal-actions">
+                <button type="button" id="cancelStopBtn" class="btn btn-secondary">Keep broadcasting</button>
+                <button type="button" id="confirmStopBtn" class="btn btn-danger-solid">Stop broadcast</button>
             </div>
         </div>
+    </div>
 
-        <!-- Start button -->
-        <button id="startBtn" class="start-btn">▶️ Start Broadcasting</button>
+    <!-- Screen-reader announcements: the banners above are display:none until shown, and a live
+         region inside them often isn't announced. These stay rendered (visually hidden) and get the
+         banners' text from host-page.js: polite for the reconnect and pause notices, assertive for errors. -->
+    <div id="srReconnect" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="srPause" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="srService" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
+    <div id="srError" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
 
-        <!-- Config -->
-        <div class="config-card">
-            <h2 class="config-title">⚙️ Configuration</h2>
-            <div class="config-grid">
-                <div class="config-group">
-                    <label class="config-label">Session ID</label>
-                    <input type="text" id="sessionId" class="config-input" value="LECTURE" placeholder="Session ID">
-                </div>
-                <div class="config-group">
-                    <label class="config-label">Source Language</label>
-                    <select id="sourceLang" class="config-select">
-                        <option value="tr" selected>Turkish</option>
-                        <option value="en">English</option>
-                        <option value="es">Spanish</option>
-                        <option value="fr">French</option>
-                        <option value="de">German</option>
-                        <option value="ar">Arabic</option>
-                    </select>
-                </div>
-                <div class="config-group">
-                    <label class="config-label">Target Language</label>
-                    <select id="targetLang" class="config-select">
-                        <option value="en" selected>English</option>
-                        <option value="tr">Turkish</option>
-                        <option value="es">Spanish</option>
-                        <option value="fr">French</option>
-                        <option value="de">German</option>
-                    </select>
-                </div>
-                <div class="config-group">
-                    <label class="config-label">TTS Service</label>
-                    <select id="ttsService" class="config-select">
-                        <option value="elevenlabs">ElevenLabs (Best)</option>
-                        <option value="openai">OpenAI (Cheaper)</option>
-                        <option value="deepgram">Deepgram</option>
-                    </select>
-                </div>
-            </div>
-
-            <div class="audio-section">
-                <div class="audio-label">🎤 Microphone Level</div>
-                <div class="audio-level">
-                    <div id="audioLevel" class="audio-level-bar"></div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Transcript -->
-        <div class="transcript-card">
-            <h2 class="transcript-title">📜 Live Transcript</h2>
-            <div id="transcript" class="transcript-content">
-                <p style="color: var(--text-muted);">Transcript will appear here when broadcasting...</p>
-            </div>
-        </div>
-    </main>
-
+    <script src="/static/js/audio-utils.js"></script>
+    <script src="/static/js/qr-lite.js"></script>
     <script>
-        // State
-        let isBroadcasting = false;
-        let ws = null;
-        let mediaRecorder = null;
-        let audioContext = null;
-        let analyser = null;
-        let statusInterval = null;
-
-        // DOM
-        const startBtn = document.getElementById('startBtn');
-        const statusIndicator = document.getElementById('statusIndicator');
-        const listenerCount = document.getElementById('listenerCount');
-        const shareUrl = document.getElementById('shareUrl');
-        const sessionId = document.getElementById('sessionId');
-        const audioLevel = document.getElementById('audioLevel');
-        const transcript = document.getElementById('transcript');
-        const errorMessage = document.getElementById('errorMessage');
-
-        // Update share URL on session ID change
-        sessionId.addEventListener('input', updateShareUrl);
-        updateShareUrl();
-
-        function updateShareUrl() {
-            const id = sessionId.value.toUpperCase().trim() || 'LECTURE';
-            const baseUrl = window.location.origin;
-            shareUrl.value = `${baseUrl}/listen/${id}`;
-        }
-
-        function copyUrl() {
-            shareUrl.select();
-            document.execCommand('copy');
-            // Brief visual feedback
-            const btn = document.querySelector('.copy-btn');
-            btn.textContent = '✓';
-            setTimeout(() => btn.textContent = '📋', 1500);
-        }
-
-        function checkApiKeys() {
-            const keys = localStorage.getItem('rt_api_keys');
-            if (!keys) {
-                showError('Please configure your API keys in Settings first.');
-                return null;
-            }
-            try {
-                const parsed = JSON.parse(keys);
-                if (!parsed.deepgram || !parsed.openai) {
-                    showError('Missing required API keys. Please configure in Settings.');
-                    return null;
+        window.__rtHostLoaded = false;
+        window.addEventListener('load', () => {
+            setTimeout(() => {
+                if (!window.__rtHostLoaded) {
+                    document.body.classList.remove('auth-checking');
+                    const textEl = document.getElementById('errorText');
+                    const bannerEl = document.getElementById('errorBanner');
+                    const srEl = document.getElementById('srError');
+                    if (textEl && bannerEl) {
+                        textEl.textContent = 'Sign-in service could not load. Check your internet connection or try Personal mode.';
+                        bannerEl.classList.add('show');
+                        if (srEl) srEl.textContent = textEl.textContent;
+                    }
                 }
-                return parsed;
-            } catch (e) {
-                showError('Invalid API keys.');
-                return null;
-            }
-        }
-
-        function showError(msg) {
-            errorMessage.textContent = msg;
-            errorMessage.classList.add('show');
-        }
-
-        function hideError() {
-            errorMessage.classList.remove('show');
-        }
-
-        // Start/stop broadcasting
-        startBtn.addEventListener('click', async () => {
-            if (isBroadcasting) {
-                stopBroadcasting();
-            } else {
-                await startBroadcasting();
-            }
+            }, 3500);
         });
-
-        async function startBroadcasting() {
-            hideError();
-
-            const keys = checkApiKeys();
-            if (!keys) return;
-
-            try {
-                // Get microphone
-                const stream = await navigator.mediaDevices.getUserMedia({
-                    audio: { echoCancellation: true, noiseSuppression: true, sampleRate: 16000 }
-                });
-
-                // Audio level meter
-                audioContext = new AudioContext();
-                const source = audioContext.createMediaStreamSource(stream);
-                analyser = audioContext.createAnalyser();
-                analyser.fftSize = 256;
-                source.connect(analyser);
-                updateAudioLevel();
-
-                // Connect WebSocket
-                const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-                const sid = sessionId.value.toUpperCase().trim() || 'LECTURE';
-                ws = new WebSocket(`${protocol}//${window.location.host}/ws/host/${sid}`);
-
-                ws.onopen = () => {
-                    // Determine TTS service: use selection, but if elevenlabs selected without key, fall back to deepgram
-                    let tts = document.getElementById('ttsService').value;
-                    if (tts === 'elevenlabs' && !keys.elevenlabs) {
-                        tts = 'deepgram';  // Fall back to deepgram (free with Deepgram account)
-                        console.log('No ElevenLabs key, falling back to Deepgram TTS');
-                    }
-
-                    // Get translation context from localStorage
-                    const translationContext = localStorage.getItem('rt_context') || '';
-
-                    // Send config
-                    ws.send(JSON.stringify({
-                        type: 'config',
-                        api_keys: keys,
-                        source_lang: document.getElementById('sourceLang').value,
-                        target_lang: document.getElementById('targetLang').value,
-                        tts_service: tts,
-                        context: translationContext
-                    }));
-
-                    // Start recording
-                    mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
-                    mediaRecorder.ondataavailable = (e) => {
-                        if (e.data.size > 0 && ws.readyState === WebSocket.OPEN) {
-                            ws.send(e.data);
-                        }
-                    };
-                    mediaRecorder.start(250);
-
-                    isBroadcasting = true;
-                    updateUI();
-                    startStatusPolling();
-                };
-
-                ws.onmessage = (e) => {
-                    const data = JSON.parse(e.data);
-                    if (data.type === 'transcript') {
-                        addTranscriptLine(data.speaker || 'Speaker', data.text, 'original');
-                    } else if (data.type === 'translation') {
-                        addTranscriptLine(data.speaker || 'Speaker', data.text, 'translation');
-                    } else if (data.type === 'status') {
-                        listenerCount.textContent = data.listener_count || 0;
-                    } else if (data.type === 'error') {
-                        showError(data.message);
-                    }
-                };
-
-                ws.onerror = () => {
-                    showError('Connection error. Please try again.');
-                    stopBroadcasting();
-                };
-
-                ws.onclose = () => {
-                    if (isBroadcasting) stopBroadcasting();
-                };
-
-            } catch (err) {
-                if (err.name === 'NotAllowedError') {
-                    showError('Microphone access denied.');
-                } else {
-                    showError(`Error: ${err.message}`);
-                }
-            }
-        }
-
-        function stopBroadcasting() {
-            isBroadcasting = false;
-
-            if (mediaRecorder?.state !== 'inactive') mediaRecorder?.stop();
-            ws?.close();
-            audioContext?.close();
-            clearInterval(statusInterval);
-
-            ws = null;
-            audioContext = null;
-            updateUI();
-        }
-
-        function updateUI() {
-            if (isBroadcasting) {
-                startBtn.textContent = '⏹️ Stop Broadcasting';
-                startBtn.classList.add('active');
-                statusIndicator.innerHTML = '<span>●</span> Live';
-                statusIndicator.classList.add('live');
-            } else {
-                startBtn.textContent = '▶️ Start Broadcasting';
-                startBtn.classList.remove('active');
-                statusIndicator.innerHTML = '<span>●</span> Offline';
-                statusIndicator.classList.remove('live');
-                audioLevel.style.width = '0%';
-            }
-        }
-
-        function updateAudioLevel() {
-            if (!analyser || !isBroadcasting) return;
-            const data = new Uint8Array(analyser.frequencyBinCount);
-            analyser.getByteFrequencyData(data);
-            const avg = data.reduce((a, b) => a + b, 0) / data.length;
-            audioLevel.style.width = `${Math.min(100, (avg / 128) * 100)}%`;
-            requestAnimationFrame(updateAudioLevel);
-        }
-
-        function addTranscriptLine(speaker, text, type) {
-            if (transcript.querySelector('p[style]')) {
-                transcript.innerHTML = '';
-            }
-            const line = document.createElement('div');
-            line.className = 'transcript-line';
-            line.innerHTML = `<span class="transcript-speaker">[${speaker}]</span> ${text}`;
-            if (type === 'translation') {
-                line.style.color = 'var(--text-primary)';
-            }
-            transcript.appendChild(line);
-            transcript.scrollTop = transcript.scrollHeight;
-        }
-
-        function startStatusPolling() {
-            statusInterval = setInterval(async () => {
-                try {
-                    const res = await fetch('/api/producer/status');
-                    const data = await res.json();
-                    listenerCount.textContent = data.listener_count || 0;
-                } catch (e) { }
-            }, 2000);
-        }
     </script>
+    <script type="module" src="/static/js/host-page.js"></script>
 </body>
 
 </html>

@@ -3,675 +3,1423 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Personal Mode - Realtime Translator</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Personal Mode — Realtime Translator</title>
+    <meta name="theme-color" content="#13161b">
+    <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
     <link rel="manifest" href="/static/manifest.json">
-    <meta name="theme-color" content="#6366f1">
-
+    <script src="/static/js/theme.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400&family=Fira+Code:wght@400;500&family=IBM+Plex+Mono:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/styles.css">
     <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        :root {
-            --bg-primary: #0a0a12;
-            --bg-secondary: #12121f;
-            --bg-card: rgba(25, 25, 45, 0.8);
-            --accent-purple: #6366f1;
-            --accent-violet: #8b5cf6;
-            --accent-green: #22c55e;
-            --accent-red: #ef4444;
-            --text-primary: #f3f4f6;
-            --text-secondary: #9ca3af;
-            --text-muted: #6b7280;
-            --border-subtle: rgba(99, 102, 241, 0.2);
-        }
-
-        body {
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-            background: linear-gradient(135deg, var(--bg-primary) 0%, var(--bg-secondary) 100%);
-            color: var(--text-primary);
-            min-height: 100vh;
-            min-height: -webkit-fill-available;
+        .personal-shell {
+            max-width: 780px;
+            width: 100%;
+            margin: 0 auto;
+            padding: 16px calc(18px + var(--safe-right)) calc(128px + var(--safe-bottom)) calc(18px + var(--safe-left));
             display: flex;
             flex-direction: column;
-        }
-
-        /* Header */
-        .header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 16px 20px;
-            background: var(--bg-card);
-            backdrop-filter: blur(20px);
-            border-bottom: 1px solid var(--border-subtle);
-        }
-
-        .header-left {
-            display: flex;
-            align-items: center;
             gap: 12px;
         }
 
-        .back-btn {
-            width: 40px;
-            height: 40px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            background: rgba(99, 102, 241, 0.1);
-            border: 1px solid var(--border-subtle);
-            border-radius: 10px;
-            color: var(--text-primary);
-            text-decoration: none;
-            font-size: 1.1rem;
+        :root[data-direction="editorial"] .personal-shell {
+            max-width: 760px;
         }
 
-        .header-title {
-            font-size: 1.2rem;
-            font-weight: 700;
-        }
-
-        .settings-btn {
-            color: var(--text-muted);
-            text-decoration: none;
-            font-size: 1.3rem;
-        }
-
-        /* Main content */
-        .main {
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            padding: 20px;
-            gap: 20px;
-        }
-
-        /* Language selectors */
         .lang-bar {
             display: flex;
             align-items: center;
-            gap: 12px;
-            padding: 16px;
-            background: var(--bg-card);
-            backdrop-filter: blur(20px);
-            border: 1px solid var(--border-subtle);
-            border-radius: 16px;
-        }
-
-        .lang-select {
-            flex: 1;
-            padding: 12px;
-            background: rgba(35, 35, 55, 0.9);
-            border: 1px solid var(--border-subtle);
-            border-radius: 10px;
-            color: var(--text-primary);
-            font-size: 0.95rem;
-            font-family: inherit;
-        }
-
-        .lang-arrow {
-            font-size: 1.2rem;
-            color: var(--accent-purple);
-        }
-
-        /* Big button */
-        .control-area {
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            gap: 24px;
-        }
-
-        .start-btn {
-            width: 180px;
-            height: 180px;
-            border-radius: 50%;
-            border: none;
-            background: linear-gradient(135deg, var(--accent-purple), var(--accent-violet));
-            color: white;
-            font-size: 1.4rem;
-            font-weight: 700;
-            cursor: pointer;
-            transition: all 0.3s ease;
-            box-shadow: 0 10px 40px rgba(99, 102, 241, 0.4);
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
             gap: 8px;
         }
 
-        .start-btn:hover {
-            transform: scale(1.05);
-            box-shadow: 0 15px 50px rgba(99, 102, 241, 0.5);
+        .lang-bar .form-select {
+            flex: 1;
+            min-width: 0;
         }
 
-        .start-btn.active {
-            background: linear-gradient(135deg, var(--accent-red), #dc2626);
-            box-shadow: 0 10px 40px rgba(239, 68, 68, 0.4);
-            animation: pulse 2s infinite;
+        :root[data-direction="studio"] .lang-bar .form-select {
+            font-family: var(--font-display);
+            font-size: 1.08rem;
+            font-weight: 600;
+            min-height: 48px;
         }
 
-        @keyframes pulse {
+        .toolbar-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
 
-            0%,
-            100% {
-                box-shadow: 0 10px 40px rgba(239, 68, 68, 0.4);
+        .toolbar-left {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .audio-options-panel {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            gap: 12px;
+        }
+
+        .audio-options-panel > div {
+            min-width: 0;
+        }
+
+        .audio-source-hint {
+            grid-column: 1 / -1;
+            font-size: 0.82rem;
+            line-height: 1.45;
+            color: var(--ink-secondary);
+            padding: 8px 10px;
+            border-radius: var(--radius-sm);
+            background: var(--surface-canvas);
+            border: 1px solid var(--line-subtle);
+            margin: 0;
+        }
+
+        /* Editorial 180-degree Tabletop Companion Card */
+        .tabletop-card {
+            transform: rotate(180deg);
+            padding: 16px;
+            background: var(--surface-raised);
+            border: 1px solid var(--line-control);
+            border-radius: var(--radius-md);
+        }
+
+        .tabletop-text {
+            font-family: var(--font-speech);
+            font-size: 1.25rem;
+            line-height: 1.45;
+            color: var(--ink-primary);
+            margin-top: 6px;
+        }
+
+        .personal-transcript-feed {
+            height: clamp(240px, 46dvh, 480px);
+        }
+
+        .headphone-notice {
+            flex-wrap: nowrap;
+            align-items: center;
+        }
+
+        .headphone-notice-body {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            flex: 1;
+            min-width: 0;
+        }
+
+        .headphone-notice-icon {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            margin-top: 2px;
+        }
+
+        .headphone-notice-text {
+            line-height: 1.45;
+        }
+
+        .headphone-notice .btn-ghost {
+            color: inherit;
+            flex-shrink: 0;
+        }
+
+        .turn-dir-tag {
+            font-family: var(--font-mono);
+            font-size: 0.78rem;
+            font-weight: 600;
+            padding: 2px 7px;
+            border-radius: var(--radius-sm);
+            background: var(--surface-raised);
+            border: 1px solid var(--line-subtle);
+            color: var(--brand-text);
+        }
+
+        /* Sticky Bottom Thumb-Zone Control Dock */
+        .control-dock {
+            position: fixed;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            z-index: 35;
+            background: var(--surface-primary);
+            border-top: 1px solid var(--line-subtle);
+            padding: 10px calc(16px + var(--safe-right)) calc(14px + var(--safe-bottom)) calc(16px + var(--safe-left));
+        }
+
+        @media (min-width: 960px) {
+            :root[data-direction="studio"] .control-dock {
+                left: 240px;
             }
-
-            50% {
-                box-shadow: 0 10px 60px rgba(239, 68, 68, 0.6);
-            }
         }
 
-        .start-btn .icon {
-            font-size: 3rem;
-        }
-
-        .status-text {
-            font-size: 0.95rem;
-            color: var(--text-muted);
-            text-align: center;
-        }
-
-        .status-text.listening {
-            color: var(--accent-green);
-        }
-
-        /* Audio level */
-        .audio-level {
-            width: 100%;
-            max-width: 300px;
-            height: 6px;
-            background: rgba(99, 102, 241, 0.2);
-            border-radius: 3px;
-            overflow: hidden;
-        }
-
-        .audio-level-bar {
-            height: 100%;
-            width: 0%;
-            background: linear-gradient(90deg, var(--accent-purple), var(--accent-green));
-            border-radius: 3px;
-            transition: width 0.1s ease;
-        }
-
-        /* Transcript panels */
-        .transcript-area {
+        .dock-inner {
+            max-width: 780px;
+            margin: 0 auto;
             display: flex;
             flex-direction: column;
+            gap: 10px;
+        }
+
+        .dock-status-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
             gap: 12px;
         }
 
-        .transcript-panel {
-            background: var(--bg-card);
-            backdrop-filter: blur(20px);
-            border: 1px solid var(--border-subtle);
-            border-radius: 16px;
-            padding: 16px;
-        }
-
-        .transcript-label {
-            font-size: 0.8rem;
-            color: var(--text-muted);
-            margin-bottom: 8px;
-            display: flex;
-            align-items: center;
-            gap: 6px;
-        }
-
-        .transcript-text {
-            font-size: 1rem;
-            line-height: 1.5;
-            min-height: 48px;
-            color: var(--text-secondary);
-        }
-
-        .transcript-panel.translation .transcript-text {
-            color: var(--text-primary);
-            font-weight: 500;
-        }
-
-        /* Error message */
-        .error-message {
-            display: none;
-            padding: 16px;
-            background: rgba(239, 68, 68, 0.1);
-            border: 1px solid rgba(239, 68, 68, 0.3);
-            border-radius: 12px;
-            color: #fca5a5;
-            text-align: center;
-        }
-
-        .error-message.show {
-            display: block;
-        }
-
-        /* Mobile adjustments */
-        @media (max-height: 700px) {
-            .start-btn {
-                width: 140px;
-                height: 140px;
-                font-size: 1.1rem;
-            }
-
-            .start-btn .icon {
-                font-size: 2.5rem;
-            }
-        }
-
-        /* Warning Banner */
-        .warning-banner {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            padding: 14px 16px;
-            background: rgba(245, 158, 11, 0.15);
-            border: 1px solid rgba(245, 158, 11, 0.4);
-            border-radius: 12px;
-            margin-bottom: 16px;
-        }
-
-        .warning-icon {
-            font-size: 1.3rem;
-        }
-
-        .warning-text {
+        .dock-meter-wrap {
             flex: 1;
-            font-size: 0.85rem;
-            color: #fbbf24;
-            line-height: 1.4;
+            max-width: 220px;
         }
 
-        .warning-dismiss {
-            background: none;
-            border: none;
-            color: #fbbf24;
-            cursor: pointer;
-            padding: 4px 8px;
+        .dock-meter-wrap .vu-meter {
+            grid-template-columns: repeat(10, minmax(0, 1fr));
+            padding: 4px;
+        }
+
+        .dock-meter-wrap .vu-cell {
+            height: 8px;
+        }
+
+        .dock-buttons {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .start-main-btn {
+            flex: 1;
+            min-height: 52px;
             font-size: 1rem;
-            opacity: 0.7;
         }
 
-        .warning-dismiss:hover {
-            opacity: 1;
+        .mute-dock-btn {
+            min-height: 52px;
+            padding: 0 16px;
         }
 
-        .warning-banner.hidden {
-            display: none;
+        /* Phones (<768px): one full-height column instead of a fixed dock plus bottom padding.
+           Nav, controls and the in-flow dock keep their natural height; the transcript takes the
+           rest and is the only scroller. If extra panels (Audio and voice, Tabletop) squeeze it to
+           its minimum, <main> scrolls between the nav and the dock. */
+        @media (max-width: 767px) {
+            .app-shell {
+                height: 100vh;
+                height: 100dvh;
+            }
+
+            .app-main {
+                display: flex;
+                flex-direction: column;
+                overflow-y: auto;
+            }
+
+            .personal-shell {
+                flex: 1 0 auto;
+                padding-bottom: 16px;
+            }
+
+            .transcript-wrap {
+                flex: 1 1 0;
+                min-height: 140px;
+            }
+
+            .personal-transcript-feed {
+                position: absolute;
+                inset: 0;
+                height: auto;
+                overscroll-behavior-y: contain;
+            }
+
+            .control-dock {
+                position: static;
+                flex: none;
+            }
+
+            /* Tighter first-visit notice so the transcript keeps its space on small phones */
+            .headphone-notice {
+                gap: 8px;
+                padding: 8px 10px;
+                font-size: 0.84rem;
+            }
+
+            .headphone-notice-body {
+                gap: 8px;
+            }
+
+            .headphone-notice-text {
+                line-height: 1.4;
+            }
+
+            /* Voice summary shares the button row (up to two lines) instead of wrapping below it;
+               the context badge, when shown, gets the next row. */
+            .toolbar-row {
+                display: grid;
+                grid-template-columns: auto auto minmax(0, 1fr);
+            }
+
+            .toolbar-left {
+                display: contents;
+            }
+
+            #contextBadge {
+                grid-column: 1 / -1;
+                justify-self: start;
+            }
+
+            #activeVoiceSummary {
+                grid-row: 1;
+                grid-column: 3;
+                text-align: right;
+                line-height: 1.25;
+                overflow-wrap: break-word;
+                display: -webkit-box;
+                -webkit-box-orient: vertical;
+                -webkit-line-clamp: 2;
+                line-clamp: 2;
+                overflow: hidden;
+            }
+
+            .tabletop-label-prefix {
+                display: none;
+            }
         }
 
-        /* Warning Toast (for low confidence) */
-        .warning-toast {
-            position: fixed;
-            top: -100px;
-            left: 50%;
-            transform: translateX(-50%);
-            background: rgba(245, 158, 11, 0.95);
-            color: #1a1a2e;
-            padding: 12px 20px;
-            border-radius: 12px;
-            font-size: 0.85rem;
-            font-weight: 500;
-            max-width: 90%;
-            text-align: center;
-            z-index: 1000;
-            transition: top 0.3s ease;
-            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
-        }
-
-        .warning-toast.show {
-            top: 20px;
+        @media (max-width: 600px) {
+            .personal-shell {
+                padding: 12px calc(12px + var(--safe-right)) 12px calc(12px + var(--safe-left));
+            }
         }
     </style>
 </head>
 
 <body>
-    <!-- Header -->
-    <header class="header">
-        <div class="header-left">
-            <a href="/" class="back-btn">←</a>
-            <h1 class="header-title">🎧 Personal Mode</h1>
-        </div>
-        <a href="/settings" class="settings-btn">⚙️</a>
-    </header>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-    <!-- Main content -->
-    <main class="main">
-        <!-- Language selector -->
-        <div class="lang-bar">
-            <select id="sourceLang" class="lang-select">
-                <option value="tr">Turkish</option>
-                <option value="en">English</option>
-                <option value="es">Spanish</option>
-                <option value="fr">French</option>
-                <option value="de">German</option>
-                <option value="ar">Arabic</option>
-                <option value="zh">Chinese</option>
-                <option value="ja">Japanese</option>
-                <option value="ko">Korean</option>
-                <option value="ru">Russian</option>
-            </select>
-            <span class="lang-arrow">→</span>
-            <select id="targetLang" class="lang-select">
-                <option value="en" selected>English</option>
-                <option value="tr">Turkish</option>
-                <option value="es">Spanish</option>
-                <option value="fr">French</option>
-                <option value="de">German</option>
-                <option value="ar">Arabic</option>
-                <option value="zh">Chinese</option>
-                <option value="ja">Japanese</option>
-                <option value="ko">Korean</option>
-                <option value="ru">Russian</option>
-            </select>
-        </div>
+    <div class="app-shell">
+        <nav class="app-nav" aria-label="Primary">
+            <a href="/" class="nav-brand">
+                <span class="nav-brand-mark" data-rt-icon="wave" data-rt-size="16"></span>
+                <span>Realtime Translator</span>
+            </a>
+            <div class="nav-links">
+                <a href="/" class="nav-link"><span data-rt-icon="home" data-rt-size="15"></span><span>Home</span></a>
+                <a href="/host" class="nav-link"><span data-rt-icon="mic" data-rt-size="15"></span><span>Host</span></a>
+                <a href="/listen" class="nav-link"><span data-rt-icon="radio" data-rt-size="15"></span><span>Listener</span></a>
+                <a href="/personal" class="nav-link" aria-current="page"><span data-rt-icon="headphones" data-rt-size="15"></span><span>Personal</span></a>
+                <a href="/settings" class="nav-link"><span data-rt-icon="settings" data-rt-size="15"></span><span>Settings</span></a>
+            </div>
+            <div class="nav-utils">
+                <button type="button" id="surfaceToggleBtn" class="nav-surface-btn"></button>
+            </div>
+        </nav>
 
-        <!-- Headphone Warning -->
-        <div class="warning-banner" id="headphoneWarning">
-            <span class="warning-icon">🎧</span>
-            <span class="warning-text">Use headphones to prevent echo. Without headphones, the translated audio may be
-                picked up by your mic.</span>
-            <button class="warning-dismiss" onclick="dismissHeadphoneWarning()">✕</button>
-        </div>
+        <main class="app-main">
+            <div class="personal-shell">
+                <div id="errorBanner" class="banner banner-error" role="alert">
+                    <span id="errorText"></span>
+                    <div style="display: flex; gap: 8px;">
+                        <a href="/setup" id="errorSetupLink" class="btn btn-secondary btn-sm hidden">Guided setup</a>
+                        <a href="/settings" id="errorSettingsLink" class="btn btn-secondary btn-sm hidden">Settings</a>
+                    </div>
+                </div>
 
-        <!-- Error message -->
-        <div class="error-message" id="errorMessage"></div>
+                <!-- Language Pair + Interactive Swap -->
+                <section class="lang-bar" aria-label="Translation languages">
+                    <label for="sourceLang" class="sr-only">Source language</label>
+                    <select id="sourceLang" class="form-select"></select>
 
-        <!-- Control area -->
-        <div class="control-area">
-            <button id="startBtn" class="start-btn">
-                <span class="icon">🎧</span>
-                <span id="btnText">Start</span>
-            </button>
+                    <button type="button" id="swapLangBtn" class="icon-btn" aria-label="Swap source and target languages" title="Swap languages">
+                        <span data-rt-icon="swap" data-rt-size="16"></span>
+                    </button>
 
-            <p id="statusText" class="status-text">
-                Point your phone at the speaker
-            </p>
+                    <label for="targetLang" class="sr-only">Target language</label>
+                    <select id="targetLang" class="form-select"></select>
+                </section>
 
-            <div class="audio-level">
-                <div id="audioLevel" class="audio-level-bar"></div>
+                <!-- Options & Tabletop Interlock Controls -->
+                <div class="toolbar-row">
+                    <div class="toolbar-left">
+                        <button type="button" id="toggleAudioOptionsBtn" class="btn btn-secondary btn-sm" aria-expanded="false"
+                            aria-controls="audioOptionsPanel">
+                            <span data-rt-icon="sliders" data-rt-size="14"></span>
+                            <span>Audio and voice</span>
+                        </button>
+                        <button type="button" id="tabletopToggleBtn" class="btn btn-secondary btn-sm" aria-pressed="false"
+                            title="Rotate upper prompt 180 degrees for face-to-face desk use">
+                            <span data-rt-icon="flip" data-rt-size="14"></span>
+                            <span><span class="tabletop-label-prefix">180-deg </span>Tabletop</span>
+                        </button>
+                        <span id="contextBadge" class="badge-chip ok hidden"></span>
+                    </div>
+                    <span id="activeVoiceSummary" style="font-size: 0.84rem; color: var(--ink-muted);"></span>
+                </div>
+
+                <section id="audioOptionsPanel" class="panel audio-options-panel hidden" aria-label="Audio source and voice settings">
+                    <div>
+                        <label class="form-label" for="audioSource">Audio source</label>
+                        <select id="audioSource" class="form-select">
+                            <option value="mic">Microphone</option>
+                            <option value="system">Tab / System audio (YouTube, etc.)</option>
+                        </select>
+                    </div>
+                    <div id="micSelectWrap">
+                        <label class="form-label" for="micSelect">Microphone</label>
+                        <select id="micSelect" class="form-select">
+                            <option value="">Default microphone</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label" for="ttsService">Voice engine</label>
+                        <select id="ttsService" class="form-select">
+                            <option value="openai" selected>OpenAI TTS</option>
+                            <option value="elevenlabs">ElevenLabs</option>
+                            <option value="deepgram">Deepgram</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label" for="voiceSelect">Voice</label>
+                        <select id="voiceSelect" class="form-select">
+                            <option value="">Loading voices...</option>
+                        </select>
+                    </div>
+                    <p id="systemAudioHint" class="audio-source-hint hidden">
+                        Pick a specific browser tab (e.g. YouTube) with <strong>Share tab audio</strong> checked. Avoid sharing Entire Screen while spoken playback is unmuted so translated audio does not loop back in.
+                    </p>
+                </section>
+
+                <!-- Headphone / Tabletop Acoustic Interlock Banner -->
+                <div id="headphoneWarning" class="banner banner-warning show headphone-notice" role="note">
+                    <div class="headphone-notice-body">
+                        <span class="headphone-notice-icon" data-rt-icon="headphones" data-rt-size="17"></span>
+                        <span id="headphoneNoticeText" class="headphone-notice-text"><strong>Use headphones:</strong> Without headphones, the sound from translated playback will be picked up by your microphone and interfere with translation.</span>
+                    </div>
+                    <button type="button" id="dismissHeadphoneBtn" class="btn btn-ghost btn-sm" style="min-width: 36px; min-height: 36px; padding: 6px;"
+                        aria-label="Dismiss headphone notice">
+                        <span data-rt-icon="x" data-rt-size="15"></span>
+                    </button>
+                </div>
+                <script>
+                    // Hide a dismissed notice before first paint (the module script waits on network imports).
+                    try {
+                        if (localStorage.getItem('rt_personal_headphone_notice_dismissed') === '1') {
+                            document.getElementById('headphoneWarning').classList.replace('show', 'hidden');
+                        }
+                    } catch { /* storage unavailable: keep showing the notice */ }
+                </script>
+
+                <div id="tabletopInterlockBanner" class="banner banner-info hidden" role="status" aria-live="polite">
+                    <span>Tabletop view active — speaker audio muted automatically to prevent microphone feedback.</span>
+                </div>
+
+                <!-- 180-degree Rotated Partner View (visible only when Tabletop view is active) -->
+                <section id="tabletopPartnerView" class="tabletop-card hidden" aria-live="polite" aria-label="Partner translation view">
+                    <span class="turn-dir-tag" id="tabletopDirTag">Partner view</span>
+                    <p class="tabletop-text" id="tabletopText">Translation for your conversation partner appears here.</p>
+                </section>
+
+                <!-- Scrollable Conversation History -->
+                <div class="transcript-wrap">
+                    <div id="transcriptFeed" class="transcript-feed personal-transcript-feed" role="log" aria-live="polite"
+                        aria-relevant="additions">
+                        <p class="transcript-empty" id="transcriptEmpty">Tap Start listening to begin translating.</p>
+                    </div>
+                    <button type="button" id="scrollLatestBtn" class="jump-latest-btn hidden">
+                        <span data-rt-icon="arrow-down" data-rt-size="14"></span>
+                        <span>Latest</span>
+                    </button>
+                </div>
+            </div>
+        </main>
+
+        <!-- Sticky Bottom Thumb-Zone Control Dock -->
+        <div class="control-dock">
+            <div class="dock-inner">
+                <div class="dock-status-row">
+                    <div id="statusPill" class="status-pill" role="status" aria-live="polite">
+                        <span class="status-dot" aria-hidden="true"></span>
+                        <span id="statusText">Ready</span>
+                    </div>
+                    <div class="dock-meter-wrap">
+                        <div id="vuMeter" class="vu-meter" role="meter" aria-label="Microphone level" aria-valuemin="0"
+                            aria-valuemax="100" aria-valuenow="0"></div>
+                    </div>
+                </div>
+
+                <div class="dock-buttons">
+                    <button type="button" id="startBtn" class="btn btn-primary start-main-btn" aria-pressed="false">
+                        <span id="startIcon" data-rt-icon="mic" data-rt-size="18"></span>
+                        <span id="startLabel">Start listening</span>
+                    </button>
+                    <button type="button" id="muteBtn" class="btn btn-secondary mute-dock-btn" aria-pressed="false"
+                        aria-label="Mute spoken audio (captions only)">
+                        <span id="muteIcon" data-rt-icon="volume" data-rt-size="16"></span>
+                        <span id="muteLabel">Audio</span>
+                    </button>
+                </div>
             </div>
         </div>
 
-        <!-- Transcripts -->
-        <div class="transcript-area">
-            <div class="transcript-panel">
-                <div class="transcript-label">🎤 What I hear</div>
-                <p id="originalText" class="transcript-text">—</p>
-            </div>
-            <div class="transcript-panel translation">
-                <div class="transcript-label">🔊 Translation</div>
-                <p id="translationText" class="transcript-text">—</p>
-            </div>
-        </div>
-    </main>
+        <audio id="audioPlayer" playsinline preload="auto"></audio>
+    </div>
 
-    <script>
-        // State
-        let isListening = false;
-        let ws = null;
+    <script src="/static/js/audio-utils.js"></script>
+    <script type="module">
+        import {
+            getApiKeys,
+            getContextProfiles,
+            getUiTheme,
+            onAuthStateChanged,
+            waitForAuthReady,
+            syncActiveContextToLocalStorage,
+            getActiveContextConfig
+        } from '/static/js/auth.js';
+        import {
+            LANGUAGES,
+            PersonalTranslatorSession,
+            fetchVoices,
+            computeTargetDelaySec,
+        } from '/static/js/personal-engine.js';
+
+        const VU_CELLS = 10;
+        const VALID_TTS_SERVICES = ['openai', 'elevenlabs', 'deepgram'];
+
+        const el = {
+            errorBanner: document.getElementById('errorBanner'),
+            errorText: document.getElementById('errorText'),
+            errorSetupLink: document.getElementById('errorSetupLink'),
+            errorSettingsLink: document.getElementById('errorSettingsLink'),
+            toast: document.getElementById('toast'),
+            contextBadge: document.getElementById('contextBadge'),
+            sourceLang: document.getElementById('sourceLang'),
+            targetLang: document.getElementById('targetLang'),
+            swapLangBtn: document.getElementById('swapLangBtn'),
+            toggleAudioOptionsBtn: document.getElementById('toggleAudioOptionsBtn'),
+            audioOptionsPanel: document.getElementById('audioOptionsPanel'),
+            tabletopToggleBtn: document.getElementById('tabletopToggleBtn'),
+            tabletopInterlockBanner: document.getElementById('tabletopInterlockBanner'),
+            tabletopPartnerView: document.getElementById('tabletopPartnerView'),
+            tabletopDirTag: document.getElementById('tabletopDirTag'),
+            tabletopText: document.getElementById('tabletopText'),
+            activeVoiceSummary: document.getElementById('activeVoiceSummary'),
+            audioSource: document.getElementById('audioSource'),
+            micSelectWrap: document.getElementById('micSelectWrap'),
+            systemAudioHint: document.getElementById('systemAudioHint'),
+            ttsService: document.getElementById('ttsService'),
+            voiceSelect: document.getElementById('voiceSelect'),
+            micSelect: document.getElementById('micSelect'),
+            headphoneWarning: document.getElementById('headphoneWarning'),
+            dismissHeadphoneBtn: document.getElementById('dismissHeadphoneBtn'),
+            transcriptFeed: document.getElementById('transcriptFeed'),
+            transcriptEmpty: document.getElementById('transcriptEmpty'),
+            scrollLatestBtn: document.getElementById('scrollLatestBtn'),
+            statusPill: document.getElementById('statusPill'),
+            statusText: document.getElementById('statusText'),
+            vuMeter: document.getElementById('vuMeter'),
+            startBtn: document.getElementById('startBtn'),
+            startIcon: document.getElementById('startIcon'),
+            startLabel: document.getElementById('startLabel'),
+            muteBtn: document.getElementById('muteBtn'),
+            muteIcon: document.getElementById('muteIcon'),
+            muteLabel: document.getElementById('muteLabel'),
+            audio: document.getElementById('audioPlayer')
+        };
+
+        // Build 10-cell VU meter
+        const vuCells = [];
+        for (let i = 0; i < VU_CELLS; i++) {
+            const c = document.createElement('div');
+            c.className = `vu-cell ${i >= 8 ? 'zone-clip' : (i >= 6 ? 'zone-warn' : 'zone-ok')}`;
+            el.vuMeter.appendChild(c);
+            vuCells.push(c);
+        }
+
+        function setVuLevel(pct) {
+            const active = Math.round((Math.max(0, Math.min(100, pct)) / 100) * VU_CELLS);
+            vuCells.forEach((cell, i) => cell.classList.toggle('is-on', i < active));
+            el.vuMeter.setAttribute('aria-valuenow', String(pct));
+        }
+
+        let modeState = 'idle'; // idle | connecting | listening
+        let userRequestedStop = false;
+        let isAudioMuted = localStorage.getItem('rt_personal_muted') === '1';
+        let isTabletopView = false;
+
+        let session = null;
         let mediaRecorder = null;
         let audioContext = null;
         let analyser = null;
+        let audioCapture = null;
+        let micStream = null;
+        let meterRaf = null;
+        let wakeLockSentinel = null;
+        let toastTimer = null;
 
-        // DOM elements
-        const startBtn = document.getElementById('startBtn');
-        const btnText = document.getElementById('btnText');
-        const statusText = document.getElementById('statusText');
-        const audioLevel = document.getElementById('audioLevel');
-        const originalText = document.getElementById('originalText');
-        const translationText = document.getElementById('translationText');
-        const errorMessage = document.getElementById('errorMessage');
-        const sourceLang = document.getElementById('sourceLang');
-        const targetLang = document.getElementById('targetLang');
-        const headphoneWarning = document.getElementById('headphoneWarning');
+        let audioPlayer = null;
+        let serverConfig = null;
+        let draftEntryEl = null;
+        let autoScroll = true;
 
-        // Check if user dismissed the warning before
-        if (localStorage.getItem('rt_headphone_warning_dismissed') === 'true') {
-            headphoneWarning.classList.add('hidden');
+        function getStoredKeys() {
+            try { return JSON.parse(localStorage.getItem('rt_api_keys') || '{}'); } catch { return {}; }
         }
 
-        // Dismiss headphone warning
-        function dismissHeadphoneWarning() {
-            headphoneWarning.classList.add('hidden');
-            localStorage.setItem('rt_headphone_warning_dismissed', 'true');
+        function hasUsableKey(val) {
+            return typeof val === 'string' && Boolean(val.trim()) && val.trim() !== 'dummy_key';
         }
 
-        // Check for API keys
-        function checkApiKeys() {
-            const keys = localStorage.getItem('rt_api_keys');
-            if (!keys) {
-                showError('Please configure your API keys in Settings first.');
-                return null;
-            }
-            try {
-                const parsed = JSON.parse(keys);
-                if (!parsed.deepgram || !parsed.openai) {
-                    showError('Missing required API keys. Please configure in Settings.');
-                    return null;
+        function mergeApiKeys(localKeys = {}, cloudKeys = {}) {
+            const merged = { ...(localKeys || {}) };
+            if (cloudKeys && typeof cloudKeys === 'object') {
+                for (const [k, v] of Object.entries(cloudKeys)) {
+                    if (hasUsableKey(v)) {
+                        merged[k] = v.trim();
+                    }
                 }
-                return parsed;
-            } catch (e) {
-                showError('Invalid API keys. Please reconfigure in Settings.');
-                return null;
             }
+            return merged;
         }
 
-        function showError(msg) {
-            errorMessage.textContent = msg;
-            errorMessage.classList.add('show');
+        function hasRequiredKeys(keys) {
+            return hasUsableKey(keys?.deepgram) && hasUsableKey(keys?.openai);
+        }
+
+        function getMissingKeysMessage(keys) {
+            const hasDg = hasUsableKey(keys?.deepgram);
+            const hasOai = hasUsableKey(keys?.openai);
+            if (!hasDg && !hasOai) {
+                return 'Your Deepgram and OpenAI API keys are not set up yet. Complete Guided setup or Settings first.';
+            }
+            if (!hasDg) {
+                return 'Your Deepgram API key is missing. Add your Deepgram key in Guided setup or Settings to use Personal Mode.';
+            }
+            return 'Your OpenAI API key is missing. Add your OpenAI key in Guided setup or Settings first.';
+        }
+
+        let cloudSyncDone = false;
+        let cloudSyncPromise = null;
+
+        function normalizeTtsService(saved, _keys) {
+            if (saved && VALID_TTS_SERVICES.includes(saved)) {
+                return saved;
+            }
+            return 'openai';
+        }
+
+        function showToast(msg) {
+            clearTimeout(toastTimer);
+            el.toast.textContent = msg;
+            el.toast.classList.add('show');
+            toastTimer = setTimeout(() => el.toast.classList.remove('show'), 4200);
+        }
+
+        function showError(msg, showKeyLinks = false) {
+            el.errorText.textContent = msg;
+            el.errorSetupLink.classList.toggle('hidden', !showKeyLinks);
+            el.errorSettingsLink.classList.toggle('hidden', !showKeyLinks);
+            el.errorBanner.classList.add('show');
         }
 
         function hideError() {
-            errorMessage.classList.remove('show');
+            el.errorBanner.classList.remove('show');
         }
 
-        // Toggle listening
-        startBtn.addEventListener('click', async () => {
-            if (isListening) {
-                stopListening();
+        function updateContextBadge() {
+            const { activeName, context, keywords } = getActiveContextConfig();
+            if (activeName && (context.trim() || keywords.length > 0)) {
+                el.contextBadge.textContent = keywords.length > 0
+                    ? `Context: ${activeName} · ${keywords.length} terms`
+                    : `Context: ${activeName}`;
+                el.contextBadge.classList.remove('hidden');
             } else {
-                await startListening();
+                el.contextBadge.classList.add('hidden');
             }
-        });
+        }
 
-        async function startListening() {
-            hideError();
+        function updateVoiceSummary() {
+            const svcLabel = el.ttsService.options[el.ttsService.selectedIndex]?.textContent || el.ttsService.value;
+            const voiceLabel = el.voiceSelect.options[el.voiceSelect.selectedIndex]?.textContent || '';
+            const voicePart = voiceLabel ? `${svcLabel.split(' ')[0]} (${voiceLabel.split(' (')[0]})` : svcLabel;
+            const srcPrefix = el.audioSource.value === 'system' ? 'Tab/System · ' : '';
+            el.activeVoiceSummary.textContent = `${srcPrefix}${voicePart}`;
+        }
 
-            // Check API keys
-            const keys = checkApiKeys();
-            if (!keys) return;
+        function updateAudioSourceUI() {
+            const isSystem = el.audioSource.value === 'system';
+            el.micSelectWrap.classList.toggle('hidden', isSystem);
+            el.systemAudioHint.classList.toggle('hidden', !isSystem);
+            updateVoiceSummary();
+        }
+
+        function currentDirectionCode() {
+            return `${el.sourceLang.value.toUpperCase()} to ${el.targetLang.value.toUpperCase()}`;
+        }
+
+        function applyMuteUI() {
+            el.muteBtn.setAttribute('aria-pressed', String(isAudioMuted));
+            el.muteBtn.classList.toggle('btn-primary', isAudioMuted);
+            el.muteBtn.classList.toggle('btn-secondary', !isAudioMuted);
+            el.muteIcon.innerHTML = window.RTTheme.svg(isAudioMuted ? 'volume-x' : 'volume', 16);
+            el.muteLabel.textContent = isAudioMuted ? 'Muted' : 'Audio';
+            el.audio.muted = isAudioMuted;
+            if (audioPlayer) audioPlayer.setVolume(1.0, isAudioMuted);
+            if (session) session.setMuted(isAudioMuted);
+            if (isAudioMuted) stopAudioPlayback();
+        }
+
+        function applyTabletopUI() {
+            el.tabletopToggleBtn.setAttribute('aria-pressed', String(isTabletopView));
+            el.tabletopToggleBtn.classList.toggle('btn-primary', isTabletopView);
+            el.tabletopToggleBtn.classList.toggle('btn-secondary', !isTabletopView);
+            el.tabletopPartnerView.classList.toggle('hidden', !isTabletopView);
+            el.tabletopInterlockBanner.classList.toggle('hidden', !isTabletopView);
+            el.tabletopInterlockBanner.classList.toggle('show', isTabletopView);
+            el.tabletopDirTag.textContent = currentDirectionCode();
+
+            if (isTabletopView) {
+                // Automatic acoustic interlock: mute speaker output so open-air TTS cannot feed back into mic
+                isAudioMuted = true;
+                applyMuteUI();
+                el.muteBtn.disabled = true;
+                el.muteBtn.title = 'Speaker locked muted during 180-degree tabletop view';
+            } else {
+                el.muteBtn.disabled = false;
+                el.muteBtn.title = 'Mute or unmute spoken audio';
+                isAudioMuted = localStorage.getItem('rt_personal_muted') === '1';
+                applyMuteUI();
+            }
+            if (modeState === 'listening') updateControlUI();
+        }
+
+        function setConfigDisabled(disabled) {
+            el.sourceLang.disabled = disabled;
+            el.targetLang.disabled = disabled;
+            el.swapLangBtn.disabled = disabled;
+            el.audioSource.disabled = disabled;
+            el.ttsService.disabled = disabled;
+            el.voiceSelect.disabled = disabled;
+            el.micSelect.disabled = disabled;
+        }
+
+        function updateControlUI() {
+            if (modeState === 'connecting') {
+                el.statusPill.className = 'status-pill connecting';
+                el.statusText.textContent = 'Connecting...';
+                el.startBtn.disabled = true;
+                el.startBtn.className = 'btn btn-secondary start-main-btn';
+                el.startBtn.setAttribute('aria-pressed', 'false');
+                el.startIcon.innerHTML = window.RTTheme.svg('radio', 18);
+                el.startLabel.textContent = 'Connecting...';
+                setConfigDisabled(true);
+            } else if (modeState === 'listening') {
+                el.statusPill.className = 'status-pill live';
+                el.statusText.textContent = isAudioMuted ? 'Listening (Captions only)' : 'Listening';
+                el.startBtn.disabled = false;
+                el.startBtn.className = 'btn btn-danger start-main-btn';
+                el.startBtn.setAttribute('aria-pressed', 'true');
+                el.startIcon.innerHTML = window.RTTheme.svg('stop', 18);
+                el.startLabel.textContent = 'Stop listening';
+                setConfigDisabled(true);
+            } else {
+                el.statusPill.className = 'status-pill';
+                el.statusText.textContent = 'Ready';
+                el.startBtn.disabled = false;
+                el.startBtn.className = 'btn btn-primary start-main-btn';
+                el.startBtn.setAttribute('aria-pressed', 'false');
+                el.startIcon.innerHTML = window.RTTheme.svg('mic', 18);
+                el.startLabel.textContent = 'Start listening';
+                setConfigDisabled(false);
+            }
+        }
+
+        // ---------- Languages, Voices & Mics ----------
+        function populateLanguages() {
+            const languages = LANGUAGES;
+            const savedSrc = localStorage.getItem('rt_personal_source_lang') || 'tr';
+            const savedTgt = localStorage.getItem('rt_personal_target_lang') || 'en';
+
+            [el.sourceLang, el.targetLang].forEach((sel, idx) => {
+                sel.textContent = '';
+                const desired = idx === 0 ? savedSrc : savedTgt;
+                languages.forEach((lang) => {
+                    const opt = document.createElement('option');
+                    opt.value = lang.code;
+                    opt.textContent = lang.name;
+                    if (lang.code === desired) opt.selected = true;
+                    sel.appendChild(opt);
+                });
+            });
+
+            if (el.sourceLang.value === el.targetLang.value && languages.length > 1) {
+                el.targetLang.value = languages.find((l) => l.code !== el.sourceLang.value).code;
+            }
+            el.tabletopDirTag.textContent = currentDirectionCode();
+        }
+
+        function swapLanguages() {
+            const prevSrc = el.sourceLang.value;
+            el.sourceLang.value = el.targetLang.value;
+            el.targetLang.value = prevSrc;
+            localStorage.setItem('rt_personal_source_lang', el.sourceLang.value);
+            localStorage.setItem('rt_personal_target_lang', el.targetLang.value);
+            el.tabletopDirTag.textContent = currentDirectionCode();
+        }
+
+        async function loadVoices(service) {
+            const keys = getStoredKeys();
+
+            el.voiceSelect.textContent = '';
+            const loadingOpt = document.createElement('option');
+            loadingOpt.value = '';
+            loadingOpt.textContent = 'Loading voices...';
+            el.voiceSelect.appendChild(loadingOpt);
 
             try {
-                // Request microphone permission
-                const stream = await navigator.mediaDevices.getUserMedia({
-                    audio: {
-                        echoCancellation: true,
-                        noiseSuppression: true,
-                        sampleRate: 16000
+                const data = await fetchVoices(service, keys);
+                el.voiceSelect.textContent = '';
+
+                if (data.error) {
+                    const opt = document.createElement('option');
+                    opt.value = '';
+                    opt.textContent = `Fallback voice (${data.error})`;
+                    el.voiceSelect.appendChild(opt);
+                } else if (Array.isArray(data.voices) && data.voices.length > 0) {
+                    const savedVoice = localStorage.getItem(`rt_personal_voice_${service}`) || '';
+                    data.voices.forEach((v) => {
+                        const opt = document.createElement('option');
+                        opt.value = v.id;
+                        opt.textContent = v.description ? `${v.name} (${v.description})` : v.name;
+                        if (v.id === savedVoice) opt.selected = true;
+                        el.voiceSelect.appendChild(opt);
+                    });
+                } else {
+                    const opt = document.createElement('option');
+                    opt.value = '';
+                    opt.textContent = 'Default voice';
+                    el.voiceSelect.appendChild(opt);
+                }
+            } catch {
+                el.voiceSelect.textContent = '';
+                const opt = document.createElement('option');
+                opt.value = '';
+                opt.textContent = 'Default voice';
+                el.voiceSelect.appendChild(opt);
+            }
+            updateVoiceSummary();
+        }
+
+        async function refreshMicList() {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+            try {
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                const inputs = devices.filter((d) => d.kind === 'audioinput');
+                const savedVal = el.micSelect.value || localStorage.getItem('rt_personal_mic_id') || '';
+                el.micSelect.textContent = '';
+
+                const defOpt = document.createElement('option');
+                defOpt.value = '';
+                defOpt.textContent = 'Default microphone';
+                el.micSelect.appendChild(defOpt);
+
+                inputs.forEach((dev, i) => {
+                    if (!dev.deviceId || dev.deviceId === 'default') return;
+                    const opt = document.createElement('option');
+                    opt.value = dev.deviceId;
+                    opt.textContent = dev.label || `Microphone ${i + 1}`;
+                    if (dev.deviceId === savedVal) opt.selected = true;
+                    el.micSelect.appendChild(opt);
+                });
+            } catch {}
+        }
+
+        // ---------- Audio Playback (Adaptive Gapless Pitch-Preserved Playout) ----------
+        function ensureAudioPlayer() {
+            if (audioPlayer) return audioPlayer;
+            // The catch-up rates and the queue's limits are the player's defaults, as on the listener page
+            // (AudioUtils.PLAYBACK_LIMITS in audio-utils.js). Captions go to the transcript when a clip
+            // arrives (enqueueAudio), so a clip dropped over the queue's limit keeps its caption.
+            audioPlayer = new AudioUtils.AdaptiveAudioPlayer({
+                primaryAudioEl: el.audio,
+                minChunksBeforeStart: 2,
+                initialBufferSec: 10.5,
+                maxStartupHoldMs: 12000,
+                targetDelaySec: computeTargetDelaySec(),
+                maxExtraSentenceBreathMs: 500,
+                onAutoplayBlocked: () => {
+                    showToast('Audio blocked by browser — tap Audio or restart to enable sound.');
+                },
+            });
+            audioPlayer.setVolume(1.0, isAudioMuted);
+            return audioPlayer;
+        }
+
+        function stopAudioPlayback() {
+            if (audioPlayer) {
+                audioPlayer.stop({ resetCushion: true });
+            } else {
+                try {
+                    el.audio.pause();
+                    el.audio.removeAttribute('src');
+                    el.audio.load();
+                } catch {}
+            }
+        }
+
+        function enqueueAudio(audioBlob, translatedText, originalText, endsSentence = true, timing = {}) {
+            finalizeTranscriptPair(originalText, translatedText);
+            if (isAudioMuted || !(audioBlob instanceof Blob) || audioBlob.size === 0) return;
+
+            const player = ensureAudioPlayer();
+            player.setVolume(1.0, isAudioMuted);
+            player.enqueue(audioBlob, {
+                text: translatedText,
+                original: originalText,
+                endsSentence: Boolean(endsSentence),
+                srcStartSec: timing.srcStartSec,
+                srcEndSec: timing.srcEndSec,
+                speakerGapSec: timing.speakerGapSec,
+                localSpokenAtMs: timing.localSpokenAtMs,
+            });
+        }
+
+        // ---------- Transcript History & Tabletop Mirror ----------
+        function removeEmptyPlaceholder() {
+            if (el.transcriptEmpty) {
+                el.transcriptEmpty.remove();
+                el.transcriptEmpty = null;
+            }
+        }
+
+        function updateInterimTranscript(text, isInterim, isBuffering) {
+            if (!text) return;
+            removeEmptyPlaceholder();
+            if (!draftEntryEl) {
+                draftEntryEl = document.createElement('div');
+                draftEntryEl.className = 'transcript-entry is-draft';
+                const meta = document.createElement('div');
+                meta.className = 'transcript-meta';
+                const tag = document.createElement('span');
+                tag.className = 'turn-dir-tag';
+                tag.textContent = currentDirectionCode();
+                const st = document.createElement('span');
+                st.className = 'draft-state-label';
+                meta.appendChild(tag);
+                meta.appendChild(st);
+                const src = document.createElement('div');
+                src.className = 'transcript-source-text';
+                draftEntryEl.appendChild(meta);
+                draftEntryEl.appendChild(src);
+                el.transcriptFeed.appendChild(draftEntryEl);
+            }
+            draftEntryEl.querySelector('.draft-state-label').textContent = isBuffering ? 'Translating...' : (isInterim ? 'Listening...' : 'Heard');
+            draftEntryEl.querySelector('.transcript-source-text').textContent = text;
+            scrollTranscriptIfPinned();
+        }
+
+        function finalizeTranscriptPair(originalText, translatedText) {
+            if (!translatedText && !originalText) return;
+            removeEmptyPlaceholder();
+
+            if (translatedText) {
+                el.tabletopDirTag.textContent = currentDirectionCode();
+                el.tabletopText.textContent = translatedText;
+            }
+
+            let entry = draftEntryEl;
+            if (entry) {
+                entry.classList.remove('is-draft');
+                entry.querySelector('.draft-state-label').textContent = 'Delivered';
+                if (originalText) entry.querySelector('.transcript-source-text').textContent = originalText;
+                draftEntryEl = null;
+            } else {
+                entry = document.createElement('div');
+                entry.className = 'transcript-entry';
+                const meta = document.createElement('div');
+                meta.className = 'transcript-meta';
+                const tag = document.createElement('span');
+                tag.className = 'turn-dir-tag';
+                tag.textContent = currentDirectionCode();
+                const st = document.createElement('span');
+                st.textContent = 'Delivered';
+                meta.appendChild(tag);
+                meta.appendChild(st);
+                entry.appendChild(meta);
+
+                if (originalText) {
+                    const src = document.createElement('div');
+                    src.className = 'transcript-source-text';
+                    src.textContent = originalText;
+                    entry.appendChild(src);
+                }
+                el.transcriptFeed.appendChild(entry);
+            }
+
+            if (translatedText) {
+                const tr = document.createElement('div');
+                tr.className = 'transcript-translated-text';
+                tr.textContent = translatedText;
+                entry.appendChild(tr);
+            }
+
+            while (el.transcriptFeed.children.length > 100) {
+                el.transcriptFeed.removeChild(el.transcriptFeed.firstElementChild);
+            }
+            scrollTranscriptIfPinned();
+        }
+
+        function scrollTranscriptIfPinned() {
+            if (autoScroll) {
+                el.transcriptFeed.scrollTop = el.transcriptFeed.scrollHeight;
+            } else {
+                el.scrollLatestBtn.classList.remove('hidden');
+            }
+        }
+
+        // ---------- Listening Lifecycle ----------
+        function startMeter(stream) {
+            try {
+                if (!audioContext || audioContext.state === 'closed') {
+                    audioContext = AudioUtils.createAudioContext();
+                } else if (audioContext.state === 'suspended') {
+                    audioContext.resume().catch(() => {});
+                }
+                analyser = audioContext.createAnalyser();
+                analyser.fftSize = 512;
+                const src = audioContext.createMediaStreamSource(stream);
+                src.connect(analyser);
+                const buf = new Float32Array(analyser.fftSize);
+
+                const tick = () => {
+                    if (modeState !== 'listening' || !analyser) return;
+                    const { level } = AudioUtils.computeRmsLevel(analyser, buf);
+                    setVuLevel(level);
+                    meterRaf = requestAnimationFrame(tick);
+                };
+                tick();
+            } catch {}
+        }
+
+        async function requestWakeLock() {
+            if (!('wakeLock' in navigator) || wakeLockSentinel) return;
+            try {
+                wakeLockSentinel = await navigator.wakeLock.request('screen');
+                wakeLockSentinel.addEventListener('release', () => { wakeLockSentinel = null; });
+            } catch {}
+        }
+
+        function releaseWakeLock() {
+            if (wakeLockSentinel) {
+                wakeLockSentinel.release().catch(() => {});
+                wakeLockSentinel = null;
+            }
+        }
+
+        async function startListening() {
+            if (modeState !== 'idle') return;
+            hideError();
+
+            // Unlock audio playback and AudioContext synchronously within the user click gesture
+            if (!isAudioMuted) ensureAudioPlayer().unlock();
+            try {
+                if (!audioContext || audioContext.state === 'closed') {
+                    audioContext = AudioUtils.createAudioContext();
+                } else if (audioContext.state === 'suspended') {
+                    audioContext.resume().catch(() => {});
+                }
+            } catch {}
+
+            // If cloud key sync is still finishing on initial load, wait briefly before checking keys
+            if (!cloudSyncDone && cloudSyncPromise) {
+                await Promise.race([
+                    cloudSyncPromise,
+                    new Promise((resolve) => setTimeout(resolve, 3000))
+                ]);
+            }
+
+            const keys = getStoredKeys();
+            if (!hasRequiredKeys(keys)) {
+                showError(getMissingKeysMessage(keys), true);
+                return;
+            }
+
+            userRequestedStop = false;
+            modeState = 'connecting';
+            updateControlUI();
+
+            try {
+                const source = el.audioSource.value === 'system' ? 'system' : 'mic';
+                if (source === 'mic' && window.isSecureContext === false) {
+                    throw Object.assign(
+                        new Error('Microphone access requires HTTPS or localhost.'),
+                        { code: 'INSECURE_CONTEXT' }
+                    );
+                }
+
+                audioCapture = await AudioUtils.captureAudioStream({
+                    source,
+                    deviceId: source === 'mic' ? el.micSelect.value : '',
+                    onEnded: () => {
+                        if (modeState !== 'idle') {
+                            stopListening();
+                            showToast(source === 'mic' ? 'Microphone disconnected.' : 'Shared audio stopped.');
+                        }
                     }
                 });
+                micStream = audioCapture.audioStream;
+                if (source === 'system' && audioCapture.displaySurface === 'monitor' && !isAudioMuted) {
+                    showToast('Entire Screen audio can feed translated speech back in — share a single browser tab (e.g. YouTube) or mute playback.');
+                }
+                if (source === 'mic') await refreshMicList();
 
-                // Setup audio analysis for level meter
-                audioContext = new AudioContext();
-                const source = audioContext.createMediaStreamSource(stream);
-                analyser = audioContext.createAnalyser();
-                analyser.fftSize = 256;
-                source.connect(analyser);
-                updateAudioLevel();
+                let ttsService = el.ttsService.value;
+                if (ttsService === 'elevenlabs' && !hasUsableKey(keys.elevenlabs)) {
+                    ttsService = 'openai';
+                    showToast('ElevenLabs key not set — switched voice engine to OpenAI.');
+                }
 
-                // Connect WebSocket
-                const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-                ws = new WebSocket(`${protocol}//${window.location.host}/ws/personal`);
-
-                ws.onopen = () => {
-                    // Send config with API keys
-                    // Determine TTS service: elevenlabs if key exists, else deepgram (free with Deepgram account)
-                    const ttsService = keys.elevenlabs ? 'elevenlabs' : 'deepgram';
-
-                    // Get translation context from localStorage
-                    const translationContext = localStorage.getItem('rt_context') || '';
-
-                    ws.send(JSON.stringify({
-                        type: 'config',
-                        api_keys: keys,
-                        source_lang: sourceLang.value,
-                        target_lang: targetLang.value,
-                        tts_service: ttsService,
-                        context: translationContext
-                    }));
-
-                    // Start recording
-                    mediaRecorder = new MediaRecorder(stream, {
-                        mimeType: 'audio/webm;codecs=opus'
-                    });
-
-                    mediaRecorder.ondataavailable = (e) => {
-                        if (e.data.size > 0 && ws.readyState === WebSocket.OPEN) {
-                            ws.send(e.data);
+                const activeCtxCfg = getActiveContextConfig();
+                const savedModelOverride = (localStorage.getItem('rt_personal_translation_model') || '').trim();
+                const activeTranslationModel = savedModelOverride || serverConfig?.translation_model || null;
+                const activeOpenaiTtsModel = serverConfig?.openai_tts_model || undefined;
+                const activeSession = new PersonalTranslatorSession({
+                    keys,
+                    sourceLang: el.sourceLang.value,
+                    targetLang: el.targetLang.value,
+                    ttsService,
+                    voiceId: el.voiceSelect.value,
+                    context: activeCtxCfg.context,
+                    sttKeywords: activeCtxCfg.keywords,
+                    muted: isAudioMuted,
+                    translationModel: activeTranslationModel,
+                    openaiTtsModel: activeOpenaiTtsModel,
+                    onReady: () => {
+                        if (session !== activeSession) return;
+                        beginRecording();
+                    },
+                    onInterimTranscript: ({ text, isInterim, isBuffering }) => {
+                        if (session !== activeSession) return;
+                        if (modeState === 'connecting') beginRecording();
+                        updateInterimTranscript(text, Boolean(isInterim), Boolean(isBuffering));
+                    },
+                    onResult: ({ original, translation, audioBlob, endsSentence, srcStartSec, srcEndSec, speakerGapSec, spokenAtMs }) => {
+                        if (session !== activeSession) return;
+                        enqueueAudio(audioBlob, translation, original, endsSentence, {
+                            srcStartSec,
+                            srcEndSec,
+                            speakerGapSec,
+                            localSpokenAtMs: spokenAtMs,
+                        });
+                    },
+                    onWarning: (message) => {
+                        if (session !== activeSession) return;
+                        showToast(message || 'Translation warning.');
+                    },
+                    onError: (message) => {
+                        if (session !== activeSession) return;
+                        showError(message || 'Translation error.', (message || '').toLowerCase().includes('api key'));
+                        stopListening({ silent: true });
+                    },
+                    onClose: () => {
+                        if (session !== activeSession) return;
+                        const wasActive = modeState !== 'idle';
+                        stopListening({ silent: true });
+                        if (!userRequestedStop && wasActive && !el.errorBanner.classList.contains('show')) {
+                            showError('Connection closed unexpectedly. Tap Start listening to reconnect.');
                         }
-                    };
+                    },
+                });
+                session = activeSession;
 
-                    mediaRecorder.start(250); // Send chunks every 250ms
-
-                    isListening = true;
-                    updateUI();
-                };
-
-                ws.onmessage = (e) => {
-                    const data = JSON.parse(e.data);
-
-                    if (data.type === 'transcript') {
-                        originalText.textContent = data.text || '—';
-                    } else if (data.type === 'translation') {
-                        translationText.textContent = data.text || '—';
-                    } else if (data.type === 'audio') {
-                        // Play translation audio
-                        playAudio(data.audio);
-                    } else if (data.type === 'error') {
-                        showError(data.message);
-                    } else if (data.type === 'warning') {
-                        showWarning(data.message);
-                    }
-                };
-
-                ws.onerror = (e) => {
-                    console.error('WebSocket error:', e);
-                    showError('Connection error. Please try again.');
-                    stopListening();
-                };
-
-                ws.onclose = () => {
-                    if (isListening) {
-                        stopListening();
-                    }
-                };
-
+                const started = await activeSession.start();
+                if (!started && session === activeSession) {
+                    stopListening({ silent: true });
+                }
             } catch (err) {
-                console.error('Error:', err);
-                if (err.name === 'NotAllowedError') {
-                    showError('Microphone access denied. Please allow microphone access.');
+                stopListening({ silent: true });
+                const isSystem = el.audioSource.value === 'system';
+                if (err.code === 'NO_SYSTEM_AUDIO' || err.code === 'UNSUPPORTED_SYSTEM_AUDIO' || err.code === 'INSECURE_CONTEXT') {
+                    showError(err.message);
+                } else if (err.name === 'NotAllowedError' || err.name === 'AbortError') {
+                    showError(isSystem
+                        ? 'Tab/system audio share was cancelled or blocked. Select a tab (e.g. YouTube) and check "Share tab audio".'
+                        : 'Microphone permission denied. Allow microphone access in your browser.');
+                } else if (err.name === 'NotFoundError') {
+                    showError('No microphone was found. Connect a microphone or headset and try again.');
+                } else if (err.name === 'NotReadableError') {
+                    showError('Could not access the microphone. It may be in use by another app or blocked by OS privacy settings.');
                 } else {
-                    showError(`Error: ${err.message}`);
+                    showError(`Could not start listening: ${err.message}`);
                 }
             }
         }
 
-        function stopListening() {
-            isListening = false;
+        function beginRecording() {
+            if (modeState === 'listening') return;
+            try {
+                mediaRecorder = AudioUtils.createMediaRecorder(micStream);
+                mediaRecorder.ondataavailable = (e) => {
+                    if (e.data.size > 0 && session) {
+                        session.sendAudio(e.data);
+                    }
+                };
+                mediaRecorder.start(250);
 
+                modeState = 'listening';
+                updateControlUI();
+                startMeter(micStream);
+                requestWakeLock();
+            } catch (err) {
+                showError(`Audio recording failed in this browser: ${err.message}`);
+                stopListening({ silent: true });
+            }
+        }
+
+        function stopListening({ silent = false } = {}) {
+            if (!silent) userRequestedStop = true;
+
+            if (meterRaf) { cancelAnimationFrame(meterRaf); meterRaf = null; }
             if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-                mediaRecorder.stop();
+                try { mediaRecorder.stop(); } catch {}
+            }
+            mediaRecorder = null;
+
+            if (session) {
+                const activeSession = session;
+                session = null;
+                activeSession.stop().catch(() => {});
             }
 
-            if (ws) {
-                ws.close();
-                ws = null;
+            if (audioContext) { audioContext.close().catch(() => {}); audioContext = null; }
+            analyser = null;
+
+            if (audioCapture) {
+                const cap = audioCapture;
+                audioCapture = null;
+                cap.stop();
+            }
+            if (micStream) {
+                micStream.getTracks().forEach((t) => t.stop());
+                micStream = null;
             }
 
-            if (audioContext) {
-                audioContext.close();
-                audioContext = null;
+            stopAudioPlayback();
+            releaseWakeLock();
+            setVuLevel(0);
+
+            modeState = 'idle';
+            draftEntryEl = null;
+            updateControlUI();
+        }
+
+        // ---------- Events ----------
+        el.swapLangBtn.addEventListener('click', swapLanguages);
+
+        el.sourceLang.addEventListener('change', () => {
+            if (el.sourceLang.value === el.targetLang.value) {
+                const prev = localStorage.getItem('rt_personal_source_lang') || 'en';
+                if (prev !== el.sourceLang.value) el.targetLang.value = prev;
             }
+            localStorage.setItem('rt_personal_source_lang', el.sourceLang.value);
+            localStorage.setItem('rt_personal_target_lang', el.targetLang.value);
+            el.tabletopDirTag.textContent = currentDirectionCode();
+        });
 
-            updateUI();
-        }
-
-        function updateUI() {
-            if (isListening) {
-                startBtn.classList.add('active');
-                btnText.textContent = 'Stop';
-                statusText.textContent = 'Listening...';
-                statusText.classList.add('listening');
-            } else {
-                startBtn.classList.remove('active');
-                btnText.textContent = 'Start';
-                statusText.textContent = 'Point your phone at the speaker';
-                statusText.classList.remove('listening');
-                audioLevel.style.width = '0%';
+        el.targetLang.addEventListener('change', () => {
+            if (el.targetLang.value === el.sourceLang.value) {
+                const prev = localStorage.getItem('rt_personal_target_lang') || 'tr';
+                if (prev !== el.targetLang.value) el.sourceLang.value = prev;
             }
+            localStorage.setItem('rt_personal_source_lang', el.sourceLang.value);
+            localStorage.setItem('rt_personal_target_lang', el.targetLang.value);
+            el.tabletopDirTag.textContent = currentDirectionCode();
+        });
+
+        el.toggleAudioOptionsBtn.addEventListener('click', () => {
+            const expanded = el.toggleAudioOptionsBtn.getAttribute('aria-expanded') === 'true';
+            el.toggleAudioOptionsBtn.setAttribute('aria-expanded', String(!expanded));
+            el.audioOptionsPanel.classList.toggle('hidden', expanded);
+            if (!expanded) refreshMicList();
+        });
+
+        el.micSelect.addEventListener('change', () => {
+            localStorage.setItem('rt_personal_mic_id', el.micSelect.value);
+        });
+
+        if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
+            navigator.mediaDevices.addEventListener('devicechange', () => {
+                refreshMicList();
+            });
         }
 
-        function updateAudioLevel() {
-            if (!analyser || !isListening) return;
+        el.tabletopToggleBtn.addEventListener('click', () => {
+            isTabletopView = !isTabletopView;
+            applyTabletopUI();
+        });
 
-            const dataArray = new Uint8Array(analyser.frequencyBinCount);
-            analyser.getByteFrequencyData(dataArray);
+        el.audioSource.addEventListener('change', () => {
+            localStorage.setItem('rt_personal_audio_source', el.audioSource.value);
+            updateAudioSourceUI();
+        });
 
-            // Calculate average level
-            const avg = dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
-            const level = Math.min(100, (avg / 128) * 100);
+        el.ttsService.addEventListener('change', () => {
+            localStorage.setItem('rt_personal_tts_service', el.ttsService.value);
+            loadVoices(el.ttsService.value);
+        });
 
-            audioLevel.style.width = `${level}%`;
+        el.voiceSelect.addEventListener('change', () => {
+            localStorage.setItem(`rt_personal_voice_${el.ttsService.value}`, el.voiceSelect.value);
+            updateVoiceSummary();
+        });
 
-            requestAnimationFrame(updateAudioLevel);
-        }
+        el.dismissHeadphoneBtn.addEventListener('click', () => {
+            el.headphoneWarning.classList.remove('show');
+            el.headphoneWarning.classList.add('hidden');
+            // Read by the inline script after the notice markup, so it stays hidden on later visits
+            localStorage.setItem('rt_personal_headphone_notice_dismissed', '1');
+        });
 
-        function playAudio(base64Audio) {
-            const audio = new Audio(`data:audio/mp3;base64,${base64Audio}`);
-            audio.play().catch(e => console.log('Audio play failed:', e));
-        }
+        el.startBtn.addEventListener('click', () => {
+            if (modeState === 'listening') stopListening();
+            else if (modeState === 'idle') startListening();
+        });
 
-        // Show warning toast for low audio quality
-        let warningTimeout = null;
-        function showWarning(message) {
-            // Reuse or create warning toast
-            let toast = document.getElementById('warningToast');
-            if (!toast) {
-                toast = document.createElement('div');
-                toast.id = 'warningToast';
-                toast.className = 'warning-toast';
-                document.body.appendChild(toast);
-            }
+        el.muteBtn.addEventListener('click', () => {
+            if (isTabletopView) return;
+            isAudioMuted = !isAudioMuted;
+            localStorage.setItem('rt_personal_muted', isAudioMuted ? '1' : '0');
+            applyMuteUI();
+            if (!isAudioMuted) ensureAudioPlayer().unlock();
+            if (modeState === 'listening') updateControlUI();
+        });
 
-            toast.innerHTML = `<span>⚠️ ${message}</span>`;
-            toast.classList.add('show');
+        el.transcriptFeed.addEventListener('scroll', () => {
+            const dist = el.transcriptFeed.scrollHeight - el.transcriptFeed.scrollTop - el.transcriptFeed.clientHeight;
+            autoScroll = dist < 44;
+            el.scrollLatestBtn.classList.toggle('hidden', autoScroll);
+        });
 
-            // Auto-dismiss after 5 seconds
-            if (warningTimeout) clearTimeout(warningTimeout);
-            warningTimeout = setTimeout(() => {
-                toast.classList.remove('show');
-            }, 5000);
-        }
+        el.scrollLatestBtn.addEventListener('click', () => {
+            autoScroll = true;
+            el.transcriptFeed.scrollTop = el.transcriptFeed.scrollHeight;
+            el.scrollLatestBtn.classList.add('hidden');
+        });
 
-        // Prevent accidental back navigation on mobile
-        window.addEventListener('beforeunload', (e) => {
-            if (isListening) {
-                e.preventDefault();
-                e.returnValue = '';
+        // On phones the feed fills the leftover height, so opening panels or Tabletop resizes it;
+        // keep a pinned transcript on its latest line.
+        new ResizeObserver(() => {
+            if (autoScroll) el.transcriptFeed.scrollTop = el.transcriptFeed.scrollHeight;
+        }).observe(el.transcriptFeed);
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && modeState === 'listening') {
+                requestWakeLock();
             }
         });
+
+        function refreshKeyStatusBanner() {
+            const keys = getStoredKeys();
+            if (!hasRequiredKeys(keys)) {
+                showError(getMissingKeysMessage(keys), true);
+            } else if (modeState === 'idle') {
+                hideError();
+            }
+        }
+
+        async function syncCloudState(user) {
+            if (!user) return;
+            const [cloudKeys, cloudCtx, cloudTheme] = await Promise.all([
+                getApiKeys().catch(() => null),
+                getContextProfiles().catch(() => null),
+                getUiTheme().catch(() => null)
+            ]);
+            if (cloudKeys) {
+                const merged = mergeApiKeys(getStoredKeys(), cloudKeys);
+                localStorage.setItem('rt_api_keys', JSON.stringify(merged));
+            }
+            if (cloudCtx && cloudCtx.profiles) {
+                syncActiveContextToLocalStorage(cloudCtx.profiles, cloudCtx.activeProfile || '');
+                updateContextBadge();
+            }
+            if (cloudTheme) window.RTTheme.set(cloudTheme);
+        }
+
+        window.addEventListener('storage', (e) => {
+            if (e.key === 'rt_api_keys') {
+                refreshKeyStatusBanner();
+                loadVoices(el.ttsService.value);
+            } else if (e.key === 'rt_active_profile' || e.key === 'rt_context' || e.key === 'rt_stt_keywords') {
+                updateContextBadge();
+            }
+        });
+
+        // ---------- Init ----------
+        async function init() {
+            if (!AudioUtils.supportsSystemAudioCapture()) {
+                const sysOpt = el.audioSource.querySelector('option[value="system"]');
+                if (sysOpt) {
+                    sysOpt.disabled = true;
+                    sysOpt.textContent = 'Tab / System audio (Chrome or Edge desktop only)';
+                }
+                el.audioSource.value = 'mic';
+            } else {
+                const savedSource = localStorage.getItem('rt_personal_audio_source');
+                if (savedSource === 'system' || savedSource === 'mic') {
+                    el.audioSource.value = savedSource;
+                }
+            }
+            updateAudioSourceUI();
+            applyMuteUI();
+            populateLanguages();
+            fetch('/api/config').then((r) => (r.ok ? r.json() : null)).then((cfg) => {
+                if (cfg) serverConfig = cfg;
+            }).catch(() => {});
+            await refreshMicList();
+
+            let lastSyncedUid = null;
+            cloudSyncPromise = (async () => {
+                const user = await waitForAuthReady().catch(() => null);
+                if (user) {
+                    lastSyncedUid = user.uid;
+                    await syncCloudState(user);
+                }
+                cloudSyncDone = true;
+            })();
+            await cloudSyncPromise;
+
+            // Keep keys & profiles synced if auth state changes later
+            onAuthStateChanged(async (user) => {
+                if (!user || user.uid === lastSyncedUid) return;
+                lastSyncedUid = user.uid;
+                await syncCloudState(user);
+                refreshKeyStatusBanner();
+                await loadVoices(el.ttsService.value);
+            });
+
+            const keys = getStoredKeys();
+            const savedService = localStorage.getItem('rt_personal_tts_service');
+            const normalizedService = normalizeTtsService(savedService, keys);
+            el.ttsService.value = normalizedService;
+            if (savedService && !VALID_TTS_SERVICES.includes(savedService)) {
+                localStorage.setItem('rt_personal_tts_service', normalizedService);
+            }
+
+            updateContextBadge();
+            refreshKeyStatusBanner();
+            await loadVoices(el.ttsService.value);
+        }
+
+        init();
     </script>
 </body>
 

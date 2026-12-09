@@ -32,20 +32,18 @@ cd RealtimeTranslator
 # Install dependencies
 pip install -r requirements.txt
 
-# Create .env file with your API keys
+# Create .env file with the server settings
 cp .env.example .env
-# Edit .env and add your API keys
 ```
 
 ## Configuration
 
-### Environment Variables (.env)
+### API keys (bring your own)
 
-```env
-DEEPGRAM_API_KEY=your_deepgram_key
-OPENAI_API_KEY=your_openai_key
-ELEVENLABS_API_KEY=your_elevenlabs_key
-```
+Provider API keys are never read from `.env` or the server's environment. Each user enters their own
+Deepgram, OpenAI (and optionally ElevenLabs) keys in **Settings** or **Guided setup** (`/setup`); the
+budget tier (`TRANSLATOR_TIER=budget`) needs the user's own Soniox key, and an Inworld key for Inworld
+voices. The server ignores `*_API_KEY` variables for these providers and logs a warning if any is set.
 
 ### Custom Voices (optional)
 
@@ -63,19 +61,9 @@ Create `custom_voices.json` to add your own ElevenLabs voices:
 }
 ```
 
-### Custom Translation Prompts (optional)
+### Custom Domain Instructions & Vocabulary (optional)
 
-Create `prompts.json` for specialized translation prompts:
-
-```json
-{
-  "my_custom_prompt": {
-    "name": "My Custom Prompt",
-    "description": "Description of the prompt",
-    "prompt": "You are a translator... [your full prompt here]"
-  }
-}
-```
+Configure domain-specific style instructions, glossary rules, and key vocabulary in **Settings** (`/settings`) under **Translation context profiles**. You can type them directly or click **Import file** to load a generic `.json` (`{ name, instructions, keywords }`) or `.txt` file. The app handles pipeline mechanics and adapts your vocabulary automatically to whichever speech recognition provider is configured.
 
 ## Usage
 
@@ -146,7 +134,6 @@ Up to 3 speakers are detected and assigned different TTS voices automatically.
 | `recordings/` | Saved audio and transcripts |
 | `.env` | API keys (not tracked) |
 | `custom_voices.json` | Custom voices (not tracked) |
-| `prompts.json` | Custom prompts (not tracked) |
 
 ## License
 
